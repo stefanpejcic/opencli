@@ -41,6 +41,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
 
@@ -71,7 +72,7 @@ func dbpwUsage() {
 	fmt.Println("and updates /root/.env, /etc/my.cnf and " + dbpwContainerCnf + ".")
 	fmt.Println()
 	fmt.Println("  --password=<NEW_PASSWORD>  use this password instead of a random one (16-128 chars: A-Z a-z 0-9 . _ -)")
-	fmt.Println("  --no-restart               don't recreate openpanel_mysql and restart OpenPanel and OpenAdmin")
+	fmt.Println("  --no-restart               don't recreate openpanel_mysql and openpanel or restart OpenAdmin")
 }
 
 func dbpwRandom() string {
@@ -213,29 +214,33 @@ func dbPassword(args []string) int {
 	}
 
 	// the container env only matters on first init, recreate so podman exec sees the new MYSQL_ROOT_PASSWORD
-	if sh.C("podman-compose", "up", "-d", "--force-recreate", dbpwContainer).Dir("/root").Quiet().Run() != nil {
-		fmt.Println("[✘] Failed to recreate " + dbpwContainer + ", run: cd /root && podman-compose up -d --force-recreate " + dbpwContainer)
+	// podman-compose 1.0.x only restarts on --force-recreate and openpanel is created with --requires on it, so both go and come back with openpanel
+	recreate := "podman rm -f --depend " + dbpwContainer + " && cd /root && podman-compose up -d openpanel"
+	if sh.C("podman", "rm", "-f", "--depend", dbpwContainer).Quiet().Run() != nil ||
+		sh.C("podman-compose", "up", "-d", "openpanel").Dir("/root").Quiet().Run() != nil {
+		fmt.Println("[✘] Failed to recreate " + dbpwContainer + " and openpanel, run: " + recreate)
 		return 1
 	}
 	ok := false
 	for i := 0; i < 30; i++ {
-		if _, err := dbpwRootSQL(newPass, "SELECT 1"); err == nil {
+		env := strings.TrimSpace(sh.C("podman", "exec", dbpwContainer, "printenv", "MYSQL_ROOT_PASSWORD").NoErr().Str())
+		if _, err := dbpwRootSQL(newPass, "SELECT 1"); err == nil && env == newPass {
 			ok = true
 			break
 		}
 		time.Sleep(2 * time.Second)
 	}
 	if !ok {
-		fmt.Println("[✘] " + dbpwContainer + " is not accepting the new password after the restart, check: podman logs " + dbpwContainer)
+		fmt.Println("[✘] " + dbpwContainer + " didn't come back with the new password, check: podman logs " + dbpwContainer)
 		return 1
 	}
 	fmt.Println("[✔] Recreated " + dbpwContainer)
 
 	rc := 0
-	if sh.C("podman", "restart", "openpanel").Quiet().Run() == nil {
+	if podman.IsRunning("openpanel") {
 		fmt.Println("[✔] Restarted OpenPanel")
 	} else {
-		fmt.Println("[✘] Failed to restart OpenPanel, run: podman restart openpanel")
+		fmt.Println("[✘] OpenPanel is not running, run: cd /root && podman-compose up -d openpanel")
 		rc = 1
 	}
 	if sh.C("systemctl", "restart", "admin").Quiet().Run() == nil {
