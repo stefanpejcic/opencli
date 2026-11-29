@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -52,6 +52,7 @@ import (
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+	"opencli/internal/updatelog"
 )
 
 const usageLine = "opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]"
@@ -111,10 +112,7 @@ func (u *updater) debug(msg string) { fmt.Fprintf(u.out, "%s[DEBUG]%s %s\n", blu
 func (u *updater) header(title string) { fmt.Fprintf(u.out, "%s===== %s =====%s\n", blue, title, nc) }
 
 func (u *updater) appendLog(s string) {
-	if f, err := os.OpenFile(u.logFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
-		f.WriteString(s)
-		f.Close()
-	}
+	updatelog.Append(u.logFile, s)
 }
 
 // log is the step marker of a full update, in the log file and on screen
@@ -132,13 +130,9 @@ func (u *updater) say(noLog bool, msg string) {
 	}
 }
 
-// logWriter opens the log for appending, like >> "$log_file"
-func (u *updater) logWriter() *os.File {
-	f, err := os.OpenFile(u.logFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
-	if err != nil {
-		return nil
-	}
-	return f
+// logWriter opens the log for appending with secrets masked, like >> "$log_file"
+func (u *updater) logWriter() *updatelog.Writer {
+	return updatelog.Open(u.logFile)
 }
 
 // ---------------------- USAGE ---------------------- #
@@ -505,15 +499,16 @@ func (u *updater) runVersionSpecificScript(version string) {
 
 // ---------------------- MAIN UPDATE FUNCTION - THIS IS WHERE MAGIC HAPPENS ---------------------- #
 func (u *updater) runUpdateImmediately(version string) int {
-	logDir := "/var/log/openpanel/updates"
+	logDir := updatelog.Dir
 
 	// ---------------------- 1. PREPARATION
-	os.MkdirAll(logDir, 0o755)
+	// older updates logged podman run lines with the db password, readable by everyone
+	updatelog.Secure()
 	u.logFile = logDir + "/" + version + ".log"
 	if isFile(u.logFile) {
 		u.logFile = fmt.Sprintf("%s/%s_%s.log", logDir, version, time.Now().Format("20060102_150405"))
 	}
-	touch(u.logFile)
+	updatelog.Append(u.logFile, "")
 
 	// ---------------------- 2. START PROCESS, WRITE NOTIFICATION
 	u.header("Starting update to version " + version)

@@ -4,7 +4,7 @@
 // Usage: opencli server-logrotate
 // Author: Stefan Pejcic
 // Created: 16.01.2024
-// Last Modified: 20.11.2026
+// Last Modified: 29.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,6 +42,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
+	"opencli/internal/updatelog"
 )
 
 func init() {
@@ -226,6 +227,8 @@ func logrotate(args []string) int {
 `)
 
 	logrotateTouch("/var/log/openpanel/.cleanup")
+	// update runs this with the new binary, so logs leaked by the old one get cleaned in the same update
+	updatelog.Secure()
 	sh.Run("logrotate", "-f", "/etc/logrotate.d/openpanel")
 
 	fmt.Println("OpenPanel log rotation configured.")

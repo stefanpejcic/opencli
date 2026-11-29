@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -34,7 +34,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -44,6 +43,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/sh"
+	"opencli/internal/updatelog"
 )
 
 func bgCtx() context.Context { return context.Background() }
@@ -325,9 +325,9 @@ func readTimeout(prompt string, d time.Duration) (string, bool) {
 
 func (u *updater) updateSystem(yes string) bool {
 	if u.logFile == "" {
-		u.logFile = "/var/log/openpanel/updates/system_" + time.Now().Format("20060102_150405") + ".log"
+		u.logFile = updatelog.Dir + "/system_" + time.Now().Format("20060102_150405") + ".log"
 	}
-	os.MkdirAll(filepath.Dir(u.logFile), 0o755)
+	updatelog.Secure()
 	u.info("Updating system packages")
 
 	if yes != "-y" {
