@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/hostcert"
 	"opencli/internal/sh"
 )
 
@@ -84,11 +85,8 @@ func AdminPort() string {
 
 // Proto is https when the panel domain has a letsencrypt or custom cert
 func Proto(domain string) string {
-	for _, dir := range []string{"/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/", "/etc/openpanel/caddy/ssl/custom/"} {
-		base := dir + domain + "/" + domain
-		if conf.IsFile(base+".crt") && conf.IsFile(base+".key") {
-			return "https"
-		}
+	if hostcert.Has(domain) {
+		return "https"
 	}
 	return "http"
 }

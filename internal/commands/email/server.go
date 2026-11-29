@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
@@ -537,17 +538,16 @@ func srvSetSSL() {
 		srvComposeKeys("mailserver", "", "mailserver", "")
 	} else {
 		fmt.Println("Configuring mailserver for TLS/SSL authentication with domain")
-		le := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + cur + "/" + cur
-		custom := "/etc/openpanel/caddy/ssl/custom/" + cur + "/" + cur
-		cert, key := le+".crt", le+".key"
-		if conf.IsFile(cert) && conf.IsFile(key) {
-			fmt.Printf("Using Let's Encrypt certs for %s\n", cur)
-		} else if conf.IsFile(custom+".crt") && conf.IsFile(custom+".key") {
-			fmt.Printf("Using custom certs for %s\n", cur)
-			cert, key = custom+".crt", custom+".key"
-		} else {
+		hc, ok := hostcert.Find(cur)
+		if !ok {
 			fmt.Printf("WARNING: SSL files don’t exist for domain %s, will not be configured for mailserver!\n", cur)
 			return
+		}
+		cert, key := hc.CertFile, hc.KeyFile
+		if hc.Kind == "custom" {
+			fmt.Printf("Using custom certs for %s\n", cur)
+		} else {
+			fmt.Printf("Using Let's Encrypt certs for %s\n", cur)
 		}
 		// used by roundcube to detect if SSL should be used
 		srvSedKey(srvEnv, "OVERRIDE_HOSTNAME", cur)

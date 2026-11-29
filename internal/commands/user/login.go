@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -143,9 +144,7 @@ func loginOpenPanelURL() string {
 		}
 		domain = ip
 	}
-	le := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + domain + "/" + domain
-	custom := "/etc/openpanel/caddy/ssl/custom/" + domain + "/" + domain
-	if (conf.IsFile(le+".crt") && conf.IsFile(le+".key")) || (conf.IsFile(custom+".crt") && conf.IsFile(custom+".key")) {
+	if hostcert.Has(domain) {
 		return "https://" + domain + ":" + port + "/"
 	}
 	return "http://" + loginPublicIP() + ":" + port + "/"

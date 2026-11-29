@@ -43,6 +43,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
@@ -519,18 +520,15 @@ func (s *state) configureMailserver() {
 	} else {
 		s.logDebug("Configuring mailserver for TLS/SSL authentication with domain")
 		h := s.newHostname
-		cert := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + h + "/" + h + ".crt"
-		key := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + h + "/" + h + ".key"
-		// custom paths!
-		fbCert := "/etc/openpanel/caddy/ssl/custom/" + h + "/" + h + ".crt"
-		fbKey := "/etc/openpanel/caddy/ssl/custom/" + h + "/" + h + ".key"
+		// what Caddy issues once DNS points here, used when there is no cert yet
+		le := hostcert.LetsEncrypt(h)
+		cert, key := le.CertFile, le.KeyFile
+		hc, found := hostcert.Find(h)
 
 		switch {
-		case conf.IsFile(cert) && conf.IsFile(key):
-			s.logDebug("Using Let's Encrypt certs for " + h)
-		case conf.IsFile(fbCert) && conf.IsFile(fbKey):
-			s.logDebug("Using custom certs for " + h)
-			cert, key = fbCert, fbKey
+		case found:
+			s.logDebug("Using " + hc.Kind + " certs for " + h)
+			cert, key = hc.CertFile, hc.KeyFile
 		case s.waitForHostnameCert(cert, key):
 			s.logDebug("Let's Encrypt certs for " + h + " issued")
 		default:

@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	wm "opencli/internal/webmail"
@@ -92,7 +93,7 @@ func suWelcome(email, opUID string) {
 	// same host and ports as /emails/info in the panel
 	imap, smtp, security := "143", "587", "No encryption"
 	host := sh.Opencli("domain").NoErr().Str()
-	if conf.IsFile("/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/"+host+"/"+host+".crt") || conf.IsFile("/etc/openpanel/caddy/ssl/custom/"+host+"/"+host+".crt") {
+	if hostcert.Has(host) {
 		imap, smtp, security = "993", "465", "SSL/TLS"
 	}
 	webmailURL := ""

@@ -37,6 +37,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
@@ -225,8 +226,7 @@ func adminURL() string {
 	port := adminPort()
 	le := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/"
 	if domain != "" && domain != "example.net" {
-		cust := "/etc/openpanel/caddy/ssl/custom/" + domain + "/" + domain
-		if isFile(le+domain+"/"+domain+".crt") && isFile(le+domain+"/"+domain+".key") || isFile(cust+".crt") && isFile(cust+".key") {
+		if hostcert.Has(domain) {
 			return "https://" + domain + ":" + port + "/"
 		}
 		return "http://" + domain + ":" + port + "/"

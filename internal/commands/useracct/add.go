@@ -52,6 +52,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/hostcert"
 	"opencli/internal/mail"
 	"opencli/internal/passwd"
 	"opencli/internal/podman"
@@ -958,7 +959,7 @@ func (j *addJob) sendWelcomeEmail() {
 	domain := sh.Opencli("domain").Str()
 	port := sh.Opencli("port").Str()
 	protocol := "http"
-	if conf.IsFile("/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/"+domain+"/"+domain+".key") || conf.IsFile("/etc/openpanel/caddy/ssl/custom/"+domain+"/"+domain+".key") {
+	if hostcert.Has(domain) {
 		protocol = "https"
 	}
 	adminPort := mail.AdminPort()

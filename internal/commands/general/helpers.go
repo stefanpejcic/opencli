@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/hostcert"
 )
 
 // sedFile edits a file like sed -i, prints sed's error and returns false when it can't be read
@@ -199,9 +200,7 @@ func fileExists(p string) bool {
 
 // hasCert checks the letsencrypt and custom cert pairs caddy uses for a domain
 func hasCert(domain string) bool {
-	le := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + domain + "/" + domain
-	custom := "/etc/openpanel/caddy/ssl/custom/" + domain + "/" + domain
-	return fileExists(le+".crt") && fileExists(le+".key") || fileExists(custom+".crt") && fileExists(custom+".key")
+	return hostcert.Has(domain)
 }
 
 // subFirst is sed's s/re/repl/ without g, repl is literal
