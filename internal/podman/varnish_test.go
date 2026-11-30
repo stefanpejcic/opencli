@@ -1,6 +1,8 @@
 package podman
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -35,5 +37,36 @@ func TestVclMiss(t *testing.T) {
 	out := vclMiss.ReplaceAllString(in, "return (pass);")
 	if out != "sub vcl_hit {\n    return (pass);\n}\n" {
 		t.Fatalf("got %q", out)
+	}
+}
+
+func TestFixInPlaceSymlinkAndHardlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	os.WriteFile(target, []byte("return (miss);\n"), 0o644)
+	link := filepath.Join(dir, "default.vcl")
+	os.Symlink(target, link)
+	fix := func(s string) (string, bool) { return strings.ReplaceAll(s, "miss", "pass"), true }
+	if fixInPlace(link, fix) {
+		t.Fatal("followed a symlink")
+	}
+	hard := filepath.Join(dir, "hard.vcl")
+	os.Link(target, hard)
+	if fixInPlace(hard, fix) {
+		t.Fatal("wrote through a hard link")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "return (miss);\n" {
+		t.Fatalf("target changed: %q", b)
+	}
+	os.Remove(hard)
+	reg := filepath.Join(dir, "regular.vcl")
+	os.WriteFile(reg, []byte("    return (miss);  # old\nend\n"), 0o640)
+	before, _ := os.Stat(reg)
+	if !fixInPlace(reg, fix) {
+		t.Fatal("regular file not fixed")
+	}
+	after, _ := os.Stat(reg)
+	if b, _ := os.ReadFile(reg); string(b) != "    return (pass);  # old\nend\n" || !os.SameFile(before, after) || after.Mode() != before.Mode() {
+		t.Fatalf("bad in-place write: %q", b)
 	}
 }
