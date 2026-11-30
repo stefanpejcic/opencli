@@ -142,8 +142,10 @@ func varnishContext(domain string) (owner, context string) {
 }
 
 func varnishStart(context string, short bool) {
-	// bash tested the exit code, which is 0 even with no match, so varnish was never started
-	if id, _ := podman.User(context, "ps", "-q", "-f", "name=varnish").NoErr().Out(); id != "" {
+	// accounts created before the current varnish image need user: root and a VCL it compiles (#1403)
+	repaired := podman.RepairVarnish(context)
+	// ps lists a varnish in a restart loop too, so it has to stay up for a few seconds to count as running
+	if !repaired && podman.VarnishStable(context) {
 		if !short {
 			fmt.Println("The Varnish container is running.")
 		}
@@ -154,7 +156,10 @@ func varnishStart(context string, short bool) {
 	}
 	if conf.IsDir("/home/" + context + "/") {
 		os.Chdir("/home/" + context + "/")
-		podman.ComposeUser(context, "up", "-d", "varnish").NoOut().Run()
+		podman.RecreateVarnish(context)
+		if !podman.VarnishStable(context) && !short {
+			fmt.Println("Varnish did not stay up, its log:\n" + podman.VarnishLogTail(context))
+		}
 	}
 }
 

@@ -4,7 +4,7 @@
 // Usage: opencli user-varnish <USERNAME> [enable|disable|status]
 // Author: Stefan Pejcic
 // Created: 20.03.2025
-// Last Modified: 20.11.2026
+// Last Modified: 30.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -60,9 +60,13 @@ func (v *varnishCtx) toggle(args ...string) {
 }
 
 func (v *varnishCtx) check(action string) {
+	// podman-compose ps takes no service name, so it always failed and enable reported a failure, status disabled;
+	// a varnish in a restart loop (VCL that doesn't compile, #1403) also has to count as not running
 	running := false
-	if out, _ := podman.ComposeUser(v.ctx, "ps", "-q", "varnish").Dir("/home/" + v.ctx).Out(); out != "" {
-		running = true
+	if action == "stop" {
+		running = podman.CtxIsRunning(v.ctx, "varnish")
+	} else {
+		running = podman.VarnishStable(v.ctx)
 	}
 	switch action {
 	case "start":
@@ -70,6 +74,9 @@ func (v *varnishCtx) check(action string) {
 			fmt.Println("Varnish Cache is now enabled.")
 		} else {
 			fmt.Println("Failed to enable Varnish Cache.")
+			if logs := podman.VarnishLogTail(v.ctx); logs != "" {
+				fmt.Println("Varnish log:\n" + logs)
+			}
 		}
 	case "stop":
 		if !running {
@@ -180,6 +187,9 @@ func varnish(args []string) int {
 		varnishEnvSwap(envFile, "#PROXY_HTTP_PORT=", "PROXY_HTTP_PORT=")
 		// podman-compose can't resolve nested ${VAR:-${VAR}} defaults, so the compose file's webserver port is kept flat and swapped here instead
 		varnishSedRange(composeFile, ws, "${HTTP_PORT}", "${PROXY_HTTP_PORT}")
+		// accounts created before the current varnish image need user: root and a VCL it compiles, an existing container is recreated to pick them up
+		podman.RepairVarnish(username)
+		podman.Ctx(username, "rm", "-f", "varnish").Quiet().Run()
 		v.toggle("up", "-d", ws, "varnish")
 		v.check("start")
 	case "disable":
