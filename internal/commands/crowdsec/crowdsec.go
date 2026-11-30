@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -69,7 +70,26 @@ const (
 	allowlist   = "openpanel"
 	csfAllow    = "/etc/csf/csf.allow"
 	servicesJS  = "/etc/openpanel/openadmin/config/services.json"
-	firstPort   = 8189
+	// below 1024 only root can bind, so no hosting account can sit on the port the root bouncer trusts
+	firstPort   = 818
+	unprivStart = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+	repoRPM     = "/etc/yum.repos.d/crowdsec_crowdsec.repo"
+	repoAPT     = "/etc/apt/sources.list.d/crowdsec_crowdsec.list"
+	repoKeyring = "/etc/apt/keyrings/crowdsec_crowdsec-archive-keyring.gpg"
+	repoGPGKey  = "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
+	repoRPMBody = `[crowdsec_crowdsec]
+name=crowdsec_crowdsec
+baseurl=https://packagecloud.io/crowdsec/crowdsec/rpm_any/rpm_any/$basearch
+repo_gpgcheck=1
+gpgcheck=1
+enabled=1
+gpgkey=https://packagecloud.io/crowdsec/crowdsec/gpgkey
+       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-C822EDD6B39954A1.pub.gpg
+       https://packagecloud.io/crowdsec/crowdsec/gpgkey/crowdsec-crowdsec-FED78314A2468CCF.pub.gpg
+sslverify=1
+metadata_expire=300
+`
+	repoAPTBody = "deb [signed-by=" + repoKeyring + "] https://packagecloud.io/crowdsec/crowdsec/any/ any main\n"
 )
 
 var (
@@ -98,16 +118,49 @@ func active(unit string) bool {
 
 func cscli(args ...string) *sh.Cmd { return sh.C("cscli", args...) }
 
-// 8080 is roundcube on most servers, so the local api gets its own port
-func freePort() int {
-	for p := firstPort; p < firstPort+50; p++ {
+// ports below this need root, 1024 unless someone lowered it
+func privLimit() int {
+	n, err := strconv.Atoi(strings.TrimSpace(conf.Read(unprivStart)))
+	if err != nil || n > 1024 {
+		return 1024
+	}
+	return n
+}
+
+// 8080 is roundcube on most servers, so the local api gets its own root-only port
+func freePort() (int, error) {
+	limit := privLimit()
+	for p := firstPort; p < limit; p++ {
 		l, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
 		if err == nil {
 			l.Close()
-			return p
+			return p, nil
 		}
 	}
-	return firstPort
+	if limit <= firstPort {
+		return 0, fmt.Errorf("every user can bind ports from %d up (net.ipv4.ip_unprivileged_port_start), so there is no root-only port for the CrowdSec local API", limit)
+	}
+	return 0, fmt.Errorf("no free port between %d and %d for the CrowdSec local API", firstPort, limit-1)
+}
+
+// keeps the configured port while it's still root-only, servers set up with 8189 move to a low one
+func lapiPort() (int, error) {
+	if p := localPort(); p > 0 && p < privLimit() {
+		return p, nil
+	}
+	return freePort()
+}
+
+// crowdsec must own the port before the bouncer is pointed at it
+func waitListener(port int) bool {
+	for i := 0; i < 20; i++ {
+		out := sh.C("ss", "-Hltnp", "sport = :"+strconv.Itoa(port)).NoErr().Str()
+		if strings.Contains(out, `"crowdsec"`) {
+			return true
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false
 }
 
 func localPort() int {
@@ -169,24 +222,50 @@ func pkg(action string, names ...string) bool {
 	return false
 }
 
+// writes the packagecloud repo ourselves instead of running crowdsec's install script as root, the packages stay gpg-checked
 func addRepo() bool {
-	if conf.Exists("/etc/yum.repos.d/crowdsec_crowdsec.repo") || conf.Exists("/etc/apt/sources.list.d/crowdsec_crowdsec.list") {
+	if conf.Exists(repoRPM) || conf.Exists(repoAPT) {
 		return true
 	}
 	fmt.Println("Adding the CrowdSec package repository...")
-	script := "/tmp/crowdsec-repo-install.sh"
-	defer os.Remove(script)
-	if !sh.C("curl", "-fsSL", "--max-time", "30", "-o", script, "https://install.crowdsec.net").OK() {
-		return false
+	switch {
+	case sh.Has("dnf") || sh.Has("yum"):
+		return os.WriteFile(repoRPM, []byte(repoRPMBody), 0o644) == nil
+	case sh.Has("apt-get"):
+		if !sh.Has("gpg") && !pkg("install", "gnupg") {
+			return false
+		}
+		dir, err := os.MkdirTemp("", "crowdsec-key-")
+		if err != nil {
+			return false
+		}
+		defer os.RemoveAll(dir)
+		key := dir + "/gpgkey"
+		if !sh.C("curl", "-fsSL", "--proto", "=https", "--max-time", "30", "-o", key, repoGPGKey).OK() {
+			return false
+		}
+		os.MkdirAll("/etc/apt/keyrings", 0o755)
+		if !sh.C("gpg", "--dearmor", "--yes", "-o", repoKeyring, key).OK() {
+			return false
+		}
+		os.Chmod(repoKeyring, 0o644)
+		if os.WriteFile(repoAPT, []byte(repoAPTBody), 0o644) != nil {
+			return false
+		}
+		return sh.C("apt-get", "update", "-q").OK()
 	}
-	return sh.C("bash", script).NoOut().OK()
+	fmt.Println("Unsupported package manager. Only dnf, yum and apt-get are supported.")
+	return false
 }
 
 func install() int {
-	port := localPort()
-	if port == 0 {
-		port = freePort()
-		writeLocal(port, true)
+	port, err := lapiPort()
+	if err != nil {
+		cli.Errf("[ERROR] %v", err)
+		return 1
+	}
+	if port != localPort() {
+		writeLocal(port, sharingOn())
 	}
 	if !installed() {
 		if !addRepo() || !pkg("install", "crowdsec") || !installed() {
@@ -223,6 +302,11 @@ func install() int {
 	syncAllowlist()
 
 	sh.C("systemctl", "restart", "crowdsec").Run()
+	if !waitListener(port) {
+		sh.C("systemctl", "stop", bouncerUnit).Quiet().Run()
+		cli.Errf("[ERROR] CrowdSec is not listening on 127.0.0.1:%d, the firewall bouncer was not started. Check: journalctl -u crowdsec", port)
+		return 1
+	}
 	sh.C("systemctl", "enable", bouncerUnit).Quiet().Run()
 	sh.C("systemctl", "restart", bouncerUnit).Run()
 
@@ -357,6 +441,19 @@ func refresh() int {
 	syncAllowlist()
 	// servers installed before the journal switch get it here
 	writeAcquis()
+	// and the move off 8189 to a root-only port
+	if p := localPort(); p == 0 || p >= privLimit() {
+		port, err := lapiPort()
+		if err != nil {
+			cli.Errf("[ERROR] %v", err)
+			return 1
+		}
+		if err := applyLAPI(port, sharingOn()); err != nil {
+			cli.Errf("[ERROR] %v", err)
+			return 1
+		}
+		return 0
+	}
 	if active("crowdsec") {
 		sh.C("systemctl", "reload", "crowdsec").Run()
 	}
@@ -419,8 +516,9 @@ func uninstall() int {
 	fmt.Println("Removing configuration...")
 	os.RemoveAll(csDir)
 	os.RemoveAll("/var/lib/crowdsec")
-	os.Remove("/etc/yum.repos.d/crowdsec_crowdsec.repo")
-	os.Remove("/etc/apt/sources.list.d/crowdsec_crowdsec.list")
+	os.Remove(repoRPM)
+	os.Remove(repoAPT)
+	os.Remove(repoKeyring)
 	removeService()
 	fmt.Println("Uninstall complete.")
 	return 0
@@ -443,15 +541,32 @@ func setSharing(v string) int {
 		usage()
 		return 1
 	}
-	port := localPort()
-	if port == 0 {
-		port = freePort()
+	port, err := lapiPort()
+	if err != nil {
+		cli.Errf("[ERROR] %v", err)
+		return 1
 	}
-	writeLocal(port, v == "on")
-	fixPort(port)
-	sh.C("systemctl", "restart", "crowdsec").Run()
+	if err := applyLAPI(port, v == "on"); err != nil {
+		cli.Errf("[ERROR] %v", err)
+		return 1
+	}
 	fmt.Println("Sharing turned " + v + ".")
 	return 0
+}
+
+// rewrites the local config, restarts crowdsec and only lets the bouncer back on once crowdsec owns the port
+func applyLAPI(port int, sharing bool) error {
+	writeLocal(port, sharing)
+	fixPort(port)
+	sh.C("systemctl", "restart", "crowdsec").Run()
+	if !waitListener(port) {
+		sh.C("systemctl", "stop", bouncerUnit).Quiet().Run()
+		return fmt.Errorf("CrowdSec is not listening on 127.0.0.1:%d, the firewall bouncer was stopped. Check: journalctl -u crowdsec", port)
+	}
+	if active(bouncerUnit) || sh.C("systemctl", "is-enabled", "--quiet", bouncerUnit).Quiet().OK() {
+		sh.C("systemctl", "restart", bouncerUnit).Run()
+	}
+	return nil
 }
 
 // active bans by where they came from: this server's own detections, or lists pulled from crowdsec
