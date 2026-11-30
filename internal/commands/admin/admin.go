@@ -333,7 +333,7 @@ func updateConfig(param, value string) {
 	}
 	section := "ACTIONS"
 	switch param {
-	case "reboot", "attack", "ratelimit", "limit", "backup", "update", "dns", "login", "ssh", "services", "load", "cpu", "ram", "du", "swap", "mail", "mail_bounce", "mail_defer", "rbl", "webhook_url":
+	case "reboot", "attack", "ratelimit", "limit", "backup", "update", "dns", "login", "ssh", "services", "load", "cpu", "ram", "du", "swap", "mail", "mail_bounce", "mail_defer", "mail_queue", "mail_hold", "rbl", "webhook_url":
 		section = "DEFAULT"
 	case "max_total_conn", "max_conn_per_ip":
 		section = "HTTP"
