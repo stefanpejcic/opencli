@@ -428,7 +428,7 @@ func daemon() int {
 	var cur scanner
 	var picked time.Time
 	tries := map[string]int{}
-	lastSave := time.Time{}
+	lastSave, lastFlush := time.Time{}, time.Now()
 	fmt.Println("Watching the html volumes under " + homeBase + " for changed files.")
 	for {
 		select {
@@ -440,6 +440,10 @@ func daemon() int {
 		if time.Since(lastSave) > 5*time.Second {
 			st.save()
 			lastSave = time.Now()
+		}
+		if time.Since(lastFlush) > 15*time.Second {
+			lastFlush = time.Now()
+			go flushDigest()
 		}
 		batch := existing(p.due(time.Now()))
 		if len(batch) == 0 {

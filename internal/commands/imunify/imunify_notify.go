@@ -197,7 +197,7 @@ func strList(v any) []string {
 var ctxRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 // emails the account owner when a finished scan of their home found malware, path is /home/<context>/...
-func notifyUser(ctx string, malicious int64, files []string, quarantined int) {
+func notifyUser(ctx string, malicious int64, files []string) {
 	if !ctxRe.MatchString(ctx) {
 		return
 	}
@@ -222,13 +222,8 @@ func notifyUser(ctx string, malicious int64, files []string, quarantined int) {
 		l += fmt.Sprintf("\n- and %d more", malicious-20)
 	}
 	body := fmt.Sprintf("An ImunifyAV malware scan found %d infected file(s) on account %s:\n\n%s\n\nScanned: %s", malicious, username, l, time.Now().Format("2006-01-02 15:04:05 MST"))
-	advice := "Remove or clean these files, or ask your hosting provider for help if you're not sure what they are."
-	if quarantined > 0 {
-		body = fmt.Sprintf("Real-time malware scanning found %d infected file(s) on account %s right after they were uploaded or changed, and moved %d to quarantine:\n\n%s\n\nScanned: %s", malicious, username, quarantined, l, time.Now().Format("2006-01-02 15:04:05 MST"))
-		advice = "Review the files on the Malware Scanner > Quarantine page in OpenPanel: delete them, or restore a file if it's a false positive."
-	}
 	if mail.SendUser(username, "Malware found on account "+username, body, "notify_malware_found", "", "", "",
-		advice+" Malware usually gets in through outdated plugins, themes or stolen passwords, so update your websites and change your FTP and admin passwords.") {
+		"Remove or clean these files, or ask your hosting provider for help if you're not sure what they are. Malware usually gets in through outdated plugins, themes or stolen passwords, so update your websites and change your FTP and admin passwords.") {
 		fmt.Printf("%s notified by email about %d malicious file(s).\n", username, malicious)
 	}
 }
@@ -270,11 +265,17 @@ func notify() {
 		if strings.HasPrefix(event, "CUSTOM_") {
 			kind = "Custom malware scan"
 		}
-		// scans the real-time watcher queued only show up when they find something or fail
-		realtimeScan := realtime.Queued(path)
-		if realtimeScan {
+		// scans the real-time watcher queued: clean ones are dropped, detections go into its one combined notification, a failure shows at most once an hour
+		if realtime.Queued(path) {
 			kind = "Real-time scan"
 			if strings.HasSuffix(event, "SCAN_STARTED") || (errMsg == "" && malicious == 0) {
+				continue
+			}
+			if errMsg == "" {
+				realtime.ImunifyHits(strList(alt(ev, "malicious_files", []any{})))
+				continue
+			}
+			if !realtime.ErrorDue() {
 				continue
 			}
 		}
@@ -321,14 +322,8 @@ func notify() {
 					list += fmt.Sprintf(" and %d more", malicious-5)
 				}
 				message = kind + " (" + path + ") checked " + filesCount + " files in " + duration + " and found: " + list + ". Review them in OpenAdmin > ImunifyAV."
-				quarantined := 0
-				if realtimeScan {
-					if quarantined = realtime.ImunifyHits(mal); quarantined > 0 {
-						message = kind + " (" + path + ") checked " + filesCount + " files in " + duration + " and found: " + list + fmt.Sprintf(". %d moved to the account's quarantine.", quarantined)
-					}
-				}
 				if user != "" {
-					notifyUser(user, malicious, mal, quarantined)
+					notifyUser(user, malicious, mal)
 				} else {
 					// a scan of all of /home, each account gets an email about its own files only
 					var ctxs []string
@@ -347,7 +342,7 @@ func notify() {
 								own = append(own, f)
 							}
 						}
-						notifyUser(c, int64(len(own)), own, 0)
+						notifyUser(c, int64(len(own)), own)
 					}
 				}
 			default:

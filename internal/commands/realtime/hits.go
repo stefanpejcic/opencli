@@ -35,14 +35,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
-	"opencli/internal/mail"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -261,8 +259,8 @@ func imunifyFound() map[string]imunifyEntry {
 	return found
 }
 
-// ImunifyHits is called by the ImunifyAV notify hook for a finished real-time scan, it returns how many files went to quarantine
-func ImunifyHits(paths []string) int {
+// ImunifyHits is called by the ImunifyAV notify hook for a finished real-time scan that found something
+func ImunifyHits(paths []string) {
 	action := loadConfig().onDetect
 	// with ImunifyAV+ the cleanup is ImunifyAV's job, moving the file away would get in its way
 	if imunifyCleans(imunifyLicense()) {
@@ -287,68 +285,7 @@ func ImunifyHits(paths []string) int {
 	if len(ids) > 3 {
 		sh.C("imunify-antivirus", ids...).Timeout(time.Minute).Quiet().Run()
 	}
-	return countQuarantined(out)
+	report(out, "imunify")
 }
 
 var scannerLabel = map[string]string{"imunify": "ImunifyAV", "clamav": "ClamAV", "maldet": "maldet"}
-
-// report sends the admin notification and the account emails for scanners that hand their detections back to us
-func report(out []outcome, scannerName string) {
-	byUser := map[string][]outcome{}
-	for _, o := range out {
-		byUser[o.user] = append(byUser[o.user], o)
-	}
-	users := make([]string, 0, len(byUser))
-	for u := range byUser {
-		users = append(users, u)
-	}
-	sort.Strings(users)
-	for _, u := range users {
-		own := byUser[u]
-		q, r := countQuarantined(own), countRemoved(own)
-		var files, lines []string
-		for i, o := range own {
-			files = append(files, o.path)
-			if i < 20 {
-				lines = append(lines, "- "+o.display+" ("+o.sig+")")
-			}
-		}
-		if len(own) > 20 {
-			lines = append(lines, "- and "+strconv.Itoa(len(own)-20)+" more")
-		}
-		s := ""
-		if len(own) > 1 {
-			s = "s"
-		}
-		first := files
-		if len(first) > 5 {
-			first = first[:5]
-		}
-		message := scannerLabel[scannerName] + " flagged files right after they changed: " + strings.Join(first, ", ")
-		if len(own) > 5 {
-			message += " and " + strconv.Itoa(len(own)-5) + " more"
-		}
-		tail, advice := "They were left in place.", "Remove or clean these files, or ask your hosting provider for help if you're not sure what they are."
-		switch {
-		case q == len(own):
-			tail, advice = "They were moved to quarantine.", "Review the files on the Malware Scanner > Quarantine page in OpenPanel: delete them, or restore a file if it's a false positive."
-		case r == len(own):
-			tail, advice = scannerLabel[scannerName]+" moved them to its own quarantine.", "Ask your hosting provider if you need one of these files back."
-		case q+r > 0:
-			tail = fmt.Sprintf("%d moved to quarantine, %d removed by %s, %d left in place.", q, r, scannerLabel[scannerName], len(own)-q-r)
-		}
-		message += ". " + tail
-		if len(files) > 20 {
-			files = files[:20]
-		}
-		fj, _ := json.Marshal(files)
-		details := fmt.Sprintf(`{"user":%s,"scanner":%s,"malicious":%d,"quarantined":%d,"malicious_files":%s}`, jsonStr(u), jsonStr(scannerName), len(own), q, fj)
-		sh.Opencli("sentinel", "--action=realtime_scan", fmt.Sprintf("--title=Real-time scan found %d malicious file%s: %s", len(own), s, u),
-			"--message="+message, "--severity=warning", "--details="+details).Quiet().Run()
-
-		body := "Real-time malware scanning found " + strconv.Itoa(len(own)) + " infected file(s) on account " + u + " right after they were uploaded or changed. " + tail + "\n\n" +
-			strings.Join(lines, "\n") + "\n\nScanned: " + time.Now().Format("2006-01-02 15:04:05 MST")
-		mail.SendUser(u, "Malware found on account "+u, body, "notify_malware_found", "", "", "",
-			advice+" Malware usually gets in through outdated plugins, themes or stolen passwords, so update your websites and change your FTP and admin passwords.")
-	}
-}
