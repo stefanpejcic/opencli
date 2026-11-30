@@ -115,6 +115,7 @@ var (
 	diskThreshold, swapThreshold                       int
 	caddyIsActive                                      bool
 	dockerPSCache                                      string
+	optSMTPBlock                                       string
 )
 
 // keyGet is awk -F= "/^key=/{print $2; exit}" file
@@ -209,6 +210,8 @@ func loadConfig() {
 	holdSpam = validateYesNo(iniGet("mail_hold"))
 	// daily blocklist check of the server IP, only runs when this server sends its own mail
 	optRBL = validateYesNo(iniGet("rbl"))
+	// accounts stopped by the outgoing port 25 block, only checked while CSF's SMTP_BLOCK is on
+	optSMTPBlock = validateYesNo(iniGet("smtp_block"))
 	loadThreshold = validateNumber(iniGet("load"), 20)
 	cpuThreshold = validateNumber(iniGet("cpu"), 90)
 	ramThreshold = validateNumber(iniGet("ram"), 85)
@@ -395,6 +398,7 @@ func sentinel(args []string) int {
 		{"check_mail_queue", (*run).checkMailQueue},
 		{"check_mail_report", (*run).checkMailReport},
 		{"check_rbl", (*run).checkRBL},
+		{"check_smtp_block", (*run).checkSMTPBlock},
 		{"check_license_expiry", (*run).checkLicenseExpiry},
 	}
 	type result struct {

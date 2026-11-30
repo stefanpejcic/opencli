@@ -337,6 +337,8 @@ func updateConfig(param, value string) {
 		section = "DEFAULT"
 	case "max_total_conn", "max_conn_per_ip":
 		section = "HTTP"
+	case "smtp_block":
+		section = "DEFAULT"
 	}
 	has := false
 	for _, l := range lines {
