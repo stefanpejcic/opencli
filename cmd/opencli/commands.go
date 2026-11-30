@@ -44,6 +44,7 @@ import (
 	_ "opencli/internal/commands/license"
 	_ "opencli/internal/commands/php"
 	_ "opencli/internal/commands/plan"
+	_ "opencli/internal/commands/realtime"
 	_ "opencli/internal/commands/sentinel"
 	_ "opencli/internal/commands/server"
 	_ "opencli/internal/commands/update"
