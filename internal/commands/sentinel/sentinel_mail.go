@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 30.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,8 +30,11 @@
 package sentinel
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -347,7 +350,7 @@ func (r *run) checkMailReport() {
 }
 
 // zones used when rbl.txt is missing
-var rblDefaultZones = []string{"zen.spamhaus.org", "bl.spamcop.net", "b.barracudacentral.org", "psbl.surriel.com", "bl.mailspike.net", "dnsbl-1.uceprotect.net", "ix.dnsbl.manitu.net", "dnsbl.dronebl.org", "all.s5h.net"}
+var rblDefaultZones = []string{"zen.spamhaus.org", "bl.spamcop.net", "b.barracudacentral.org", "psbl.surriel.com", "bl.mailspike.net", "dnsbl-1.uceprotect.net", "dnsbl.dronebl.org", "all.s5h.net"}
 
 // rblZones is the list from rbl.txt without comments and blank lines, the defaults when the file is missing or empty
 func rblZones() []string {
@@ -371,18 +374,130 @@ func rblZones() []string {
 	return rblDefaultZones
 }
 
-// rblLookup is the first IPv4 answer for name, through dig when it's there and the system resolver otherwise
-func rblLookup(name string) string {
-	ip := regexp.MustCompile(`^[0-9.]+$`)
-	if sh.Has("dig") {
-		for _, l := range strings.Split(sh.C("dig", "+short", "+time=3", "+tries=1", name, "A").NoErr().Str(), "\n") {
-			if ip.MatchString(l) {
-				return l
+// rblAnswer is the first address of a lookup, ok is false when there was no usable reply, "no such name" is a reply
+func rblAnswer(ips []net.IP, err error) (string, bool) {
+	if len(ips) > 0 {
+		return ips[0].String(), true
+	}
+	var de *net.DNSError
+	return "", err == nil || (errors.As(err, &de) && de.IsNotFound)
+}
+
+// rblSystemQuery is the first IPv4 answer for name through the resolvers in resolv.conf
+func rblSystemQuery(name string) (string, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return rblAnswer((&net.Resolver{PreferGo: true}).LookupIP(ctx, "ip4", strings.TrimSuffix(name, ".")+"."))
+}
+
+// every IPv4 blocklist lists 127.0.0.2 as a test record (RFC 5782)
+const rblTestQuery = "2.0.0.127"
+
+// rblListedAnswer is true for a 127.x answer that means listed, 127.255.255.x is the list refusing the query
+func rblListedAnswer(answer string) bool {
+	return strings.HasPrefix(answer, "127.") && !strings.HasPrefix(answer, "127.255.255.")
+}
+
+// rblParents is zone and its parent domains down to two labels, the name servers sit on one of them
+func rblParents(zone string) []string {
+	labels := strings.Split(strings.Trim(zone, "."), ".")
+	var out []string
+	for i := 0; i+2 <= len(labels); i++ {
+		out = append(out, strings.Join(labels[i:], "."))
+	}
+	return out
+}
+
+// rblZoneServers is up to three IPv4 addresses of the name servers that answer for zone
+func rblZoneServers(zone string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var out []string
+	for _, z := range rblParents(zone) {
+		nss, _ := net.DefaultResolver.LookupNS(ctx, z+".")
+		for _, ns := range nss {
+			if ips, _ := net.DefaultResolver.LookupIP(ctx, "ip4", ns.Host); len(ips) > 0 {
+				out = append(out, ips[0].String())
+			}
+			if len(out) == 3 {
+				return out
 			}
 		}
-		return ""
+		if len(out) > 0 {
+			break
+		}
 	}
-	return field(text1(tmo(5, "getent", "ahostsv4", name).NoErr().Str()), 1)
+	return out
+}
+
+// rblDirectQuery is the first IPv4 answer for name from one name server, ok is false when the server didn't give a usable reply
+func rblDirectQuery(server, name string) (string, bool) {
+	res := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, network, net.JoinHostPort(server, "53"))
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return rblAnswer(res.LookupIP(ctx, "ip4", strings.TrimSuffix(name, ".")+"."))
+}
+
+// rblPickQuery is the first lookup that returns a good answer for the list's test record, its own name servers before the system resolver
+func rblPickQuery(test string, good func(answer string) bool, servers []string, direct func(server, name string) (string, bool), system func(name string) (string, bool)) (func(name string) (string, bool), bool) {
+	// twice, one lost reply shouldn't write a list off for the day
+	for try := 0; try < 2; try++ {
+		for _, s := range servers {
+			if a, _ := direct(s, test); good(a) {
+				return func(name string) (string, bool) { return direct(s, name) }, true
+			}
+		}
+		if a, _ := system(test); good(a) {
+			return system, true
+		}
+	}
+	return nil, false
+}
+
+// rblStillListedUnknown is true when a list that can't be checked now had the IP the last time it could, so the alert has to stay
+func rblStillListedUnknown(dir, today string, unchecked []string) bool {
+	days, _ := filepath.Glob(dir + "/*.json")
+	sort.Strings(days)
+	open := map[string]bool{}
+	for _, u := range unchecked {
+		open[u] = true
+	}
+	for i := len(days) - 1; i >= 0 && len(open) > 0; i-- {
+		if filepath.Base(days[i]) >= today+".json" {
+			continue
+		}
+		var day struct {
+			Listed []struct {
+				Zone string `json:"zone"`
+			} `json:"listed"`
+			Refused []string `json:"refused"`
+		}
+		raw, _ := os.ReadFile(days[i])
+		json.Unmarshal(raw, &day)
+		for _, l := range day.Listed {
+			if open[l.Zone] {
+				return true
+			}
+		}
+		// a list that wasn't checked that day either is decided by an older day
+		skip := map[string]bool{}
+		for _, z := range day.Refused {
+			skip[z] = true
+		}
+		for z := range open {
+			if !skip[z] {
+				delete(open, z)
+			}
+		}
+	}
+	return false
+}
+
+// rblZoneLookup picks how to ask an IP blocklist, lists like Spamhaus answer "not listed" through public resolvers
+func rblZoneLookup(zone string, servers []string, direct func(server, name string) (string, bool), system func(name string) (string, bool)) (func(name string) (string, bool), bool) {
+	return rblPickQuery(rblTestQuery+"."+zone, rblListedAnswer, servers, direct, system)
 }
 
 // mailSentByThisServer is true when the mailserver runs, has mailboxes and no relay host takes the outgoing mail
@@ -438,25 +553,40 @@ func (r *run) checkRBL() {
 
 	checked := 0
 	listed, refused := []any{}, []any{}
+	stillUnknown := false
+	var unchecked []string
 	lns := ""
 	for _, zone := range rblZones() {
 		if zone == "" {
 			continue
 		}
 		checked++
-		answer := rblLookup(reversed + "." + zone)
-		if !strings.HasPrefix(answer, "127.") {
-			answer = ""
+		// a list that doesn't return its test record can't tell us anything, a clean answer from it means nothing
+		lookup, ok := rblZoneLookup(zone, rblZoneServers(zone), rblDirectQuery, rblSystemQuery)
+		if !ok {
+			refused = append(refused, zone)
+			unchecked = append(unchecked, zone)
+			continue
+		}
+		answer, ok := lookup(reversed + "." + zone)
+		if !ok {
+			answer, ok = lookup(reversed + "." + zone)
 		}
 		switch {
-		case answer == "":
-		// 127.255.255.x is the list refusing the query, usually because the server uses a public resolver
-		case strings.HasPrefix(answer, "127.255.255."):
+		// no reply is not a clean answer
+		case !ok || strings.HasPrefix(answer, "127.255.255."):
 			refused = append(refused, zone)
-		default:
+			unchecked = append(unchecked, zone)
+		case rblListedAnswer(answer):
 			listed = append(listed, ojson.New().Set("zone", zone).Set("answer", answer))
 			lns += "- " + zone + " (" + answer + ")\n"
 		}
+	}
+	stillUnknown = rblStillListedUnknown(rblDataDir, today, unchecked)
+	answered := checked - len(unchecked)
+	skipped := ""
+	if len(unchecked) > 0 {
+		skipped = fmt.Sprintf(" %d could not be checked (%s), they refuse or don't answer queries from this server.", len(unchecked), strings.Join(unchecked, ", "))
 	}
 	os.WriteFile(rblDataDir+"/"+today+".json", []byte(ojson.Pretty(ojson.New().Set("day", today).Set("ip", ip).Set("checked", checked).Set("listed", listed).Set("refused", refused).Set("checked_at", time.Now().Format("2006-01-02 15:04:05")))+"\n"), 0o644)
 	old, _ := filepath.Glob(rblDataDir + "/*.json")
@@ -466,14 +596,24 @@ func (r *run) checkRBL() {
 		}
 	}
 	if len(listed) == 0 {
+		if stillUnknown {
+			r.warn++
+			r.printf("%s Server IP %s was on a mail blocklist that could not be checked today, the alert stays.%s\n", cWarn, ip, skipped)
+			return
+		}
+		r.resolveNotification(title, false)
+		if len(unchecked) > 0 {
+			r.warn++
+			r.printf("%s Server IP %s is not on any of the %d mail blocklists that answered.%s\n", cWarn, ip, answered, skipped)
+			return
+		}
 		r.pass++
 		r.printf("%s Server IP %s is not on any of %d mail blocklists.\n", cOK, ip, checked)
-		r.resolveNotification(title, false)
 		return
 	}
 	r.warn++
-	r.printf("%s Server IP %s is on %d of %d mail blocklists.\n", cWarn, ip, len(listed), checked)
-	r.writeNotification("warning", "email", title, fmt.Sprintf("The server IP %s is listed on %d of %d mail blocklists, mail sent from this server may be rejected or go to spam:\n%sLook up the reason and the removal form on each list's website, or at https://mxtoolbox.com/SuperTool.aspx?action=blacklist%%3a%s . Usually a hacked mailbox or website sent spam, check Emails > Queue first. The list of blocklists checked is in %s.", ip, len(listed), checked, lns, ip, rblListFile),
+	r.printf("%s Server IP %s is on %d of %d mail blocklists.%s\n", cWarn, ip, len(listed), answered, skipped)
+	r.writeNotification("warning", "email", title, fmt.Sprintf("The server IP %s is listed on %d of %d mail blocklists, mail sent from this server may be rejected or go to spam:\n%sLook up the reason and the removal form on each list's website, or at https://mxtoolbox.com/SuperTool.aspx?action=blacklist%%3a%s . Usually a hacked mailbox or website sent spam, check Emails > Queue first. The list of blocklists checked is in %s.", ip, len(listed), answered, lns, ip, rblListFile),
 		ojson.Compact(ojson.New().Set("kind", "rbl").Set("ip", ip).Set("listed", listed).Set("checked", checked)))
 }
 
