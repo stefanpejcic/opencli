@@ -4,7 +4,7 @@
 // Usage: opencli domains-stats [USERNAME] [--debug]
 // Author: Stefan Pejcic
 // Created: 14.12.2023
-// Last Modified: 20.11.2026
+// Last Modified: 30.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,10 +30,15 @@
 package domains
 
 import (
+	"compress/gzip"
+	"encoding/binary"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -136,6 +141,86 @@ func statsCopy(src, dst string) {
 	os.WriteFile(dst, b, st.Mode().Perm()&^fs.FileMode(0o022))
 }
 
+const (
+	// days of rotated logs the report covers, the domlogs rotate daily
+	statsDays = 7
+	// raw log bytes fed to one goaccess run, older days are dropped past it so the 256m container keeps up
+	statsMaxBytes = 1 << 30
+)
+
+// statsLogFiles is access.log plus up to days-1 rotated ones (access.log.1, access.log.2.gz, ...), oldest first,
+// it stops going back once the logs add up to more than maxBytes uncompressed but always keeps the current one,
+// the total is what the files hold uncompressed
+func statsLogFiles(logFile string, days int, maxBytes int64) ([]string, int64) {
+	files := []string{logFile}
+	var total int64
+	if st, err := os.Stat(logFile); err == nil {
+		total = st.Size()
+	}
+	for i := 1; i < days; i++ {
+		p := logFile + "." + strconv.Itoa(i)
+		size := int64(-1)
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			size = st.Size()
+		} else if n, ok := gzipSize(p + ".gz"); ok {
+			p, size = p+".gz", n
+		}
+		if size < 0 || total+size > maxBytes {
+			break
+		}
+		total += size
+		files = append(files, p)
+	}
+	slices.Reverse(files)
+	return files, total
+}
+
+// gzipSize reads the uncompressed size from the gzip trailer, it wraps at 4G which a daily domain log won't reach
+func gzipSize(p string) (int64, bool) {
+	f, err := os.Open(p)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() < 18 {
+		return 0, false
+	}
+	var b [4]byte
+	if _, err := f.ReadAt(b[:], st.Size()-4); err != nil {
+		return 0, false
+	}
+	return int64(binary.LittleEndian.Uint32(b[:])), true
+}
+
+// statsReader joins the logs into one stream, a file that can't be opened or decompressed is skipped
+func statsReader(files []string) (io.Reader, func()) {
+	var readers []io.Reader
+	var closers []io.Closer
+	for _, p := range files {
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		closers = append(closers, f)
+		if !strings.HasSuffix(p, ".gz") {
+			readers = append(readers, f)
+			continue
+		}
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			continue
+		}
+		closers = append(closers, gz)
+		readers = append(readers, gz)
+	}
+	return io.MultiReader(readers...), func() {
+		for _, c := range closers {
+			c.Close()
+		}
+	}
+}
+
 func statsProcess(username string, debug bool) {
 	excludedFile := "/etc/openpanel/openpanel/core/users/" + username + "/domains/excluded_ips_for_goaccess"
 	excluded := ""
@@ -154,21 +239,28 @@ func statsProcess(username string, debug bool) {
 		htmlOutput := outputDir + "/" + domain + ".html"
 
 		os.MkdirAll(outputDir, 0o755)
-		if st, err := os.Stat(logFile); err == nil && st.Size() > 0 {
-			f, err := os.Create(htmlOutput)
+		// logrotate moves access.log aside every night, so the current file alone is only today (stefanpejcic/OpenPanel#1412),
+		// feed goaccess the last statsDays logs oldest first through stdin, .gz ones decompressed
+		logs, size := statsLogFiles(logFile, statsDays, statsMaxBytes)
+		if _, err := os.Stat(logFile); err == nil && size > 0 {
+			tmp := htmlOutput + ".tmp"
+			f, err := os.Create(tmp)
 			if err == nil {
+				in, closeAll := statsReader(logs)
 				// nice and the io class carry through conmon into the goaccess container
-				sh.LowPrio("podman", "run", "--memory=256m", "--cpus=0.5",
+				runErr := sh.LowPrio("podman", "run", "--memory=256m", "--cpus=0.5",
 					"-v", "/usr/local/share/GeoIP/GeoLite2-City_20231219/GeoLite2-City.mmdb:/GeoLite2-City.mmdb",
-					"-v", logFile+":/var/log/caddy/access.log",
 					"-v", outputDir+":"+outputDir,
 					"--rm", "-i", "-e", "LANG=EN", "allinurl/goaccess",
 					"-e", excluded, "--ignore-panel=KEYPHRASES", "-a", "-o", "html",
-					"--log-format=CADDY", "/var/log/caddy/access.log").StdinReader(os.Stdin).Stdout(f).Run()
+					"--log-format=CADDY", "--no-progress", "-").StdinReader(in).Stdout(f).Run()
+				closeAll()
 				f.Close()
-			}
-			if b, err := os.ReadFile(htmlOutput); err == nil {
-				conf.WriteFileKeep(htmlOutput, strings.ReplaceAll(string(b), "Dashboard", domain), false)
+				// a failed run (out of memory on a huge log) keeps the last good report instead of blanking it
+				if b, err := os.ReadFile(tmp); runErr == nil && err == nil && len(b) > 0 {
+					conf.WriteFileKeep(htmlOutput, strings.ReplaceAll(string(b), "Dashboard", domain), false)
+				}
+				os.Remove(tmp)
 			}
 			if debug {
 				fmt.Printf("Processed domain %s for user %s with IP exclusions\n", domain, username)
@@ -176,7 +268,7 @@ func statsProcess(username string, debug bool) {
 				fmt.Printf("Processed domain %s for user %s\n", domain, username)
 			}
 		} else {
-			fmt.Printf("Skipped empty log file for domain %s of user %s\n", domain, username)
+			fmt.Printf("Skipped empty log files for domain %s of user %s\n", domain, username)
 		}
 	}
 }
