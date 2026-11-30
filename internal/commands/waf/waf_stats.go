@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf_stats.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
 // Last Modified: 20.11.2026
