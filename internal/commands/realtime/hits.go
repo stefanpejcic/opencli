@@ -38,7 +38,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"opencli/internal/conf"
@@ -151,18 +150,12 @@ func jsonStr(s string) string {
 // quarantine moves the file into the volume's .quarantine in the layout the panel's Quarantine page reads
 func quarantine(root, file, rel, sig string) bool {
 	q := root + "/.quarantine"
-	if tenantfs.Mkdir(root, q) != nil {
-		return false
-	}
 	if tenantfs.Mv(root, file, filepath.Dir(q+"/"+rel)) != nil {
 		return false
 	}
-	if dir, err := tenantfs.Resolve(root, q); err == nil {
-		if f, err := os.OpenFile(dir+"/.metadata.jsonl", os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW, 0o666); err == nil {
-			fmt.Fprintf(f, `{"path":%s,"signature":%s,"quarantined_at":%s}`+"\n", jsonStr(rel), jsonStr(sig), jsonStr(stamp()))
-			f.Close()
-		}
-	}
+	// the folder is the tenant's, Append won't follow a link or hang on a fifo planted as the metadata file
+	line := fmt.Sprintf(`{"path":%s,"signature":%s,"quarantined_at":%s}`+"\n", jsonStr(rel), jsonStr(sig), jsonStr(stamp()))
+	tenantfs.Append(root, q+"/.metadata.jsonl", 0o666, []byte(line))
 	return true
 }
 

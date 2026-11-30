@@ -158,6 +158,10 @@ func (clamavScanner) ready() error {
 	if strings.TrimSpace(out) != "true" {
 		return errors.New("the clamav container is not running")
 	}
+	// the container stays up when clamd inside it was killed, e.g. by the OOM killer
+	if !sh.C("podman", "--events-backend=none", "exec", clamContainer, "clamdscan", "--ping", "1").Timeout(15 * time.Second).Quiet().OK() {
+		return errors.New("clamd in the clamav container doesn't answer, restart the container")
+	}
 	return nil
 }
 
