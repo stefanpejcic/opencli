@@ -233,6 +233,6 @@ func (r *run) checkSMTPBlock() {
 		more = fmt.Sprintf("\n...and %d more", len(hits)-10)
 	}
 	r.writeNotification("warning", "security", smtpBlockTitle,
-		fmt.Sprintf("The outgoing port 25 block stopped these accounts from connecting straight to other mail servers:\n%s%s\nMalware on a hacked website sends spam this way, so scan the websites of those accounts. Later detections are added to %s. A website that really has to send on port 25 can be allowed with: opencli email-smtp-block allow <user>", strings.Join(msgLines, "\n"), more, smtpBlockLog),
+		fmt.Sprintf("The outgoing port 25 block stopped these accounts from connecting straight to other mail servers:\n%s%s\nMalware on a hacked website sends spam this way, so scan the websites of those accounts. Later detections are added to %s.", strings.Join(msgLines, "\n"), more, smtpBlockLog),
 		ojson.Compact(ojson.New().Set("kind", "smtp_block").Set("accounts", accounts)))
 }
