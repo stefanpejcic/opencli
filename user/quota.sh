@@ -390,6 +390,9 @@ main() {
     if [[ $# -eq 0 ]]; then
         generate_report
         notify_disk_limits
+        # the panel caches the report for 30 min, drop it so the cron run shows up right away
+        redis_drop_key openpanel_cache__load_quota_report &>/dev/null
+        redis_drop_pattern "openpanel_cache_get_disk_and_inodes_for_user:*" &>/dev/null
         exit 0
     fi
 

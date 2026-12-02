@@ -327,8 +327,10 @@ print_users() {
 
         local disk_used="0GB" disk_hard="unlimited" inodes_used=0 inodes_hard="unlimited"
         local disk_used_kb=0 disk_hard_kb=0 inodes_used_n=0 inodes_hard_n=0
-        if [ -n "${QUOTA_ROWS[$plain]:-}" ]; then
-            IFS=$'\t' read -r disk_used_kb disk_hard_kb inodes_used_n inodes_hard_n <<< "${QUOTA_ROWS[$plain]}"
+        # report rows are system users, which is the context and doesn't change on rename
+        local quota_key="${context:-$plain}"
+        if [ -n "${QUOTA_ROWS[$quota_key]:-}" ]; then
+            IFS=$'\t' read -r disk_used_kb disk_hard_kb inodes_used_n inodes_hard_n <<< "${QUOTA_ROWS[$quota_key]}"
             disk_used=$(humangb "$disk_used_kb")
             [ "$disk_hard_kb" != "0" ] && disk_hard=$(humangb "$disk_hard_kb")
             inodes_used=$inodes_used_n
