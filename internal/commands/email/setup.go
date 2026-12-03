@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -267,9 +268,19 @@ func setup(args []string) int {
 		sh.C("podman", "exec", container, "postfix", "reload").Quiet().Run()
 	}
 
-	if pair == "email add" && rc == 0 && !suHasKey(suAccounts, strings.ToLower(a3), "|", true) {
-		suEprintf("Error: '%s' was not saved to the mailserver accounts file.\n", a3)
-		rc = 1
+	// a mailserver still in its no-accounts restart loop can take a moment to show the line, so look again before giving up
+	saved := false
+	if pair == "email add" && rc == 0 {
+		for i := 0; i < 10 && !saved; i++ {
+			if i > 0 {
+				time.Sleep(time.Second)
+			}
+			saved = suHasKey(suAccounts, strings.ToLower(a3), "|", true)
+		}
+		if !saved {
+			suEprintf("Error: '%s' was not saved to the mailserver accounts file.\n", a3)
+			rc = 1
+		}
 	}
 
 	st := &suState{}
