@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/hits.go
 // Description: Real-time malware scanning: quarantine, logging and notifications for detections.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>|notify-user <yes|no>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026

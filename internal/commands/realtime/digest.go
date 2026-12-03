@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/digest.go
 // Description: Real-time malware scanning: detections rolled into one notification so an outbreak doesn't flood the admin.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>|notify-user <yes|no>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -289,6 +289,12 @@ func (d *digest) post(send bool) {
 func (d *digest) mailUser(name string) {
 	u := d.Users[name]
 	if u == nil || u.New == 0 {
+		return
+	}
+	// notify_user=no: the admin still gets the digest, the account's counters are cleared as if it was mailed
+	// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+	if !notifyUserOn() {
+		u.New, u.NewQ, u.NewR, u.Files = 0, 0, 0, nil
 		return
 	}
 	label := d.remover()

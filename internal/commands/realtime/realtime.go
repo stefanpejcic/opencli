@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/realtime.go
 // Description: Real-time malware scanning: the command, its settings and the service loop.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>|notify-user <yes|no>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -46,7 +46,7 @@ import (
 	"opencli/internal/sh"
 )
 
-const usageLine = "opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>"
+const usageLine = "opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>|notify-user <yes|no>>"
 
 func init() {
 	cli.Register(&cli.Command{
@@ -77,6 +77,9 @@ type config struct {
 	ext      extSet
 	delay    time.Duration
 	excludes []string
+	// accounts get their own email about detections unless notify_user=no, both admin and user are notified by default
+	// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+	notifyUser bool
 }
 
 func loadConfig() config {
@@ -103,8 +106,13 @@ func loadConfig() config {
 		list = defaultExcludes
 	}
 	c.excludes = parseExcludes(list)
+	c.notifyUser = notifyUserOn()
 	return c
 }
+
+// notifyUserOn reads notify_user on every call, the ImunifyAV hook sends digest emails from its own process
+// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+func notifyUserOn() bool { return conf.Get(cfgFile, "notify_user") != "no" }
 
 func saveKey(key, value string) error {
 	lines := conf.Lines(cfgFile)
@@ -140,6 +148,8 @@ func run(args []string) int {
 		return setAction(cli.Arg(args, 1))
 	case "exclude":
 		return exclude(cli.Arg(args, 1), cli.Arg(args, 2), cli.HasFlag(args, "--json"))
+	case "notify-user":
+		return setNotifyUser(cli.Arg(args, 1))
 	case "run":
 		return daemon()
 	}
@@ -187,6 +197,25 @@ func setAction(name string) int {
 		fmt.Println("Detected files will be moved to quarantine.")
 	} else {
 		fmt.Println("Detected files will be reported and left in place.")
+	}
+	return 0
+}
+
+// setNotifyUser turns the account's own detection emails on or off, the admin notification is the realtime_scan switch in notifications.ini
+// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+func setNotifyUser(v string) int {
+	if v != "yes" && v != "no" {
+		fmt.Println("Usage: opencli malware-realtime notify-user <yes|no>")
+		return 1
+	}
+	if err := saveKey("notify_user", v); err != nil {
+		fmt.Println("ERROR: " + err.Error())
+		return 1
+	}
+	if v == "yes" {
+		fmt.Println("Accounts will get an email when real-time scanning finds malware in their files.")
+	} else {
+		fmt.Println("Accounts will no longer get an email when real-time scanning finds malware, the admin notification is not changed.")
 	}
 	return 0
 }
@@ -382,6 +411,7 @@ type statusOut struct {
 	Configured     string        `json:"configured_scanner"`
 	Scanner        string        `json:"scanner"`
 	OnDetect       string        `json:"on_detect"`
+	NotifyUser     bool          `json:"notify_user"`
 	ImunifyLicense string        `json:"imunify_license,omitempty"`
 	Note           string        `json:"note"`
 	Scanners       []scannerInfo `json:"scanners"`
@@ -392,7 +422,7 @@ type statusOut struct {
 
 func status(asJSON bool) int {
 	c := loadConfig()
-	out := statusOut{Enabled: active(), Configured: c.scanner, OnDetect: c.onDetect, Excludes: c.excludes}
+	out := statusOut{Enabled: active(), Configured: c.scanner, OnDetect: c.onDetect, NotifyUser: c.notifyUser, Excludes: c.excludes}
 	if out.Excludes == nil {
 		out.Excludes = []string{}
 	}
@@ -461,6 +491,11 @@ func status(asJSON bool) int {
 	}
 	if out.Scanner != "" {
 		fmt.Println("On detection: " + out.Note)
+	}
+	if c.notifyUser {
+		fmt.Println("Account emails: on")
+	} else {
+		fmt.Println("Account emails: off")
 	}
 	if len(c.excludes) > 0 {
 		fmt.Printf("Excluded folders (scanned every %d minutes): %s\n", int(slowEvery.Minutes()), strings.Join(c.excludes, ", "))
