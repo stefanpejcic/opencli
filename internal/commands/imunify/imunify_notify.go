@@ -266,7 +266,7 @@ func notify() {
 			kind = "Custom malware scan"
 		}
 		// scans the real-time watcher queued: clean ones are dropped, detections go into its one combined notification, a failure shows at most once an hour
-		if realtime.Queued(path) {
+		if realtime.Queued(path, started, endsWith(ev, "SCAN_FINISHED")) {
 			kind = "Real-time scan"
 			if strings.HasSuffix(event, "SCAN_STARTED") || (errMsg == "" && malicious == 0) {
 				continue

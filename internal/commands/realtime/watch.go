@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/watch.go
 // Description: Real-time malware scanning: fanotify watcher for changed files under /home.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026

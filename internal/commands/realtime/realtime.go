@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/realtime.go
 // Description: Real-time malware scanning: the command, its settings and the service loop.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -45,7 +46,7 @@ import (
 	"opencli/internal/sh"
 )
 
-const usageLine = "opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>"
+const usageLine = "opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>"
 
 func init() {
 	cli.Register(&cli.Command{
@@ -57,6 +58,9 @@ func init() {
 }
 
 var stateFile = runDir + "/state.json"
+
+// deferredFile has the slow lane while the service is stopped
+func deferredFile() string { return stateDir + "/deferred.json" }
 
 const (
 	cfgFile  = "/etc/openpanel/openadmin/config/realtime_scan.ini"
@@ -72,6 +76,7 @@ type config struct {
 	onDetect string
 	ext      extSet
 	delay    time.Duration
+	excludes []string
 }
 
 func loadConfig() config {
@@ -92,6 +97,12 @@ func loadConfig() config {
 		secs = 2
 	}
 	c.delay = time.Duration(secs) * time.Second
+	// no key at all means the defaults, an empty one means nothing is excluded
+	list, ok := conf.Raw(cfgFile, "excludes")
+	if !ok {
+		list = defaultExcludes
+	}
+	c.excludes = parseExcludes(list)
 	return c
 }
 
@@ -127,6 +138,8 @@ func run(args []string) int {
 		return setScanner(cli.Arg(args, 1))
 	case "action":
 		return setAction(cli.Arg(args, 1))
+	case "exclude":
+		return exclude(cli.Arg(args, 1), cli.Arg(args, 2), cli.HasFlag(args, "--json"))
 	case "run":
 		return daemon()
 	}
@@ -178,6 +191,81 @@ func setAction(name string) int {
 	return 0
 }
 
+func exclude(op, folder string, asJSON bool) int {
+	usage := "Usage: opencli malware-realtime exclude <list [--json]|add <folder>|remove <folder>>"
+	list := loadConfig().excludes
+	switch op {
+	case "list":
+		if asJSON {
+			if list == nil {
+				list = []string{}
+			}
+			b, _ := json.MarshalIndent(map[string]any{"excludes": list, "rescan_minutes": int(slowEvery.Minutes())}, "", "  ")
+			fmt.Println(string(b))
+			return 0
+		}
+		if len(list) == 0 {
+			fmt.Println("No folders are excluded, every change is scanned right away.")
+			return 0
+		}
+		fmt.Printf("Changes in these folders are scanned once every %d minutes instead of right away:\n", int(slowEvery.Minutes()))
+		for _, x := range list {
+			fmt.Println("  " + x)
+		}
+		return 0
+	case "add", "remove":
+		x := cleanExclude(folder)
+		if x == "" {
+			fmt.Println(usage)
+			return 1
+		}
+		has := slices.Contains(list, x)
+		if op == "add" && has {
+			fmt.Println(x + " is already excluded.")
+			return 0
+		}
+		if op == "remove" && !has {
+			fmt.Println("ERROR: " + x + " is not in the list, see: opencli malware-realtime exclude list")
+			return 1
+		}
+		if op == "add" {
+			list = append(list, x)
+		} else {
+			list = slices.DeleteFunc(list, func(s string) bool { return s == x })
+		}
+		if err := saveKey("excludes", strings.Join(list, ",")); err != nil {
+			fmt.Println("ERROR: " + err.Error())
+			return 1
+		}
+		restartIfActive()
+		if op == "add" {
+			fmt.Printf("Changes in %s folders are now scanned once every %d minutes instead of right away.\n", x, int(slowEvery.Minutes()))
+		} else {
+			fmt.Println("Changes in " + x + " folders are scanned right away again.")
+		}
+		return 0
+	}
+	fmt.Println(usage)
+	return 1
+}
+
+// quarantineGlob is every account's quarantine folder, in ImunifyAV's ignore list format
+const quarantineGlob = "/home/*/docker-data/volumes/*_html_data/_data/.quarantine"
+
+// ignoreQuarantine keeps ImunifyAV's own scans out of the quarantine folders, or every manual and scheduled scan reports those files again
+func ignoreQuarantine() {
+	if !sh.Has("imunify-antivirus") {
+		return
+	}
+	out, _ := sh.C("imunify-antivirus", "malware", "ignore", "list", "--json", "--limit", "1000").Timeout(time.Minute).NoErr().Out()
+	if strings.Contains(out, `"`+quarantineGlob+`"`) {
+		return
+	}
+	if sh.C("imunify-antivirus", "malware", "ignore", "add", quarantineGlob).Timeout(time.Minute).Quiet().Run() != nil {
+		fmt.Println("WARNING: couldn't add " + quarantineGlob + " to ImunifyAV's ignore list, its scans will report quarantined files.")
+	}
+}
+
 func enable(args []string) int {
 	if v, ok := cli.Value(args, "--scanner="); ok {
 		if !validScanner(v) {
@@ -206,6 +294,7 @@ func enable(args []string) int {
 		return 1
 	}
 	w.close()
+	ignoreQuarantine()
 
 	os.WriteFile(unitFile, []byte(`[Unit]
 Description=OpenPanel real-time malware scanning
@@ -268,6 +357,7 @@ type state struct {
 	Detections  int64  `json:"detections"`
 	Quarantined int64  `json:"quarantined"`
 	Pending     int    `json:"pending"`
+	Deferred    int    `json:"deferred"`
 	Overflows   int64  `json:"overflows"`
 	LastScan    string `json:"last_scan"`
 	LastError   string `json:"last_error"`
@@ -295,13 +385,17 @@ type statusOut struct {
 	ImunifyLicense string        `json:"imunify_license,omitempty"`
 	Note           string        `json:"note"`
 	Scanners       []scannerInfo `json:"scanners"`
+	Excludes       []string      `json:"excludes"`
 	State          *state        `json:"state,omitempty"`
 	LastDetection  any           `json:"last_detection,omitempty"`
 }
 
 func status(asJSON bool) int {
 	c := loadConfig()
-	out := statusOut{Enabled: active(), Configured: c.scanner, OnDetect: c.onDetect}
+	out := statusOut{Enabled: active(), Configured: c.scanner, OnDetect: c.onDetect, Excludes: c.excludes}
+	if out.Excludes == nil {
+		out.Excludes = []string{}
+	}
 	for _, n := range scannerNames {
 		info := scannerInfo{Name: n, Available: true}
 		if err := scannerByName(n).ready(); err != nil {
@@ -368,6 +462,9 @@ func status(asJSON bool) int {
 	if out.Scanner != "" {
 		fmt.Println("On detection: " + out.Note)
 	}
+	if len(c.excludes) > 0 {
+		fmt.Printf("Excluded folders (scanned every %d minutes): %s\n", int(slowEvery.Minutes()), strings.Join(c.excludes, ", "))
+	}
 	fmt.Println("Available scanners:")
 	for _, s := range out.Scanners {
 		if s.Available {
@@ -378,6 +475,9 @@ func status(asJSON bool) int {
 	}
 	if st := out.State; st != nil {
 		fmt.Printf("Since %s: %d file changes seen, %d matched, %d scanned, %d detections, %d quarantined\n", st.Started, st.Events, st.Matched, st.Scanned, st.Detections, st.Quarantined)
+		if st.Deferred > 0 {
+			fmt.Printf("Waiting in excluded folders: %d files\n", st.Deferred)
+		}
 		if st.LastError != "" {
 			fmt.Println("Last error: " + st.LastError)
 		}
@@ -411,10 +511,21 @@ func daemon() int {
 		return 1
 	}
 	p := newPending(c.delay)
+	// files in excluded folders, each one scanned once slowEvery after its first change
+	slow := newPendingFor(slowEvery, slowEvery)
+	excludes = c.excludes
+	if n := slow.load(deferredFile(), time.Now()); n > 0 {
+		fmt.Printf("Picked up %d files from excluded folders that were waiting before the restart.\n", n)
+	}
 	var matched atomic.Int64
 	go func() {
 		err := w.run(func(path string, dir bool) {
 			matched.Add(1)
+			// a folder moved in is scanned right away wherever it lands, only file writes are slowed down
+			if !dir && inExcludedFolder(path) {
+				slow.add(path, false, time.Now())
+				return
+			}
 			p.add(path, dir, time.Now())
 		})
 		cli.Errf("ERROR: %v", err)
@@ -433,10 +544,11 @@ func daemon() int {
 	for {
 		select {
 		case <-sig:
+			slow.save(deferredFile())
 			return 0
 		case <-time.After(500 * time.Millisecond):
 		}
-		st.Events, st.Matched, st.Overflows, st.Pending = w.events.Load(), matched.Load(), w.overflow.Load(), p.size()
+		st.Events, st.Matched, st.Overflows, st.Pending, st.Deferred = w.events.Load(), matched.Load(), w.overflow.Load(), p.size(), slow.size()
 		if time.Since(lastSave) > 5*time.Second {
 			st.save()
 			lastSave = time.Now()
@@ -445,7 +557,7 @@ func daemon() int {
 			lastFlush = time.Now()
 			go flushDigest()
 		}
-		batch := existing(p.due(time.Now()))
+		batch := existing(append(p.due(time.Now()), slow.due(time.Now())...))
 		if len(batch) == 0 {
 			continue
 		}
@@ -476,6 +588,7 @@ func daemon() int {
 			st.save()
 			select {
 			case <-sig:
+				slow.save(deferredFile())
 				return 0
 			case <-time.After(retryWait):
 			}

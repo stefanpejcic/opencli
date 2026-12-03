@@ -113,8 +113,27 @@ func TestDigestText(t *testing.T) {
 	}
 }
 
+func TestDigestScanners(t *testing.T) {
+	now := time.Now()
+	d := &digest{ID: "x", Start: now.Unix()}
+	d.add(hitsFor("a", 1, true), "clamav", now)
+	d.add(hitsFor("a", 1, true), "imunify", now)
+	d.add(hitsFor("b", 1, true), "clamav", now)
+	if l := d.label(); l != "ClamAV and ImunifyAV" {
+		t.Fatal(l)
+	}
+	if _, message, details := d.text(); !strings.Contains(message, "ClamAV and ImunifyAV flagged them") || !strings.Contains(details, `"scanners":["clamav","imunify"]`) {
+		t.Fatalf("%s | %s", message, details)
+	}
+	removed := []outcome{{user: "c", path: "/home/c/x.php", display: "/var/www/html/x.php", sig: "s", removed: true}}
+	d.add(removed, "maldet", now)
+	if d.label() != "ClamAV, ImunifyAV and maldet" || d.remover() != "maldet" {
+		t.Fatal(d.label(), d.remover())
+	}
+}
+
 func TestErrorDue(t *testing.T) {
-	runDir = t.TempDir()
+	runDir, stateDir = t.TempDir(), t.TempDir()
 	if !ErrorDue() || ErrorDue() {
 		t.Fatal("one error notification per hour")
 	}

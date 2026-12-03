@@ -154,19 +154,111 @@ func TestImunifyCleans(t *testing.T) {
 }
 
 func TestQueued(t *testing.T) {
-	runDir = t.TempDir()
-	queuedFile = runDir + "/imunify_queued"
+	runDir, stateDir = t.TempDir(), t.TempDir()
+	queuedFile = stateDir + "/imunify_queued"
+	now := time.Now().Unix()
 	recordQueued([]string{"/home/a/x.php", "/home/a/dir"})
-	if !Queued("/home/a/x.php") || !Queued("/home/a/dir") {
+	if !Queued("/home/a/x.php", now+5, false) || !Queued("/home/a/dir", now+5, false) {
 		t.Fatal("recorded paths should be found")
 	}
-	if Queued("/home/a/other.php") || Queued("") {
+	if Queued("/home/a/other.php", now+5, false) || Queued("", now+5, false) {
 		t.Fatal("unknown paths are not ours")
+	}
+	// a scan that started before the path was queued is somebody else's
+	if Queued("/home/a/x.php", now-60, false) {
+		t.Fatal("a scan older than the queue line isn't ours")
+	}
+	// the finished event uses the line up, a manual scan of the same path later is not ours
+	if !Queued("/home/a/x.php", now+5, true) {
+		t.Fatal("the finished scan is ours")
+	}
+	if Queued("/home/a/x.php", now+30, false) {
+		t.Fatal("the line should be gone after its scan finished")
+	}
+	// ImunifyAV runs every put as its own scan, two puts need two finished scans
+	recordQueued([]string{"/home/a/y.php"})
+	recordQueued([]string{"/home/a/y.php"})
+	if !Queued("/home/a/y.php", now+5, true) || !Queued("/home/a/y.php", now+5, true) || Queued("/home/a/y.php", now+5, true) {
+		t.Fatal("two puts, two finished scans")
+	}
+	if !Queued("/home/a/dir", now+5, true) {
+		t.Fatal("the other path keeps its line")
 	}
 	old := time.Now().Add(-queuedFor - time.Hour).Unix()
 	os.WriteFile(queuedFile, []byte(fmt.Sprintf("%d\t/home/a/old.php\n", old)), 0o600)
-	if Queued("/home/a/old.php") {
+	if Queued("/home/a/old.php", now, false) {
 		t.Fatal("an entry older than queuedFor has expired")
+	}
+}
+
+func TestExcludes(t *testing.T) {
+	got := parseExcludes(" /wp-content/cache/, templates_c,,wp-content/cache ../etc,a/../b, .. ,/")
+	if !reflect.DeepEqual(got, []string{"wp-content/cache", "templates_c", "b"}) {
+		t.Fatalf("got %q", got)
+	}
+	if len(parseExcludes(defaultExcludes)) != 8 {
+		t.Fatal("the defaults should all parse")
+	}
+	excludes = parseExcludes(defaultExcludes)
+	defer func() { excludes = nil }()
+	vol := "/home/ctx/docker-data/volumes/ctx_html_data/_data"
+	for p, want := range map[string]bool{
+		vol + "/example.com/wp-content/cache/page/index.html":   true,
+		vol + "/example.com/wp-content/litespeed/css/a.css":     true,
+		vol + "/laravel/storage/framework/views/abc.php":        true,
+		vol + "/shop/generated/code/Magento/x.php":              true,
+		vol + "/example.com/wp-content/plugins/cache/x.php":     false,
+		vol + "/example.com/wp-content/cache.php":               false,
+		vol + "/example.com/generated/thumbs/a.php":             false,
+		vol + "/example.com/wp-content/uploads/cache/shell.php": false,
+		"/home/ctx/somewhere/wp-content/cache/x.php":            false,
+	} {
+		if inExcludedFolder(p) != want {
+			t.Errorf("%s: want %v", p, want)
+		}
+	}
+}
+
+func TestSlowLane(t *testing.T) {
+	p := newPendingFor(slowEvery, slowEvery)
+	now := time.Now()
+	f := "/home/c/docker-data/volumes/c_html_data/_data/s/wp-content/cache/a.html"
+	// rewritten every minute, still scanned once after slowEvery
+	for i := 0; i < 20; i++ {
+		p.add(f, false, now.Add(time.Duration(i)*time.Minute))
+		if got := p.due(now.Add(time.Duration(i) * time.Minute)); i < 15 && len(got) != 0 {
+			t.Fatalf("minute %d: due too early", i)
+		} else if i == 15 {
+			if len(got) != 1 {
+				t.Fatalf("minute 15: want one scan, got %v", got)
+			}
+		}
+	}
+}
+
+func TestSlowLaneSurvivesRestart(t *testing.T) {
+	file := t.TempDir() + "/deferred.json"
+	vol := "/home/c/docker-data/volumes/c_html_data/_data"
+	now := time.Now()
+	p := newPendingFor(slowEvery, slowEvery)
+	p.add(vol+"/s/wp-content/cache/a.html", false, now.Add(-10*time.Minute))
+	p.add(vol+"/s/wp-content/cache/b.html", false, now)
+	p.save(file)
+	q := newPendingFor(slowEvery, slowEvery)
+	if n := q.load(file, now); n != 2 {
+		t.Fatalf("loaded %d", n)
+	}
+	// a.html keeps its first change time, so it's due 5 minutes after the restart and not 15
+	if got := q.due(now.Add(5 * time.Minute)); len(got) != 1 || got[0].path != vol+"/s/wp-content/cache/a.html" {
+		t.Fatalf("got %v", got)
+	}
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("the file is removed once loaded")
+	}
+	// nothing waiting, nothing written
+	newPendingFor(slowEvery, slowEvery).save(file)
+	if _, err := os.Stat(file); err == nil {
+		t.Fatal("an empty lane leaves no file")
 	}
 }
 

@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/digest.go
 // Description: Real-time malware scanning: detections rolled into one notification so an outbreak doesn't flood the admin.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -33,6 +33,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,17 +72,17 @@ type digestUser struct {
 
 // one admin notification that grows while detections keep coming
 type digest struct {
-	ID      string                 `json:"id"`
-	Start   int64                  `json:"start"`
-	Last    int64                  `json:"last"`
-	Sent    int64                  `json:"sent"`
-	SentAt  int                    `json:"sent_at"`
-	Scanner string                 `json:"scanner"`
-	Users   map[string]*digestUser `json:"users"`
-	Files   []string               `json:"files"`
+	ID       string                 `json:"id"`
+	Start    int64                  `json:"start"`
+	Last     int64                  `json:"last"`
+	Sent     int64                  `json:"sent"`
+	SentAt   int                    `json:"sent_at"`
+	Scanners []string               `json:"scanners"`
+	Users    map[string]*digestUser `json:"users"`
+	Files    []string               `json:"files"`
 }
 
-func digestPath() string { return runDir + "/digest.json" }
+func digestPath() string { return stateDir + "/digest.json" }
 
 // the daemon and the ImunifyAV hook are two processes writing the same digest
 func lockDigest() func() {
@@ -104,7 +105,11 @@ func loadDigest() *digest {
 
 func (d *digest) save() {
 	raw, _ := json.Marshal(d)
-	os.WriteFile(digestPath(), raw, 0o600)
+	os.MkdirAll(stateDir, 0o700)
+	tmp := digestPath() + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		os.Rename(tmp, digestPath())
+	}
 }
 
 func (d *digest) open(now time.Time) bool {
@@ -122,7 +127,10 @@ func (d *digest) total() (found, quarantined, removed int) {
 
 // add puts a batch of detections into the digest
 func (d *digest) add(out []outcome, scannerName string, now time.Time) {
-	d.Last, d.Scanner = now.Unix(), scannerName
+	d.Last = now.Unix()
+	if !slices.Contains(d.Scanners, scannerName) {
+		d.Scanners = append(d.Scanners, scannerName)
+	}
 	if d.Users == nil {
 		d.Users = map[string]*digestUser{}
 	}
@@ -178,6 +186,29 @@ func (d *digest) names() []string {
 	return names
 }
 
+// label names every scanner in the digest, "ClamAV and ImunifyAV"
+func (d *digest) label() string {
+	var names []string
+	for _, s := range d.Scanners {
+		names = append(names, scannerLabel[s])
+	}
+	switch len(names) {
+	case 0:
+		return "The scanner"
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+// remover is the scanner that takes files away itself, only maldet does that
+func (d *digest) remover() string {
+	if len(d.Scanners) > 1 && slices.Contains(d.Scanners, "maldet") {
+		return scannerLabel["maldet"]
+	}
+	return d.label()
+}
+
 func outcomeTail(label string, found, q, r int) string {
 	switch {
 	case q == found:
@@ -194,7 +225,7 @@ func outcomeTail(label string, found, q, r int) string {
 func (d *digest) text() (title, message, details string) {
 	found, q, r := d.total()
 	names := d.names()
-	label := scannerLabel[d.Scanner]
+	label, remover := d.label(), d.remover()
 	s := ""
 	if found > 1 {
 		s = "s"
@@ -210,7 +241,7 @@ func (d *digest) text() (title, message, details string) {
 	// the title stays the same so a snooze in OpenAdmin keeps matching while the counts change
 	title = "Real-time scan found malware"
 	if len(names) == 1 {
-		message = fmt.Sprintf("%d malicious file%s on account %s. %s flagged them right after they changed: %s. %s", found, s, names[0], label, files, outcomeTail(label, found, q, r))
+		message = fmt.Sprintf("%d malicious file%s on account %s. %s flagged them right after they changed: %s. %s", found, s, names[0], label, files, outcomeTail(remover, found, q, r))
 	} else {
 		var per []string
 		for i, n := range names {
@@ -220,7 +251,7 @@ func (d *digest) text() (title, message, details string) {
 			}
 			per = append(per, n+" ("+strconv.Itoa(d.Users[n].Found)+")")
 		}
-		message = fmt.Sprintf("%d malicious files on %d accounts: %s. %s flagged them right after they changed. %s First files: %s.", found, len(names), strings.Join(per, ", "), label, outcomeTail(label, found, q, r), files)
+		message = fmt.Sprintf("%d malicious files on %d accounts: %s. %s flagged them right after they changed. %s First files: %s.", found, len(names), strings.Join(per, ", "), label, outcomeTail(remover, found, q, r), files)
 	}
 	message += " New detections in the next " + strconv.Itoa(int(digestGap.Minutes())) + " minutes are added to this notification."
 	if len(names) > 50 {
@@ -231,12 +262,13 @@ func (d *digest) text() (title, message, details string) {
 	}
 	fj, _ := json.Marshal(d.Files)
 	nj, _ := json.Marshal(names)
+	sj, _ := json.Marshal(d.Scanners)
 	user := ""
 	if len(names) == 1 {
 		user = names[0]
 	}
-	details = fmt.Sprintf(`{"digest_id":%s,"user":%s,"users":%s,"accounts":%d,"scanner":%s,"malicious":%d,"quarantined":%d,"malicious_files":%s}`,
-		jsonStr(d.ID), jsonStr(user), nj, len(d.Users), jsonStr(d.Scanner), found, q, fj)
+	details = fmt.Sprintf(`{"digest_id":%s,"user":%s,"users":%s,"accounts":%d,"scanners":%s,"malicious":%d,"quarantined":%d,"malicious_files":%s}`,
+		jsonStr(d.ID), jsonStr(user), nj, len(d.Users), sj, found, q, fj)
 	return
 }
 
@@ -259,7 +291,7 @@ func (d *digest) mailUser(name string) {
 	if u == nil || u.New == 0 {
 		return
 	}
-	label := scannerLabel[d.Scanner]
+	label := d.remover()
 	lines := make([]string, 0, len(u.Files)+1)
 	for _, f := range u.Files {
 		lines = append(lines, "- "+f)
@@ -352,9 +384,10 @@ func flushDigest() {
 func ErrorDue() bool {
 	unlock := lockDigest()
 	defer unlock()
-	f := runDir + "/error_notified"
+	f := stateDir + "/error_notified"
 	if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) < time.Hour {
 		return false
 	}
+	os.MkdirAll(stateDir, 0o700)
 	return os.WriteFile(f, nil, 0o600) == nil
 }

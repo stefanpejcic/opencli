@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/hits.go
 // Description: Real-time malware scanning: quarantine, logging and notifications for detections.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -37,6 +37,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/conf"
@@ -45,25 +46,39 @@ import (
 	"opencli/internal/tenantfs"
 )
 
-// vars so the tests can point them at a temp folder
+// vars so the tests can point them at a temp folder, runDir has the locks and stats, stateDir what has to outlive a reboot
 var (
 	runDir     = "/run/openpanel-realtime-scan"
-	queuedFile = runDir + "/imunify_queued"
+	stateDir   = "/var/lib/openpanel/realtime-scan"
+	queuedFile = stateDir + "/imunify_queued"
 )
 
 const (
 	hitLog = "/var/log/openpanel/admin/realtime_scan.log"
-	// how long a queued path counts as ours, a busy ImunifyAV queue can sit on it for a while
+	// a queued path whose scan never finished stops counting as ours after this, a busy ImunifyAV queue can sit on it for a while
 	queuedFor = 6 * time.Hour
 )
 
 func stamp() string { return time.Now().Format("2006-01-02 15:04:05") }
 
+// lockQueued serializes the daemon adding lines and the notify hook taking them out
+func lockQueued() func() {
+	os.MkdirAll(runDir, 0o700)
+	f, err := os.OpenFile(runDir+"/imunify_queued.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return func() {}
+	}
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	return func() { f.Close() }
+}
+
 // recordQueued notes the paths handed to ImunifyAV so its scan events can be told apart from manual scans
 func recordQueued(paths []string) {
-	os.MkdirAll(runDir, 0o700)
+	unlock := lockQueued()
+	defer unlock()
+	os.MkdirAll(filepath.Dir(queuedFile), 0o700)
 	if st, err := os.Stat(queuedFile); err == nil && st.Size() > 512*1024 {
-		pruneQueued()
+		writeQueued(conf.Lines(queuedFile))
 	}
 	f, err := os.OpenFile(queuedFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
@@ -76,36 +91,51 @@ func recordQueued(paths []string) {
 	f.Close()
 }
 
-func pruneQueued() {
+// writeQueued saves the lines that haven't expired
+func writeQueued(lines []string) {
 	cut := time.Now().Add(-queuedFor).Unix()
 	var keep []string
-	for _, l := range conf.Lines(queuedFile) {
+	for _, l := range lines {
 		if ts, _, ok := strings.Cut(l, "\t"); ok {
 			if n, _ := strconv.ParseInt(ts, 10, 64); n >= cut {
 				keep = append(keep, l)
 			}
 		}
 	}
+	content := ""
+	if len(keep) > 0 {
+		content = strings.Join(keep, "\n") + "\n"
+	}
 	tmp := queuedFile + ".tmp"
-	if os.WriteFile(tmp, []byte(strings.Join(keep, "\n")+"\n"), 0o600) == nil {
+	if os.WriteFile(tmp, []byte(content), 0o600) == nil {
 		os.Rename(tmp, queuedFile)
 	}
 }
 
-// Queued tells the ImunifyAV notify hook that a scan of path was started by real-time scanning
-func Queued(path string) bool {
+// Queued tells the ImunifyAV notify hook that a scan of path was started by real-time scanning, a finished scan uses up its line
+func Queued(path string, started int64, finished bool) bool {
 	if path == "" {
 		return false
 	}
+	unlock := lockQueued()
+	defer unlock()
 	cut := time.Now().Add(-queuedFor).Unix()
-	for _, l := range conf.Lines(queuedFile) {
+	lines := conf.Lines(queuedFile)
+	// lines are in queue order, so the oldest one that fits is this scan's, ImunifyAV runs every put as its own scan
+	for i, l := range lines {
 		ts, p, ok := strings.Cut(l, "\t")
 		if !ok || p != path {
 			continue
 		}
-		if n, _ := strconv.ParseInt(ts, 10, 64); n >= cut {
-			return true
+		n, _ := strconv.ParseInt(ts, 10, 64)
+		// queued after this scan started means it belongs to a later one
+		if n < cut || (started > 0 && n > started+1) {
+			continue
 		}
+		if finished {
+			writeQueued(append(lines[:i:i], lines[i+1:]...))
+		}
+		return true
 	}
 	return false
 }

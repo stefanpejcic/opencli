@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/realtime/paths.go
 // Description: Real-time malware scanning: path filters and batching of changed files.
-// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>>
+// Usage: opencli malware-realtime <status [--json]|enable [--scanner=<name>] [--action=<name>]|disable|scanner <auto|imunify|clamav|maldet>|action <quarantine|notify>|exclude <list|add <folder>|remove <folder>>>
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 30.11.2026
@@ -30,9 +30,11 @@
 package realtime
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -50,6 +52,12 @@ const (
 	// cap on files taken from one moved-in folder for the scanners that want a file list
 	walkLimit = 20000
 )
+
+// cache folders that rewrite .php/.html files on every page view, changes there wait for the slow lane
+const defaultExcludes = "wp-content/cache,wp-content/litespeed,templates_c,storage/framework/views,var/cache,generated/code,generated/metadata,.git"
+
+// a file changed in an excluded folder is scanned this long after its first change, however often it's rewritten in between
+const slowEvery = 15 * time.Minute
 
 const defaultExtensions = "php,php3,php4,php5,php7,php8,phtml,pht,phar,phps,inc,js,mjs,html,htm,shtml,svg,htaccess,pl,py,cgi,sh,so,exe,ico,suspected"
 
@@ -73,6 +81,48 @@ func volume(p string) (root, ctx, rel string, ok bool) {
 // skipped is true for our own quarantine and for node_modules
 func skipped(rel string) bool {
 	return rel == ".quarantine" || strings.HasPrefix(rel, ".quarantine/") || strings.Contains("/"+rel+"/", "/node_modules/")
+}
+
+// parseExcludes cleans a comma list of folders, a name with a slash matches that run of folders
+func parseExcludes(list string) []string {
+	var out []string
+	for _, x := range strings.FieldsFunc(list, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if x = cleanExclude(x); x != "" && !slices.Contains(out, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// cleanExclude is the folder as it's matched, empty when it can't be one
+func cleanExclude(x string) string {
+	x = strings.Trim(strings.TrimSpace(x), "/")
+	if x == "" {
+		return ""
+	}
+	x = filepath.Clean(x)
+	if x == "." || x == ".." || strings.HasPrefix(x, "../") || strings.Contains(x, "/../") || strings.HasSuffix(x, "/..") {
+		return ""
+	}
+	return x
+}
+
+// excludes is set from the config when the service starts
+var excludes []string
+
+// inExcludedFolder is true for a path under one of the excluded folders anywhere in the volume, like node_modules
+func inExcludedFolder(p string) bool {
+	_, _, rel, ok := volume(p)
+	if !ok || rel == "" {
+		return false
+	}
+	padded := "/" + rel + "/"
+	for _, x := range excludes {
+		if strings.Contains(padded, "/"+x+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // watched is true for a path inside an account's html volume that isn't skipped
@@ -123,7 +173,11 @@ type pending struct {
 }
 
 func newPending(delay time.Duration) *pending {
-	return &pending{delay: delay, maxAge: 5 * delay, items: map[string]*pendingItem{}}
+	return newPendingFor(delay, 5*delay)
+}
+
+func newPendingFor(delay, maxAge time.Duration) *pending {
+	return &pending{delay: delay, maxAge: maxAge, items: map[string]*pendingItem{}}
 }
 
 func (p *pending) add(path string, dir bool, now time.Time) {
@@ -165,6 +219,57 @@ func (p *pending) due(now time.Time) []target {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
 	return out
+}
+
+type savedItem struct {
+	Path  string `json:"path"`
+	First int64  `json:"first"`
+	Dir   bool   `json:"dir,omitempty"`
+}
+
+// save writes what is waiting to file, the slow lane can hold 15 minutes of changes that a restart shouldn't lose
+func (p *pending) save(file string) {
+	p.mu.Lock()
+	items := make([]savedItem, 0, len(p.items))
+	for path, it := range p.items {
+		items = append(items, savedItem{path, it.first.Unix(), it.dir})
+	}
+	p.mu.Unlock()
+	if len(items) == 0 {
+		os.Remove(file)
+		return
+	}
+	raw, _ := json.Marshal(items)
+	os.MkdirAll(filepath.Dir(file), 0o700)
+	tmp := file + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		os.Rename(tmp, file)
+	}
+}
+
+// load puts back what save wrote, each path keeps its first change time so it isn't pushed back
+func (p *pending) load(file string, now time.Time) int {
+	var items []savedItem
+	raw, err := os.ReadFile(file)
+	os.Remove(file)
+	if err != nil || json.Unmarshal(raw, &items) != nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, it := range items {
+		if !watched(it.Path) || len(p.items) >= pendingLimit {
+			continue
+		}
+		first := time.Unix(it.First, 0)
+		if first.After(now) {
+			first = now
+		}
+		p.items[it.Path] = &pendingItem{first: first, last: first, dir: it.Dir}
+		n++
+	}
+	return n
 }
 
 func (p *pending) size() int {

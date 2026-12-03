@@ -168,7 +168,7 @@ func configureLimits() {
 		av("config", "update", c)
 	}
 	fmt.Println("Adding Containers, Images and writable filesystems to ignored files list..")
-	for _, p := range []string{"/home/*/docker-data/overlay", "/home/*/docker-data/containers", "/home/*/docker-data/image"} {
+	for _, p := range []string{"/home/*/docker-data/overlay", "/home/*/docker-data/containers", "/home/*/docker-data/image", "/home/*/docker-data/volumes/*_html_data/_data/.quarantine"} {
 		sh.C("imunify360-agent", "malware", "ignore", "add", p).Run()
 	}
 	f, err := os.OpenFile("/etc/sysconfig/imunify360/malware-filters-admin-conf/ignored.txt", os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
