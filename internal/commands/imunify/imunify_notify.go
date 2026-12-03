@@ -41,6 +41,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/commands/realtime"
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
@@ -263,6 +264,20 @@ func notify() {
 		kind := "Malware scan"
 		if strings.HasPrefix(event, "CUSTOM_") {
 			kind = "Custom malware scan"
+		}
+		// scans the real-time watcher queued: clean ones are dropped, detections go into its one combined notification, a failure shows at most once an hour
+		if realtime.Queued(path, started, endsWith(ev, "SCAN_FINISHED")) {
+			kind = "Real-time scan"
+			if strings.HasSuffix(event, "SCAN_STARTED") || (errMsg == "" && malicious == 0) {
+				continue
+			}
+			if errMsg == "" {
+				realtime.ImunifyHits(strList(alt(ev, "malicious_files", []any{})))
+				continue
+			}
+			if !realtime.ErrorDue() {
+				continue
+			}
 		}
 		// scheduled scans go through every account one by one, those are rolled into one combined notification
 		inBatch := strings.HasPrefix(event, "USER_SCAN_") && user != ""
