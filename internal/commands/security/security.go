@@ -83,7 +83,7 @@ var collectors = []func() Layer{
 	waf, wafRules, botControl,
 	realtimeScan, imunifyScan, clamav, autoRepair,
 	rblServer,
-	sshLogin,
+	osUpdates, sshLogin,
 }
 
 func run(args []string) int {

@@ -516,6 +516,45 @@ func rblServer() Layer {
 	return l
 }
 
+func osUpdates() Layer {
+	l := Layer{ID: "os_updates", Facts: map[string]any{}}
+	switch {
+	case sh.Has("dnf"):
+		out := sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Str()
+		l.Facts["security_updates"] = countLines2(out)
+		l.Facts["reboot_needed"] = sh.Has("needs-restarting") && sh.C("needs-restarting", "-r").Timeout(quick).Quiet().Code() == 1
+	case sh.Has("apt-get"):
+		out := sh.LowPrio("apt-get", "-s", "upgrade").Timeout(90 * time.Second).NoErr().Str()
+		n := 0
+		for _, line := range strings.Split(out, "\n") {
+			if strings.HasPrefix(line, "Inst ") && strings.Contains(line, "-security") {
+				n++
+			}
+		}
+		l.Facts["security_updates"] = n
+		l.Facts["reboot_needed"] = conf.Exists("/var/run/reboot-required")
+	default:
+		l.State = stMissing
+		return l
+	}
+	if l.Facts["security_updates"].(int) > 0 {
+		l.State = stWarn
+	} else {
+		l.State = stOn
+	}
+	return l
+}
+
+func countLines2(s string) int {
+	n := 0
+	for _, line := range strings.Split(s, "\n") {
+		if strings.TrimSpace(line) != "" {
+			n++
+		}
+	}
+	return n
+}
+
 func sshLogin() Layer {
 	l := Layer{ID: "ssh", Facts: map[string]any{}}
 	out := sh.C("sshd", "-T").Timeout(quick).NoErr().Str()
