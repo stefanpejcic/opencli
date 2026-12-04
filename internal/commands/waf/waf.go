@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 20.11.2026
+// Last Modified: 30.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,6 +30,7 @@
 package waf
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/podman"
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
 )
@@ -47,13 +49,18 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "waf",
 		Desc:  "Manage CorazaWAF",
-		Usage: "opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]",
+		Usage: "opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]",
 		Run:   waf,
 	})
 }
 
+// tests point these at a temp dir
+var (
+	domainsDir   = "/etc/openpanel/caddy/domains"
+	suspendedDir = "/etc/openpanel/caddy/suspended_domains"
+)
+
 const (
-	domainsDir  = "/etc/openpanel/caddy/domains"
 	crsDir      = "/etc/openpanel/caddy/coreruleset"
 	customImage = `CADDY_IMAGE="openpanel/caddy-coraza"`
 	auditLog    = "/var/log/caddy/coraza_audit.log"
@@ -80,6 +87,7 @@ Commands:
   ids                                          Display all rule IDs from enabled sets.
   update                                       Update OWASP CRS and CRS plugins.
   update log                                   Show OWASP CRS update history (git log).
+  reload                                       Make Caddy read changed rule files, a normal reload keeps the old rules.
   stats <country|agent|hourly|ip|request|path> Display top requests by country, ip, path, etc.
   count                                         Display total number of audit log records.
 
@@ -96,6 +104,7 @@ Examples:
   opencli waf user stefan disable
   opencli waf plugins
   opencli waf plugins install
+  opencli waf reload
   opencli waf stats ip
   opencli waf stats hourly
 `)
@@ -163,9 +172,37 @@ func checkStatus() {
 	}
 }
 
-func reloadCaddyNow() {
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+// waits for caddy so a config it refuses gets noticed, a stopped caddy reads the files when it starts
+var reloadCaddyNow = func() bool {
+	if !podman.IsRunning("caddy") {
+		return true
+	}
+	return podman.CaddyReload()
 }
+
+var errCaddyRefused = errors.New("caddy refused the config")
+
+// sets SecRuleEngine in the files and reloads caddy, the files are put back when caddy refuses them
+func switchEngine(files []string, value string) error {
+	saved := map[string]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		saved[f] = string(b)
+		setEngine(f, value)
+	}
+	if len(saved) == 0 || reloadCaddyNow() {
+		return nil
+	}
+	for f, old := range saved {
+		conf.WriteFileKeep(f, old, true)
+	}
+	return errCaddyRefused
+}
+
+const notApplied = "Caddy did not accept the configuration, so nothing was changed. Run 'podman exec caddy caddy validate --config /etc/caddy/Caddyfile' to see what is wrong."
 
 func sentinel(action, title, message string) {
 	sh.Opencli("sentinel", "--action="+action, "--title="+title, "--message="+message).Quiet().Background()
@@ -196,13 +233,11 @@ func setDomain(domain, action string) {
 		fmt.Printf("Invalid action: %s. Use 'enable', 'disable' or 'monitor'.\n", action)
 		cli.Exit(1)
 	}
-	if setEngine(file, value) {
-		reloadCaddyNow()
-		fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, domain)
-	} else {
-		fmt.Printf("Failed setting SecRuleEngine %s - please contact Administrator.\n", value)
+	if switchEngine([]string{file}, value) != nil {
+		fmt.Printf("Failed setting SecRuleEngine %s for domain %s. %s\n", value, domain, notApplied)
 		cli.Exit(1)
 	}
+	fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, domain)
 	done := action + "d"
 	if action == "monitor" {
 		done = "set to monitor only"
@@ -249,31 +284,40 @@ func setUser(username, action string) {
 		}
 		return
 	case "enable":
-		os.Remove(flag)
 		value = "On"
 		// without the module domains-add sets Off anyway, so leave existing domains alone
 		if !wafModule() {
+			os.Remove(flag)
 			fmt.Printf("CorazaWAF will be used for new domains of user %s once the 'waf' module is enabled.\n", username)
 			return
 		}
 	case "disable":
-		touch(flag)
 		value = "Off"
 	default:
 		fmt.Printf("Invalid action: %s. Use 'enable' or 'disable'.\n", action)
 		cli.Exit(1)
 	}
+	var files []string
 	for _, d := range domains {
 		// suspended domains keep the real vhost in suspended_domains, update both
-		for _, f := range []string{domainFile(d), "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"} {
+		for _, f := range []string{domainFile(d), suspendedDir + "/" + d + ".conf"} {
 			if conf.IsFile(f) {
-				setEngine(f, value)
+				files = append(files, f)
 			}
 		}
-		fmt.Printf("- SecRuleEngine %s is now set for domain %s\n", value, d)
 	}
-	if out != "" {
-		reloadCaddyNow()
+	if switchEngine(files, value) != nil {
+		fmt.Printf("Failed setting SecRuleEngine %s for the domains of user %s. %s\n", value, username, notApplied)
+		cli.Exit(1)
+	}
+	// the flag follows the domains so a refused config leaves the user as it was
+	if action == "enable" {
+		os.Remove(flag)
+	} else {
+		touch(flag)
+	}
+	for _, d := range domains {
+		fmt.Printf("- SecRuleEngine %s is now set for domain %s\n", value, d)
 	}
 	fmt.Printf("CorazaWAF is now %sd for all current and new domains of user %s\n", action, username)
 	sentinel("waf_domain", "WAF "+action+" for user", "CorazaWAF has been "+action+"d for all domains of user '"+username+"'.")
@@ -343,6 +387,8 @@ func waf(args []string) int {
 	case "disable":
 		disable(a2)
 		return 0
+	case "reload":
+		return reloadRulesCmd()
 	case "update":
 		switch a2 {
 		case "":
