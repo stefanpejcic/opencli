@@ -32,6 +32,7 @@ package main
 // every command package registers itself in init
 import (
 	_ "opencli/internal/commands/admin"
+	_ "opencli/internal/commands/crowdsec"
 	_ "opencli/internal/commands/docker"
 	_ "opencli/internal/commands/domaincmd"
 	_ "opencli/internal/commands/domains"
