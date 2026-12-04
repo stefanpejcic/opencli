@@ -123,29 +123,6 @@ TimeoutSec=0
 `},
 		{"/etc/dracut.conf.d/90-openpanel-quota.conf", "# OpenPanel: ext4 project quotas, see " + prjDracutDir + "\nadd_dracutmodules+=\" openpanel-quota \"\n"},
 	}
-	// on the host: project quotas are only counted until quotaon -P turns enforcement on, every boot,
-	// and quotaon-root.service (quotaon -ug /) fails with "File exists" once the ext4 quota feature
-	// has user and group quotas on by itself
-	prjHostFiles = []prjFile{
-		{"/etc/systemd/system/openpanel-quota-enforce.service", `[Unit]
-Description=OpenPanel: enforce project quotas on /
-After=local-fs.target quotaon-root.service
-ConditionPathExists=!/etc/initrd-release
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=-/usr/sbin/quotaon -P /
-
-[Install]
-WantedBy=multi-user.target
-`},
-		{"/etc/systemd/system/quotaon-root.service.d/openpanel.conf", `# OpenPanel: with the ext4 quota feature user and group quotas are on at mount, quotaon then fails with "File exists"
-[Service]
-ExecStart=
-ExecStart=-/usr/sbin/quotaon -ug /
-`},
-	}
 	prjInitramfsFiles = []prjFile{
 		{"/etc/initramfs-tools/hooks/openpanel-quota", `#!/bin/sh
 # OpenPanel: tune2fs, e2fsck and blkid in the initramfs, for scripts/local-premount/openpanel-quota
@@ -165,6 +142,35 @@ case "$1" in prereqs) prereqs; exit 0 ;; esac
 ` + prjScript},
 	}
 )
+
+// on the host: project quotas are only counted until quotaon -P turns enforcement on, every boot,
+// and quotaon-root.service (quotaon -ug /) fails with "File exists" once the ext4 quota feature
+// has user and group quotas on by itself
+func prjHostFiles(mount string) []prjFile {
+	files := []prjFile{
+		{"/etc/systemd/system/openpanel-quota-enforce.service", `[Unit]
+Description=OpenPanel: enforce project quotas on ` + mount + `
+After=local-fs.target quotaon-root.service
+ConditionPathExists=!/etc/initrd-release
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/usr/sbin/quotaon -P ` + mount + `
+
+[Install]
+WantedBy=multi-user.target
+`},
+	}
+	if mount == "/" {
+		files = append(files, prjFile{"/etc/systemd/system/quotaon-root.service.d/openpanel.conf", `# OpenPanel: with the ext4 quota feature user and group quotas are on at mount, quotaon then fails with "File exists"
+[Service]
+ExecStart=
+ExecStart=-/usr/sbin/quotaon -ug /
+`})
+	}
+	return files
+}
 
 func prjWrite(files []prjFile) error {
 	for _, f := range files {
@@ -191,21 +197,30 @@ func quotaEnableProject() int {
 		}
 		if len(prjAccounts()) == 0 {
 			// the installer runs this again after the reboot, before any account exists
-			quotaLog("Project quotas are on for " + diskquota.Mount + ", no accounts yet.")
+			quotaLog("Project quotas are on for " + diskquota.Mount() + ", no accounts yet.")
 			return 0
 		}
-		quotaLog("Project quotas are already on for " + diskquota.Mount + ", applying them to all users...")
+		quotaLog("Project quotas are already on for " + diskquota.Mount() + ", applying them to all users...")
 		return sh.Opencli("user-quota", "--update", "--all").Code()
 	}
-	src, _ := sh.C("findmnt", "-no", "SOURCE", diskquota.Mount).NoErr().Out()
-	fstype, _ := sh.C("findmnt", "-no", "FSTYPE", diskquota.Mount).NoErr().Out()
+	src, _ := sh.C("findmnt", "-no", "SOURCE", diskquota.Mount()).NoErr().Out()
+	fstype, _ := sh.C("findmnt", "-no", "FSTYPE", diskquota.Mount()).NoErr().Out()
 	src, fstype = strings.TrimSpace(src), strings.TrimSpace(fstype)
+	if m := diskquota.Mount(); m != "/" {
+		// the initramfs and rootflags below only reach /, a separate /home is turned on by hand
+		how := "tune2fs -O project,quota -Q usrquota,grpquota,prjquota " + src
+		if fstype == "xfs" {
+			how = "add uquota,gquota,pquota to its options in /etc/fstab"
+		}
+		quotaLogErr("The homes are on " + m + " (" + src + "), not /. Unmount it (stop the containers or use a rescue system), " + how + ", mount it again and run this command again.")
+		return 1
+	}
 	switch fstype {
 	case "ext4":
 	case "xfs":
 		return prjEnableXFS()
 	default:
-		quotaLogErr(fmt.Sprintf("Project quotas are not supported on %s (%s), only ext4 and xfs.", diskquota.Mount, fstype))
+		quotaLogErr(fmt.Sprintf("Project quotas are not supported on %s (%s), only ext4 and xfs.", diskquota.Mount(), fstype))
 		return 1
 	}
 	info, _ := sh.C("tune2fs", "-l", src).NoErr().Out()
@@ -372,7 +387,7 @@ func prjEnableXFS() int {
 }
 
 func prjHostUnits() bool {
-	if err := prjWrite(prjHostFiles); err != nil {
+	if err := prjWrite(prjHostFiles(diskquota.Mount())); err != nil {
 		quotaLogErr("Writing the systemd units: " + err.Error())
 		return false
 	}
