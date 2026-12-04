@@ -145,6 +145,8 @@ type outcome struct {
 	quarantined              bool
 	// the scanner already took the file away, maldet does that with quarantine_hits=1
 	removed bool
+	// ImunifyAV cleaned it in place, counted as removed too
+	cleaned bool
 }
 
 var ctxRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
@@ -208,6 +210,8 @@ func logHit(scannerName string, o outcome) {
 	action := "reported"
 	if o.quarantined {
 		action = "quarantined"
+	} else if o.cleaned {
+		action = "cleaned by scanner"
 	} else if o.removed {
 		action = "removed by scanner"
 	}
@@ -216,8 +220,38 @@ func logHit(scannerName string, o outcome) {
 	f.Close()
 }
 
+// logUnscanned records a file the service gave up on, so it can be scanned by hand
+func logUnscanned(path, scannerName string, err error) {
+	os.MkdirAll(filepath.Dir(hitLog), 0o755)
+	f, ferr := os.OpenFile(hitLog, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o640)
+	if ferr != nil {
+		return
+	}
+	user := ""
+	if _, ctx, _, ok := volume(path); ok {
+		user = userOf(ctx)
+	}
+	fmt.Fprintf(f, `{"time":%s,"user":%s,"path":%s,"signature":"","scanner":%s,"action":"not scanned","error":%s}`+"\n",
+		jsonStr(stamp()), jsonStr(user), jsonStr(path), jsonStr(scannerName), jsonStr(err.Error()))
+	f.Close()
+}
+
+// scanFailed tells the admin the scanner is failing, at most once an hour
+func scanFailed(err error, waiting, gaveUp int) {
+	message := "Real-time malware scanning can't scan changed files: " + err.Error() + ". " + strconv.Itoa(waiting) + " files are waiting for another try, they are retried for 24 hours."
+	if gaveUp > 0 {
+		message += " " + strconv.Itoa(gaveUp) + " files were given up on, they are listed in " + hitLog + " as \"not scanned\"."
+	}
+	sh.Opencli("sentinel", "--action=realtime_scan", "--title=Real-time scan is failing", "--message="+message, "--severity=error").Quiet().Run()
+}
+
 // handle applies the configured action to every detection and records it
 func handle(hits []hit, scannerName, action string) []outcome {
+	return handleCleaned(hits, scannerName, action, nil)
+}
+
+// handleCleaned is handle for files the scanner may already have cleaned in place
+func handleCleaned(hits []hit, scannerName, action string, cleaned map[string]bool) []outcome {
 	var out []outcome
 	for _, h := range hits {
 		root, ctx, rel, ok := volume(h.path)
@@ -229,7 +263,9 @@ func handle(hits []hit, scannerName, action string) []outcome {
 			continue
 		}
 		o := outcome{user: user, path: h.path, display: "/var/www/html/" + rel, sig: h.sig}
-		if _, err := os.Lstat(h.path); err != nil {
+		if cleaned[h.path] {
+			o.removed, o.cleaned = true, true
+		} else if _, err := os.Lstat(h.path); err != nil {
 			o.removed = true
 		} else if action == "quarantine" {
 			o.quarantined = quarantine(root, h.path, rel, h.sig)
@@ -237,6 +273,8 @@ func handle(hits []hit, scannerName, action string) []outcome {
 		switch {
 		case o.quarantined:
 			activity(user, "Real-time malware scan quarantined "+o.display+" ("+h.sig+")")
+		case o.cleaned:
+			activity(user, "Real-time malware scan found malware in "+o.display+" ("+h.sig+"), "+scannerLabel[scannerName]+" cleaned it")
 		case o.removed:
 			activity(user, "Real-time malware scan found malware in "+o.display+" ("+h.sig+"), "+scannerLabel[scannerName]+" removed it")
 		default:
@@ -269,9 +307,44 @@ func countQuarantined(out []outcome) int {
 }
 
 type imunifyEntry struct {
-	ID   int64  `json:"id"`
-	File string `json:"file"`
-	Type string `json:"type"`
+	ID     int64  `json:"id"`
+	File   string `json:"file"`
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
+// how long to wait for ImunifyAV's cleanup before quarantining what it left
+var cleanupWait = 90 * time.Second
+
+// imunifyCleanup asks ImunifyAV to clean the detected files and returns the ones it did clean
+func imunifyCleanup(paths []string, found map[string]imunifyEntry) map[string]bool {
+	args := []string{"malware", "malicious", "cleanup"}
+	for _, p := range paths {
+		if e, ok := found[p]; ok && e.Status == "found" {
+			args = append(args, strconv.FormatInt(e.ID, 10))
+		}
+	}
+	cleaned := map[string]bool{}
+	if len(args) == 3 {
+		return cleaned
+	}
+	// a license with cleanup doesn't mean ImunifyAV runs it after an on-demand scan, so ask for it
+	sh.C("imunify-antivirus", args...).Timeout(time.Minute).Quiet().Run()
+	for end := time.Now().Add(cleanupWait); ; time.Sleep(3 * time.Second) {
+		busy := false
+		now := imunifyFound()
+		for _, p := range paths {
+			switch now[p].Status {
+			case "cleanup_done", "cleanup_removed":
+				cleaned[p] = true
+			case "found", "cleanup_pending", "cleanup_started":
+				busy = true
+			}
+		}
+		if !busy || time.Now().After(end) {
+			return cleaned
+		}
+	}
 }
 
 // imunifyFound is ImunifyAV's own list of recently detected files by path, it has the signature names the scan event leaves out
@@ -292,11 +365,12 @@ func imunifyFound() map[string]imunifyEntry {
 // ImunifyHits is called by the ImunifyAV notify hook for a finished real-time scan that found something
 func ImunifyHits(paths []string) {
 	action := loadConfig().onDetect
-	// with ImunifyAV+ the cleanup is ImunifyAV's job, moving the file away would get in its way
-	if imunifyCleans(imunifyLicense()) {
-		action = "notify"
-	}
 	found := imunifyFound()
+	// with a license that cleans, ImunifyAV cleans first and whatever it couldn't still goes to quarantine
+	var cleaned map[string]bool
+	if action == "quarantine" && imunifyCleans(imunifyLicense()) {
+		cleaned = imunifyCleanup(paths, found)
+	}
 	hits := make([]hit, len(paths))
 	for i, p := range paths {
 		hits[i] = hit{p, "ImunifyAV detection"}
@@ -304,7 +378,7 @@ func ImunifyHits(paths []string) {
 			hits[i].sig = e.Type
 		}
 	}
-	out := handle(hits, "imunify", action)
+	out := handleCleaned(hits, "imunify", action, cleaned)
 	// a quarantined file is gone from where ImunifyAV saw it, so its entry there would only be a dead one
 	ids := []string{"malware", "malicious", "remove-from-list"}
 	for _, o := range out {

@@ -201,7 +201,7 @@ func (d *digest) label() string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-// remover is the scanner that takes files away itself, only maldet does that
+// remover is the scanner that takes files away itself, maldet or ImunifyAV with a license that cleans
 func (d *digest) remover() string {
 	if len(d.Scanners) > 1 && slices.Contains(d.Scanners, "maldet") {
 		return scannerLabel["maldet"]
@@ -213,8 +213,12 @@ func outcomeTail(label string, found, q, r int) string {
 	switch {
 	case q == found:
 		return "They were moved to quarantine."
+	case r == found && label == scannerLabel["imunify"]:
+		return label + " cleaned them and kept a copy of each original."
 	case r == found:
 		return label + " moved them to its own quarantine."
+	case q+r > 0 && label == scannerLabel["imunify"]:
+		return fmt.Sprintf("%d moved to quarantine, %d cleaned by %s, %d left in place.", q, r, label, found-q-r)
 	case q+r > 0:
 		return fmt.Sprintf("%d moved to quarantine, %d removed by %s, %d left in place.", q, r, label, found-q-r)
 	}

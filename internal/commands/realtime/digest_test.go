@@ -138,3 +138,16 @@ func TestErrorDue(t *testing.T) {
 		t.Fatal("one error notification per hour")
 	}
 }
+
+func TestOutcomeTailCleaned(t *testing.T) {
+	cases := map[string]string{
+		outcomeTail("ImunifyAV", 2, 0, 2): "ImunifyAV cleaned them and kept a copy of each original.",
+		outcomeTail("ImunifyAV", 3, 1, 2): "1 moved to quarantine, 2 cleaned by ImunifyAV, 0 left in place.",
+		outcomeTail("maldet", 2, 0, 2):    "maldet moved them to its own quarantine.",
+	}
+	for got, want := range cases {
+		if got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
