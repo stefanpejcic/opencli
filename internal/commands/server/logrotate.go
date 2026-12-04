@@ -110,6 +110,9 @@ func grepR(re *regexp.Regexp, quiet bool, paths ...string) bool {
 	return false
 }
 
+// syslogMarker is the postrotate line only our /etc/logrotate.d/syslog has, it tells our file apart from a distro one
+const syslogMarker = "systemctl reload rsyslog >/dev/null 2>&1 || true"
+
 func logrotate(args []string) int {
 	requirement.Command("logrotate")
 
@@ -123,10 +126,12 @@ func logrotate(args []string) int {
 		return 0
 	}
 
+	// maxsize not size, size next to daily/weekly is overridden by whichever comes last so the limit never applied
 	// ---------- CADDY ----------
+	caddyExisted := conf.IsFile("/etc/logrotate.d/caddy-logs")
 	conf.WriteInPlace("/etc/logrotate.d/caddy-logs", `/var/log/caddy/coraza_waf/*.log
 /var/log/caddy/domlogs/*/access.log {
-    size `+size+`
+    maxsize `+size+`
     rotate `+retention+`
     daily
     missingok
@@ -140,14 +145,19 @@ func logrotate(args []string) int {
 `)
 	// no caddy reload needed with copytruncate, and podman exec fails in logrotate.service's sandbox which marked every nightly run failed
 
-	sh.Run("logrotate", "-f", "/etc/logrotate.d/caddy-logs")
+	// only forced on first setup, update reruns this and used to rotate every log each time
+	if !caddyExisted {
+		sh.Run("logrotate", "-f", "/etc/logrotate.d/caddy-logs")
+	}
 	fmt.Println("Caddy log rotation configured.")
 
 	// ---------- SYSLOG ----------
-	if !grepR(regexp.MustCompile("/var/log/syslog"), false, "/etc/logrotate.conf", "/etc/logrotate.d/") {
+	// our own file from an older run is rewritten too, it had size instead of maxsize
+	ownSyslog := conf.IsFile("/etc/logrotate.d/syslog") && strings.Contains(conf.Read("/etc/logrotate.d/syslog"), syslogMarker)
+	if ownSyslog || !grepR(regexp.MustCompile("/var/log/syslog"), false, "/etc/logrotate.conf", "/etc/logrotate.d/") {
 		conf.WriteInPlace("/etc/logrotate.d/syslog", `/var/log/syslog {
     su root adm
-    size `+size+`
+    maxsize `+size+`
     rotate `+retention+`
     weekly
     missingok
@@ -155,12 +165,14 @@ func logrotate(args []string) int {
     compress
     delaycompress
     postrotate
-        systemctl reload rsyslog >/dev/null 2>&1 || true
+        `+syslogMarker+`
     endscript
     maxage `+keep+`
 }
 `)
-		sh.Run("logrotate", "-f", "/etc/logrotate.d/syslog")
+		if !ownSyslog {
+			sh.Run("logrotate", "-f", "/etc/logrotate.d/syslog")
+		}
 		fmt.Println("Syslog rotation configured.")
 	} else if b := conf.Read("/etc/logrotate.d/rsyslog"); conf.IsFile("/etc/logrotate.d/rsyslog") && !strings.Contains(b, "maxsize") {
 		// the distro rotates syslog weekly with no size limit, container output (caddy, php-fpm) can grow it by gigabytes a day
@@ -194,11 +206,12 @@ func logrotate(args []string) int {
 	}
 
 	// ---------- OPENPANEL ----------
+	panelExisted := conf.IsFile("/etc/logrotate.d/openpanel")
 	conf.WriteInPlace("/etc/logrotate.d/openpanel", `# rotate all panel logs except notifications.log, logrotate doesn't support extglob
 /var/log/openpanel/admin/[!n]*.log
 /var/log/openpanel/user/*.log {
     su root adm
-    size `+size+`
+    maxsize `+size+`
     rotate `+retention+`
     weekly
     missingok
@@ -229,7 +242,9 @@ func logrotate(args []string) int {
 	logrotateTouch("/var/log/openpanel/.cleanup")
 	// update runs this with the new binary, so logs leaked by the old one get cleaned in the same update
 	updatelog.Secure()
-	sh.Run("logrotate", "-f", "/etc/logrotate.d/openpanel")
+	if !panelExisted {
+		sh.Run("logrotate", "-f", "/etc/logrotate.d/openpanel")
+	}
 
 	fmt.Println("OpenPanel log rotation configured.")
 	return 0
