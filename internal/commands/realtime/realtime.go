@@ -62,13 +62,15 @@ var stateFile = runDir + "/state.json"
 // deferredFile has the slow lane while the service is stopped
 func deferredFile() string { return stateDir + "/deferred.json" }
 
+// retryFile has the files waiting for another try while the service is stopped
+func retryFile() string { return stateDir + "/retry.json" }
+
 const (
 	cfgFile  = "/etc/openpanel/openadmin/config/realtime_scan.ini"
 	unitName = "openpanel-realtime-scan"
 	unitFile = "/etc/systemd/system/" + unitName + ".service"
 	// how often a scanner that failed is tried again, and how many times one batch is retried
 	retryWait = 30 * time.Second
-	maxTries  = 3
 )
 
 type config struct {
@@ -352,12 +354,12 @@ WantedBy=multi-user.target
 
 // actionNote says in one line what happens to a detected file
 func actionNote(scannerName, onDetect, license string) string {
-	if scannerName == "imunify" {
+	if scannerName == "imunify" && onDetect == "quarantine" {
 		if license == "" {
 			license = imunifyLicense()
 		}
 		if imunifyCleans(license) {
-			return "ImunifyAV cleans detected files itself (license: " + license + ")."
+			return "ImunifyAV cleans detected files (license: " + license + "), files it can't clean are moved to the account's quarantine."
 		}
 	}
 	if onDetect == "quarantine" {
@@ -387,6 +389,8 @@ type state struct {
 	Quarantined int64  `json:"quarantined"`
 	Pending     int    `json:"pending"`
 	Deferred    int    `json:"deferred"`
+	Retrying    int    `json:"retrying"`
+	GaveUp      int64  `json:"gave_up"`
 	Overflows   int64  `json:"overflows"`
 	LastScan    string `json:"last_scan"`
 	LastError   string `json:"last_error"`
@@ -513,6 +517,12 @@ func status(asJSON bool) int {
 		if st.Deferred > 0 {
 			fmt.Printf("Waiting in excluded folders: %d files\n", st.Deferred)
 		}
+		if st.Retrying > 0 {
+			fmt.Printf("Waiting for another try after a failed scan: %d files\n", st.Retrying)
+		}
+		if st.GaveUp > 0 {
+			fmt.Printf("Not scanned, given up after 24 hours of failed scans: %d files\n", st.GaveUp)
+		}
 		if st.LastError != "" {
 			fmt.Println("Last error: " + st.LastError)
 		}
@@ -552,6 +562,14 @@ func daemon() int {
 	if n := slow.load(deferredFile(), time.Now()); n > 0 {
 		fmt.Printf("Picked up %d files from excluded folders that were waiting before the restart.\n", n)
 	}
+	retry := newRetries()
+	if n := retry.load(retryFile(), time.Now()); n > 0 {
+		fmt.Printf("Picked up %d files whose scan failed before the restart.\n", n)
+	}
+	stop := func() {
+		slow.save(deferredFile())
+		retry.save(retryFile())
+	}
 	var matched atomic.Int64
 	go func() {
 		err := w.run(func(path string, dir bool) {
@@ -573,17 +591,16 @@ func daemon() int {
 
 	var cur scanner
 	var picked time.Time
-	tries := map[string]int{}
 	lastSave, lastFlush := time.Time{}, time.Now()
 	fmt.Println("Watching the html volumes under " + homeBase + " for changed files.")
 	for {
 		select {
 		case <-sig:
-			slow.save(deferredFile())
+			stop()
 			return 0
 		case <-time.After(500 * time.Millisecond):
 		}
-		st.Events, st.Matched, st.Overflows, st.Pending, st.Deferred = w.events.Load(), matched.Load(), w.overflow.Load(), p.size(), slow.size()
+		st.Events, st.Matched, st.Overflows, st.Pending, st.Deferred, st.Retrying = w.events.Load(), matched.Load(), w.overflow.Load(), p.size(), slow.size(), retry.size()
 		if time.Since(lastSave) > 5*time.Second {
 			st.save()
 			lastSave = time.Now()
@@ -592,7 +609,10 @@ func daemon() int {
 			lastFlush = time.Now()
 			go flushDigest()
 		}
-		batch := existing(append(p.due(time.Now()), slow.due(time.Now())...))
+		retried := retry.due(time.Now())
+		batch := existing(append(append(p.due(time.Now()), slow.due(time.Now())...), retried...))
+		// a file deleted while it waited for a retry has nothing left to scan
+		retry.done(gone(retried, batch))
 		if len(batch) == 0 {
 			continue
 		}
@@ -613,25 +633,26 @@ func daemon() int {
 			st.LastError = stamp() + " " + err.Error()
 			fmt.Println("ERROR: " + err.Error())
 			cur = nil
-			for _, t := range batch {
-				if tries[t.path]++; tries[t.path] < maxTries {
-					p.add(t.path, t.dir, time.Now())
-				} else {
-					delete(tries, t.path)
-				}
+			gaveUp := retry.failed(batch, time.Now())
+			for _, path := range gaveUp {
+				logUnscanned(path, st.Scanner, err)
+			}
+			st.GaveUp += int64(len(gaveUp))
+			st.Retrying = retry.size()
+			if ErrorDue() {
+				go scanFailed(err, st.Retrying, len(gaveUp))
 			}
 			st.save()
 			select {
 			case <-sig:
-				slow.save(deferredFile())
+				stop()
 				return 0
 			case <-time.After(retryWait):
 			}
 			continue
 		}
-		for _, t := range batch {
-			delete(tries, t.path)
-		}
+		retry.done(batch)
+		st.Retrying = retry.size()
 		st.Batches++
 		st.Scanned += int64(n)
 		st.LastScan = stamp()
@@ -654,6 +675,21 @@ func daemon() int {
 		st.save()
 		lastSave = time.Now()
 	}
+}
+
+// gone is what of in isn't in batch any more
+func gone(in, batch []target) []target {
+	kept := map[string]bool{}
+	for _, t := range batch {
+		kept[t.path] = true
+	}
+	var out []target
+	for _, t := range in {
+		if !kept[t.path] {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // existing drops targets that were deleted again before their scan
