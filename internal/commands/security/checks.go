@@ -30,7 +30,6 @@
 package security
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -247,9 +246,13 @@ func waf() Layer {
 	l.Facts["domains"] = len(files)
 	l.Facts["domains_on"] = len(files) - len(off)
 	l.Facts["domains_off"] = off
-	blocked, logged := wafBlocks24h()
+	blocked, logged, capped := wafBlocks24h()
 	l.Facts["blocked_24h"] = blocked
 	l.Facts["logged_24h"] = logged
+	if capped {
+		// busy logs were not read to the end of the day, the real numbers are higher
+		l.Facts["blocked_24h_capped"] = true
+	}
 	l.MemoryMB = containerMemMB("caddy")
 	switch {
 	case !module || !image:
@@ -264,56 +267,95 @@ func waf() Layer {
 	return l
 }
 
-// only the end of each audit log is read, same cap as the bot traffic page in OpenAdmin
-const wafLogTailBytes = 8 * 1024 * 1024
+// audit logs are read from the end and only as far back as 24 hours, with a cap per log and for the whole run
+const (
+	wafLogTailBytes = 8 * 1024 * 1024
+	wafLogBudget    = 256 * 1024 * 1024
+	wafLogChunk     = 256 * 1024
+)
 
 var wafUnixRe = regexp.MustCompile(`"unix_timestamp":\s*(\d+)`)
 
-// audit logs keep every 4xx/5xx, only is_interrupted ones were stopped by the WAF
-func wafBlocks24h() (blocked, logged int) {
+// audit logs keep every 4xx/5xx, only is_interrupted ones were stopped by the WAF, capped is true when a cap cut the count short
+func wafBlocks24h() (blocked, logged int, capped bool) {
 	cut := now().Add(-24 * time.Hour).UnixNano()
+	budget := int64(wafLogBudget)
 	files, _ := filepath.Glob(wafLogDir + "/*.log")
 	for _, f := range files {
-		b, l := wafBlocksIn(f, cut)
-		blocked, logged = blocked+b, logged+l
+		if budget <= 0 {
+			return blocked, logged, true
+		}
+		limit := int64(wafLogTailBytes)
+		if budget < limit {
+			limit = budget
+		}
+		b, l, read, short := wafBlocksIn(f, cut, limit)
+		blocked, logged, budget = blocked+b, logged+l, budget-read
+		capped = capped || short
 	}
 	return
 }
 
-func wafBlocksIn(path string, cut int64) (blocked, logged int) {
+// wafBlocksIn walks one log backwards, entries are in time order so the first old one ends the read
+func wafBlocksIn(path string, cut, limit int64) (blocked, logged int, read int64, short bool) {
 	fh, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer fh.Close()
 	st, err := fh.Stat()
-	if err != nil || st.Size() == 0 || st.ModTime().UnixNano() < cut {
+	if err != nil || st.ModTime().UnixNano() < cut {
 		return
 	}
-	var r io.Reader = fh
-	if st.Size() > wafLogTailBytes {
-		if _, err := fh.Seek(-wafLogTailBytes, io.SeekEnd); err == nil {
-			br := bufio.NewReader(fh)
-			// the seek lands mid-line, drop that piece
-			_, _ = br.ReadString('\n')
-			r = br
-		}
-	}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		// the two fields are picked out of the line as text, decoding every entry is the slow part
-		line := sc.Bytes()
+	count := func(line []byte) (old bool) {
 		g := wafUnixRe.FindSubmatch(line)
 		if g == nil {
-			continue
+			return false
 		}
-		if ts, err := strconv.ParseInt(string(g[1]), 10, 64); err != nil || ts < cut {
-			continue
+		ts, err := strconv.ParseInt(string(g[1]), 10, 64)
+		if err != nil {
+			return false
+		}
+		if ts < cut {
+			return true
 		}
 		logged++
+		// the field is matched as text, decoding every entry is the slow part
 		if bytes.Contains(line, []byte(`"is_interrupted":true`)) {
 			blocked++
+		}
+		return false
+	}
+	var carry []byte
+	buf := make([]byte, wafLogChunk)
+	for pos := st.Size(); pos > 0; {
+		if read >= limit {
+			return blocked, logged, read, true
+		}
+		n := int64(len(buf))
+		if n > pos {
+			n = pos
+		}
+		pos -= n
+		if _, err := fh.ReadAt(buf[:n], pos); err != nil && err != io.EOF {
+			return
+		}
+		read += n
+		data := append(append([]byte{}, buf[:n]...), carry...)
+		// the piece before the first newline is the tail of a line that starts in the next chunk
+		first := bytes.IndexByte(data, '\n')
+		if pos == 0 {
+			first = -1
+		} else if first < 0 {
+			carry = data
+			continue
+		}
+		carry = append(carry[:0], data[:first+1]...)
+		lines := bytes.Split(data[first+1:], []byte{'\n'})
+		for i := len(lines) - 1; i >= 0; i-- {
+			if count(lines[i]) {
+				return
+			}
 		}
 	}
 	return

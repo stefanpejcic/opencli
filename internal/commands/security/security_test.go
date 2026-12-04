@@ -43,31 +43,54 @@ func TestWafBlocksCountsOnlyInterruptedInLastDay(t *testing.T) {
 	swap(t, &now, func() time.Time { return n })
 	recent := n.Add(-time.Hour).UnixNano()
 	old := n.Add(-48 * time.Hour).UnixNano()
-	body := `{"transaction":{"unix_timestamp":` + itoa(recent) + `,"is_interrupted":true}}
-{"transaction":{"unix_timestamp":` + itoa(recent) + `,"is_interrupted":false}}
-{"transaction":{"unix_timestamp":` + itoa(old) + `,"is_interrupted":true}}
+	// oldest first, as caddy writes them
+	body := `{"transaction":{"unix_timestamp":` + itoa(old) + `,"is_interrupted":true}}
 not json
+{"transaction":{"unix_timestamp":` + itoa(recent) + `,"is_interrupted":true}}
+{"transaction":{"unix_timestamp":` + itoa(recent) + `,"is_interrupted":false}}
 `
 	write(t, filepath.Join(d, "example.com.log"), body)
-	blocked, logged := wafBlocks24h()
-	if blocked != 1 || logged != 2 {
-		t.Fatalf("blocked=%d logged=%d", blocked, logged)
+	blocked, logged, capped := wafBlocks24h()
+	if blocked != 1 || logged != 2 || capped {
+		t.Fatalf("blocked=%d logged=%d capped=%v", blocked, logged, capped)
 	}
 }
 
-func TestWafBlocksReadsOnlyTheEndOfABigLog(t *testing.T) {
+func TestWafBlocksStopsAtTheFirstOldEntry(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &wafLogDir, d)
+	n := time.Now()
+	swap(t, &now, func() time.Time { return n })
+	entry := func(age time.Duration, hit string) string {
+		return `{"transaction":{"unix_timestamp":` + itoa(n.Add(-age).UnixNano()) + `,"is_interrupted":` + hit + `},"pad":"` + strings.Repeat("x", 1000) + `"}` + "\n"
+	}
+	// 3 MB of old entries, then 700 recent ones that cross several read chunks
+	oldPart := strings.Repeat(entry(72*time.Hour, "true"), 3000)
+	recent := strings.Repeat(entry(time.Hour, "true")+entry(time.Hour, "false"), 350)
+	path := filepath.Join(d, "busy.com.log")
+	write(t, path, oldPart+recent)
+	blocked, logged, read, short := wafBlocksIn(path, n.Add(-24*time.Hour).UnixNano(), wafLogTailBytes)
+	if blocked != 350 || logged != 700 || short {
+		t.Fatalf("blocked=%d logged=%d short=%v", blocked, logged, short)
+	}
+	if read > int64(len(recent))+2*wafLogChunk {
+		t.Fatalf("read %d bytes for %d bytes of recent entries", read, len(recent))
+	}
+}
+
+func TestWafBlocksCapsABusyLog(t *testing.T) {
 	d := t.TempDir()
 	swap(t, &wafLogDir, d)
 	n := time.Now()
 	swap(t, &now, func() time.Time { return n })
 	line := `{"transaction":{"unix_timestamp":` + itoa(n.Add(-time.Hour).UnixNano()) + `,"is_interrupted":true},"pad":"` + strings.Repeat("x", 1000) + `"}` + "\n"
-	// 12 MB of recent blocks, only the last 8 MB may be counted
+	// 12 MB of recent blocks, the cap stops the read at 8 MB and says so
 	total := 12 * 1024 * 1024 / len(line)
 	write(t, filepath.Join(d, "big.com.log"), strings.Repeat(line, total))
-	blocked, logged := wafBlocks24h()
+	blocked, logged, capped := wafBlocks24h()
 	want := wafLogTailBytes / len(line)
-	if blocked != logged || blocked < want-1 || blocked > want || blocked >= total {
-		t.Fatalf("blocked=%d logged=%d, want about %d of %d", blocked, logged, want, total)
+	if !capped || blocked != logged || blocked < want-1 || blocked > want || blocked >= total {
+		t.Fatalf("blocked=%d logged=%d capped=%v, want about %d of %d", blocked, logged, capped, want, total)
 	}
 }
 
