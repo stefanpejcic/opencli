@@ -4,7 +4,7 @@
 // Usage: opencli user-change_plan <USERNAME> <NEW_PLAN_NAME> [--debug]
 // Author: Stefan Pejcic
 // Created: 17.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 04.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -37,6 +37,7 @@ import (
 	"strings"
 	"syscall"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -202,6 +203,23 @@ func (c *cpCtx) updateDiskInodes() {
 	sh.Opencli("user-quota").Quiet().Background()
 }
 
+// updateBandwidth sets the new plan's port speed, 0 is unlimited
+func (c *cpCtx) updateBandwidth(uid, mbit string) {
+	n, _ := strconv.Atoi(strings.TrimSpace(mbit))
+	if !text.IsInt(uid) {
+		c.failures++
+		fmt.Println("[✘] Error setting port speed: user's uid not found.")
+		return
+	}
+	if err := bandwidth.Apply(text.Atoi(uid), n); err != nil {
+		c.failures++
+		fmt.Println("[✘] Error setting port speed.")
+		fmt.Printf("    %v\n", err)
+		return
+	}
+	fmt.Printf("[✔] Port speed (%s) applied successfully.\n", map[bool]string{true: mbit + " Mbit/s", false: "unlimited"}[n > 0])
+}
+
 func changePlan(args []string) int {
 	if len(args) != 2 && len(args) != 3 {
 		fmt.Println("Usage: opencli user-change_plan <username> <new_plan_name> [--debug]")
@@ -261,8 +279,8 @@ func changePlan(args []string) int {
 	c.slice = "user-" + uid + ".slice"
 	c.updateResource("cpu", cpu)
 	c.updateResource("ram", numRam)
-	// update_total_tc is todo upstream
 	c.updateDiskInodes()
+	c.updateBandwidth(uid, pget(5))
 
 	if c.debug {
 		fmt.Printf("Changing plan for user from '%s' to '%s'\n", c.curPlanName, c.newPlanName)

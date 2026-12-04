@@ -4,7 +4,7 @@
 // Usage: opencli plan-apply <PLAN_ID> <USERNAME>... [--all] [--cpu] [--ram] [--dsk] [--net] [--email] [--debug]
 // Author: Stefan Pejcic
 // Created: 17.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 04.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -39,6 +39,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/diskquota"
@@ -146,11 +147,11 @@ func apply(args []string) int {
 	db.Require()
 	requirement.Command("mariadb", "mariadb-client")
 
-	var cpu, ram, diskLimit, inodes, hourly string
+	var cpu, ram, diskLimit, inodes, hourly, bw string
 	rows := db.Split(db.Cmd("SELECT cpu, ram, disk_limit, inodes_limit, max_hourly_email, bandwidth FROM plans WHERE id = '"+db.Escape(planID)+"' LIMIT 1;", "-N", "-B").Str())
 	if len(rows) > 0 {
 		f := append(rows[0], "", "", "", "", "", "")
-		cpu, ram, diskLimit, inodes, hourly = f[0], f[1], f[2], f[3], f[4]
+		cpu, ram, diskLimit, inodes, hourly, bw = f[0], f[1], f[2], f[3], f[4], f[5]
 	}
 	numDisk, _, _ := strings.Cut(strings.TrimSpace(diskLimit), " ")
 	blocks := strconv.Itoa(toInt(numDisk) * 1024000)
@@ -266,8 +267,7 @@ func apply(args []string) int {
 		}
 
 		if !partial || donet {
-			// bandwidth shaping used to nsenter into rootless dockerd's netns and apply tc there, no podman equivalent exists yet
-			fmt.Println("- Bandwidth:[WARN]   Bandwidth limiting is not implemented yet under podman.")
+			applyBandwidth(uid, bw)
 		}
 	}
 
@@ -289,6 +289,25 @@ func apply(args []string) int {
 		})
 	}
 	return 0
+}
+
+// applyBandwidth sets the plan's port speed on the account, also for unlimited plans so their traffic is counted
+func applyBandwidth(uid, mbit string) {
+	id, err := strconv.Atoi(uid)
+	if err != nil {
+		fmt.Println("- Bandwidth:[WARN]   Could not find the user's uid.")
+		return
+	}
+	n := toInt(mbit)
+	if err := bandwidth.Apply(id, n); err != nil {
+		fmt.Printf("- Bandwidth:[WARN]   Port speed not applied: %s\n", err)
+		return
+	}
+	if n > 0 {
+		fmt.Printf("- Bandwidth:  [OK]   %d Mbit/s port speed\n", n)
+	} else {
+		fmt.Println("- Bandwidth:  [OK]   Unlimited port speed")
+	}
 }
 
 func isFile(p string) bool {
