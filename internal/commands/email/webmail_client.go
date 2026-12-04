@@ -78,6 +78,7 @@ func wmClient(args []string) int {
 			fmt.Printf("Error: %v\n", err)
 			return 1
 		}
+		golubSyncRoundcube(srvCompose)
 	}
 	from := "golub"
 	if to == "golub" {
@@ -119,6 +120,51 @@ func setWebmailClient(name string) {
 		return
 	}
 	srvAppend(srvEnv, "WEBMAIL_CLIENT="+name)
+}
+
+// golubSyncRoundcube gives golub the hostname and TLS that roundcube uses, with its public IP pin
+// golub left on mailserver without TLS can't log in once dovecot has a certificate (#1421); only the factory values are changed
+func golubSyncRoundcube(file string) {
+	text := conf.Read(file)
+	val := func(key string) string {
+		for _, l := range strings.Split(text, "\n") {
+			if j := strings.Index(l, key+"="); j >= 0 {
+				return strings.Trim(strings.TrimSpace(l[j+len(key)+1:]), `"'`)
+			}
+		}
+		return ""
+	}
+	host, ok := strings.CutPrefix(val("ROUNDCUBEMAIL_DEFAULT_HOST"), "ssl://")
+	if !ok || host == "" || val("GOLUB_IMAP_HOST") != "mailserver" || val("GOLUB_IMAP_TLS") != "none" ||
+		val("GOLUB_SMTP_HOST") != "mailserver" || val("GOLUB_SMTP_TLS") != "none" {
+		return
+	}
+	srvSedKey(file, "GOLUB_IMAP_HOST", host)
+	srvSedKey(file, "GOLUB_SMTP_HOST", host)
+	srvSedKey(file, "GOLUB_IMAP_TLS", "implicit")
+	srvSedKey(file, "GOLUB_SMTP_TLS", "implicit")
+	// the pin opencli domain wrote under roundcube, copied under golub when it has none
+	conf.SedFile(file, func(lines []string) []string {
+		var pin []string
+		for i, l := range lines {
+			if strings.HasSuffix(l, "extra_hosts: # opencli domain") && i+1 < len(lines) {
+				pin = lines[i : i+2]
+				break
+			}
+		}
+		if pin == nil {
+			return lines
+		}
+		var out []string
+		for i, l := range lines {
+			out = append(out, l)
+			if strings.Contains(l, "container_name: openadmin_golub") && (i+1 >= len(lines) || !strings.Contains(lines[i+1], "extra_hosts:")) {
+				out = append(out, pin...)
+			}
+		}
+		return out
+	})
+	fmt.Printf("Golub connects to %s with TLS, like Roundcube.\n", host)
 }
 
 // golubWriteEnv keeps the session key so users stay logged in, and refreshes the rest on every switch

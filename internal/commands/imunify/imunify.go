@@ -168,7 +168,7 @@ func configureLimits() {
 		av("config", "update", c)
 	}
 	fmt.Println("Adding Containers, Images and writable filesystems to ignored files list..")
-	for _, p := range []string{"/home/*/docker-data/overlay", "/home/*/docker-data/containers", "/home/*/docker-data/image"} {
+	for _, p := range []string{"/home/*/docker-data/overlay", "/home/*/docker-data/containers", "/home/*/docker-data/image", "/home/*/docker-data/volumes/*_html_data/_data/.quarantine"} {
 		sh.C("imunify360-agent", "malware", "ignore", "add", p).Run()
 	}
 	f, err := os.OpenFile("/etc/sysconfig/imunify360/malware-filters-admin-conf/ignored.txt", os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
@@ -349,8 +349,32 @@ func status() {
 	}
 }
 
+// removePackages stops ImunifyAV and removes its packages with the vendor's own deploy script, which knows the package names on apt and dnf
+func removePackages() bool {
+	fmt.Println("Removing ImunifyAV packages...")
+	f, err := os.CreateTemp("", "imav-deploy-*.sh")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "[ERROR] "+err.Error())
+		return false
+	}
+	deploy := f.Name()
+	f.Close()
+	defer os.Remove(deploy)
+	if sh.C("wget", "--timeout=5", "--tries=3", "--inet4-only", "https://repo.imunify360.cloudlinux.com/defence360/imav-deploy.sh", "-O", deploy).Quiet().Run() != nil || !strings.Contains(conf.Read(deploy), "imav-deploy") {
+		fmt.Fprintln(os.Stderr, "[ERROR] Could not download imav-deploy.sh, the ImunifyAV packages are still installed.")
+		return false
+	}
+	if sh.C("bash", deploy, "--uninstall", "--purge", "--yes").Run() != nil {
+		fmt.Fprintln(os.Stderr, "[ERROR] imav-deploy.sh --uninstall failed, see the output above.")
+		return false
+	}
+	return true
+}
+
 func uninstall() {
 	removeHook()
+	// it used to only remove the files below, so the packages and the running service stayed behind
+	removed := removePackages()
 	fmt.Println("Removing files and directories...")
 	os.RemoveAll("/etc/sysconfig/imunify360/")
 	os.Remove("/etc/pam.d/imunify360-deny")
@@ -386,6 +410,10 @@ func uninstall() {
 		}
 		writeFile(servicesJS, ojson.Pretty(out)+"\n", 0o644)
 		fmt.Println("Service 'ImunifyAV' removed successfully.")
+	}
+	if !removed {
+		fmt.Println("Uninstall finished, but the ImunifyAV packages could not be removed. Remove them with: bash imav-deploy.sh --uninstall --purge --yes")
+		cli.Exit(1)
 	}
 	fmt.Println("Uninstall complete.")
 }

@@ -88,8 +88,7 @@ const (
 	runTimeout        = 900  // whole run gets killed after this, so a hung podman can't hold the run lock forever
 	taskTimeout       = 600  // each parallel check gets killed after this
 	runTimeoutTitle   = "Sentinel checks timed out!"
-	mailQueueMax      = 500 // hardcoded until they get settings in OpenAdmin, 0 turns the mail queue check off
-	holdSpam          = "yes"
+	mailQueueDefault  = 500
 	mailHoldFile      = "/tmp/sentinel.mailhold" // sender sentinel last put on hold
 	blockIP           = "yes"
 	blockIPMinutes    = 60
@@ -113,10 +112,13 @@ var (
 	optLimit, optRatelimit, optAttack, optMail, optRBL string
 	maxTotalConn, maxConnPerIP                         int
 	mailBouncePct, mailDeferPct                        int
+	mailQueueMax                                       int
+	holdSpam                                           string
 	loadThreshold, cpuThreshold, ramThreshold          int
 	diskThreshold, swapThreshold                       int
 	caddyIsActive                                      bool
 	dockerPSCache                                      string
+	optSMTPBlock                                       string
 )
 
 // keyGet is awk -F= "/^key=/{print $2; exit}" file
@@ -163,6 +165,14 @@ func validateCount(v string, d int) int {
 	return d
 }
 
+// mailQueueLimit is the mail_queue setting, 0 turns the check off and a missing or bad value gives the default
+func mailQueueLimit(v string) int {
+	if v == "0" {
+		return 0
+	}
+	return validateCount(v, mailQueueDefault)
+}
+
 func atoi(s string) int { n, _ := strconv.Atoi(strings.TrimSpace(s)); return n }
 
 func yesOnly(v string) string {
@@ -199,8 +209,12 @@ func loadConfig() {
 	optMail = yesOnly(iniGet("mail"))
 	mailBouncePct = validateNumber(iniGet("mail_bounce"), 20)
 	mailDeferPct = validateNumber(iniGet("mail_defer"), 20)
+	mailQueueMax = mailQueueLimit(iniGet("mail_queue"))
+	holdSpam = validateYesNo(iniGet("mail_hold"))
 	// daily blocklist check of the server IP, only runs when this server sends its own mail
 	optRBL = validateYesNo(iniGet("rbl"))
+	// accounts stopped by the outgoing port 25 block, only checked while CSF's SMTP_BLOCK is on
+	optSMTPBlock = validateYesNo(iniGet("smtp_block"))
 	loadThreshold = validateNumber(iniGet("load"), 20)
 	cpuThreshold = validateNumber(iniGet("cpu"), 90)
 	ramThreshold = validateNumber(iniGet("ram"), 85)
@@ -388,6 +402,7 @@ func sentinel(args []string) int {
 		{"check_mail_report", (*run).checkMailReport},
 		{"check_rbl", (*run).checkRBL},
 		{"check_domain_blocklists", (*run).checkDomainBlocklists},
+		{"check_smtp_block", (*run).checkSMTPBlock},
 		{"check_license_expiry", (*run).checkLicenseExpiry},
 	}
 	type result struct {

@@ -412,26 +412,92 @@ func SedI(root, file string, sedArgs ...string) error {
 	})
 }
 
+// rel is p relative to root, anything that isn't under it by name is refused
+func rel(root, p string) (string, error) {
+	if p == root {
+		return ".", nil
+	}
+	if !strings.HasPrefix(p, root+"/") {
+		return "", errOutside
+	}
+	r := filepath.Clean(strings.TrimPrefix(p, root+"/"))
+	if r == ".." || strings.HasPrefix(r, "../") {
+		return "", errOutside
+	}
+	return r, nil
+}
+
 // Mv moves a regular file under root into dstdir under root, creating dstdir first
 func Mv(root, src, dstdir string) error {
 	if err := Mkdir(root, dstdir); err != nil {
 		return err
 	}
-	dst, err := Resolve(root, dstdir)
+	srcRel, err := rel(root, src)
 	if err != nil {
 		return err
 	}
-	srcDir, err := Resolve(root, filepath.Dir(src))
+	dstRel, err := rel(root, dstdir)
 	if err != nil {
 		return err
 	}
-	base := filepath.Base(src)
-	st, err := os.Lstat(filepath.Join(srcDir, base))
+	// one handle for the check and the move, a folder swapped for a symlink in between can't take the file out of root
+	r, _, err := open(root, root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	st, err := r.Lstat(srcRel)
 	if err != nil || !st.Mode().IsRegular() {
 		return errors.New("not a regular file")
 	}
-	if err := os.Rename(filepath.Join(srcDir, base), filepath.Join(dst, base)); err != nil {
-		return sh.Quiet("mv", "-T", "--", filepath.Join(srcDir, base), filepath.Join(dst, base))
+	dst := dstRel + "/" + filepath.Base(srcRel)
+	if err := r.Rename(srcRel, dst); err == nil || !errors.Is(err, syscall.EXDEV) {
+		return err
 	}
-	return nil
+	return copyOver(r, srcRel, dst, st.Mode().Perm())
+}
+
+// copyOver is the rename fallback across filesystems, still through the pinned root
+func copyOver(r *os.Root, src, dst string, mode fs.FileMode) error {
+	in, err := r.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := r.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		r.Remove(dst)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return r.Remove(src)
+}
+
+// Append adds content to a regular file under root and creates it when missing, a symlink or fifo at that name is refused without blocking
+func Append(root, file string, mode fs.FileMode, content []byte) error {
+	fileRel, err := rel(root, file)
+	if err != nil {
+		return err
+	}
+	r, _, err := open(root, root)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	f, err := r.OpenFile(fileRel, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, mode)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return errors.New("not a regular file")
+	}
+	_, err = f.Write(content)
+	return err
 }

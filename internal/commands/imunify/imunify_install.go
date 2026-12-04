@@ -105,7 +105,7 @@ pattern_to_watch = ^/home/[^/]+/docker-data/volumes/[^/]+_html_data/_data(/.*)?$
 		fmt.Println("Deploy script already executed or invalid, skipping...")
 	}
 
-	// uninstall removes the ui files but keeps the packages, so the deploy script won't put them back
+	// uninstall before 2.0.33 removed the ui files but kept the packages, so the deploy script won't put them back
 	if ents, _ := os.ReadDir("/etc/sysconfig/imunify360/imav"); len(ents) == 0 {
 		fmt.Println("Reinstalling the ImunifyAV UI...")
 		os.MkdirAll("/etc/sysconfig/imunify360/imav", 0o755)
