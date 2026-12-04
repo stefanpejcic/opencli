@@ -53,6 +53,14 @@ func TestFilterSent(t *testing.T) {
 	}
 }
 
+func TestFilterTarget(t *testing.T) {
+	for uid, want := range map[int]string{1004: "opbw1004", 1005: "pass", 1006: ""} {
+		if got := filterTarget(tcOut, Mark(uid)); got != want {
+			t.Errorf("uid %d: got %q want %q", uid, got, want)
+		}
+	}
+}
+
 func TestRouteDevices(t *testing.T) {
 	routes := "default via 178.63.101.39 dev eth0 onlink \ndefault via 178.63.101.39 dev eth0 proto static metric 100 \n\ndefault via fe80::1 dev enp1s0 metric 1024 pref medium\n"
 	want := []string{"lo", "eth0", "enp1s0"}
@@ -61,5 +69,70 @@ func TestRouteDevices(t *testing.T) {
 	}
 	if got := routeDevices(""); !reflect.DeepEqual(got, []string{"lo"}) {
 		t.Errorf("no routes: %v", got)
+	}
+}
+
+func TestSubuidSpans(t *testing.T) {
+	subuid := "victim:100000:65536\ndemo:231072:65536\n1005:400000:1000\ndemo:500000:10\nbroken:1\ndemo:x:5\ndemo:7:0\n"
+	want := []span{{231072, 296607}, {500000, 500009}}
+	if got := subuidSpans(subuid, "demo", 1004); !reflect.DeepEqual(got, want) {
+		t.Errorf("by name: %v", got)
+	}
+	// some tools write the owner as a uid
+	if got := subuidSpans(subuid, "other", 1005); !reflect.DeepEqual(got, []span{{400000, 400999}}) {
+		t.Errorf("by uid: %v", got)
+	}
+	// a uid with no passwd entry must not match lines with an empty owner
+	if got := subuidSpans(":1:5\n", "", 1004); got != nil {
+		t.Errorf("empty owner: %v", got)
+	}
+	if s := (span{231072, 296607}).String(); s != "231072-296607" {
+		t.Errorf("range prints as %s", s)
+	}
+	if s := (span{1004, 1004}).String(); s != "1004" {
+		t.Errorf("single uid prints as %s", s)
+	}
+}
+
+// real `nft -j list map` output for an interval map with two accounts
+const nftOut = `{"nftables": [{"metainfo": {"version": "1.0.9", "release_name": "Old Doc Yak #3", "json_schema_version": 1}}, {"map": {"family": "inet", "name": "users", "table": "openpanel_bandwidth", "type": "uid", "handle": 2, "map": "mark", "flags": ["interval"], "elem": [[1004, 251659244], [1005, 251659245], [{"range": [231072, 296607]}, 251659244]]}}]}`
+
+func TestParseElems(t *testing.T) {
+	want := []elem{{span{1004, 1004}, 0x0f0003ec}, {span{1005, 1005}, 0x0f0003ed}, {span{231072, 296607}, 0x0f0003ec}}
+	if got := parseElems(nftOut); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v", got)
+	}
+	if got := parseElems("Error: No such file or directory"); got != nil {
+		t.Errorf("garbage gave %v", got)
+	}
+	// a map with no elements has no elem key at all
+	if got := parseElems(`{"nftables": [{"map": {"name": "users"}}]}`); got != nil {
+		t.Errorf("empty map gave %v", got)
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	s := &Snapshot{elems: parseElems(nftOut), filters: map[string]string{"lo": tcOut, "eth0": tcOut}}
+	demo := []span{{1004, 1004}, {231072, 296607}}
+	if s.missing(1004, demo) {
+		t.Error("demo is fully set up")
+	}
+	if got := s.Sent(1004); got != 2*40164298 {
+		t.Errorf("Sent adds up the devices, got %d", got)
+	}
+	// 1005 has its uid but not its subuid range
+	if !s.missing(1005, []span{{1005, 1005}, {400000, 400999}}) {
+		t.Error("a missing subuid range must count as missing")
+	}
+	if s.missing(1005, []span{{1005, 1005}}) {
+		t.Error("1005 without subuids is set up")
+	}
+	// a new default route device has no filters yet
+	s.filters["eth1"] = ""
+	if !s.missing(1004, demo) {
+		t.Error("a device without the filter must count as missing")
+	}
+	if got := (&Snapshot{}).Sent(1004); got != 0 {
+		t.Errorf("empty snapshot sent %d", got)
 	}
 }
