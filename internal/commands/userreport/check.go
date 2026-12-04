@@ -4,7 +4,7 @@
 // Usage: opencli user-check <USERNAME>
 // Author: Stefan Pejcic
 // Created: 26.07.2025
-// Last Modified: 20.11.2026
+// Last Modified: 05.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -186,20 +186,72 @@ func (c *checker) daemonSecurity(user string) {
 		c.result("FAIL", "Rootless podman socket not found for '"+c.context+"'")
 	}
 
-	// no-new-privileges, set as the per-user default in containers.conf by user/add.sh
-	cc := "/home/" + c.context + "/.config/containers/containers.conf"
-	ccText, _ := os.ReadFile(cc)
-	if regexp.MustCompile(`no_new_privileges *= *true`).Match(ccText) {
+	// no-new-privileges has to be in each service, podman ignores a no_new_privileges key in containers.conf
+	compose := "/home/" + c.context + "/docker-compose.yml"
+	if composeText, err := os.ReadFile(compose); err != nil {
+		c.result("WARN", "Could not read "+compose+" to check no-new-privileges")
+	} else if missing := servicesWithoutNoNewPrivileges(string(composeText)); len(missing) == 0 {
 		c.result("PASS", "Containers can not get new privileges")
 	} else {
-		c.result("FAIL", "Containers can escalate privileges (no_new_privileges is not set in "+cc+")")
+		c.result("FAIL", "Containers can escalate privileges, no-new-privileges is not set in "+compose+" for: "+strings.Join(missing, ", "))
 	}
+
+	cc := "/home/" + c.context + "/.config/containers/containers.conf"
+	ccText, _ := os.ReadFile(cc)
 
 	if strings.Contains(string(ccText), "dns_servers") {
 		c.result("PASS", "Custom DNS resolvers are configured")
 	} else {
 		c.result("FAIL", "Custom resolvers are NOT configured - this will cause dns issues")
 	}
+}
+
+// servicesWithoutNoNewPrivileges lists the services of a compose file that don't turn on no-new-privileges in their security_opt
+func servicesWithoutNoNewPrivileges(compose string) []string {
+	var missing []string
+	inServices, svcIndent, svc, has := false, -1, "", false
+	done := func() {
+		if svc != "" && !has {
+			missing = append(missing, svc)
+		}
+		svc, has = "", false
+	}
+	for _, l := range strings.Split(strings.ReplaceAll(compose, "\r\n", "\n"), "\n") {
+		t := strings.TrimSpace(l)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		ind := len(l) - len(strings.TrimLeft(l, " "))
+		if ind == 0 {
+			done()
+			inServices, svcIndent = strings.HasPrefix(t, "services:"), -1
+			continue
+		}
+		if !inServices {
+			continue
+		}
+		if svcIndent < 0 {
+			svcIndent = ind
+		}
+		if ind <= svcIndent {
+			done()
+			svc = strings.TrimSuffix(strings.Fields(t)[0], ":")
+			continue
+		}
+		// a list item, or the items of security_opt: [a, b]
+		items := []string{strings.TrimPrefix(t, "-")}
+		if rest, ok := strings.CutPrefix(t, "security_opt:"); ok {
+			items = strings.Split(strings.Trim(strings.TrimSpace(rest), "[]"), ",")
+		}
+		for _, it := range items {
+			it = strings.ReplaceAll(strings.Trim(it, " \"'"), "=", ":")
+			if it == "no-new-privileges" || it == "no-new-privileges:true" {
+				has = true
+			}
+		}
+	}
+	done()
+	return missing
 }
 
 // fileReadable is [[ -f $1 && -r $1 ]]
