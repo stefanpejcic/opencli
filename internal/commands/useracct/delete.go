@@ -4,7 +4,7 @@
 // Usage: opencli user-delete <username> [-y]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 04.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,6 +42,7 @@ import (
 	"time"
 	"unsafe"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -452,6 +453,8 @@ func (j *delJob) deleteSystemUser() {
 	}
 
 	if text.IsInt(uid) && text.Atoi(uid) >= 1000 {
+		// the port speed filters are keyed by uid, an account that reuses it would get this one's limit
+		bandwidth.Remove(text.Atoi(uid))
 		// a new account that gets this uid would inherit the old podman network state from here and its containers wouldn't start
 		os.RemoveAll("/run/user/" + uid)
 		// drop the Delegate= slice override add.sh created, so an account that reuses this uid doesn't inherit it

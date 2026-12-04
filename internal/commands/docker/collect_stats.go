@@ -4,7 +4,7 @@
 // Usage: opencli docker-collect_stats <username|--all>
 // Author: Stefan Pejcic
 // Created: 22.07.2025
-// Last Modified: 20.11.2026
+// Last Modified: 04.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -151,10 +152,19 @@ func (s *statsServer) processUser(user string, delay float64) {
 	pidsCurrent := strings.TrimRight(conf.Read(cgroup+"/pids.current"), "\n")
 	pidsMax := strings.TrimRight(conf.Read(cgroup+"/pids.max"), "\n")
 
+	uidN, _ := strconv.Atoi(uid)
+	bwMbit, bwOK := planBandwidth(user)
+	if bwOK && bandwidth.Supported() && bandwidth.Missing(uidN) {
+		// after a reboot or a firewall flush the limit is gone until something sets it again
+		bandwidth.Apply(uidN, bwMbit)
+	}
+	sent1 := bandwidth.Sent(uidN)
+
 	time.Sleep(time.Duration(delay * float64(time.Second)))
 
 	cpu2 := statsUsec(cgroup + "/cpu.stat")
 	t2 := time.Now().UnixNano()
+	sent2 := bandwidth.Sent(uidN)
 
 	cpuTotalServer := s.cpus * 100
 	cpuMaxPct := cpuTotalServer
@@ -244,7 +254,13 @@ func (s *statsServer) processUser(user string, delay float64) {
 		warn = `"` + wmsg + " — above threshold\""
 	}
 
-	// bandwidth used to come from tc stats in dockerd's netns, no podman equivalent yet so it's 0 and kept in the json so consumers don't break
+	// limit is the port speed, usage_pct how much of it the account used during the sample, total_sent the bytes since the previous sample
+	bwLimitBits := int64(bwMbit) * 1000000
+	bwPct := int64(0)
+	if secs := float64(t2-t1) / 1e9; bwLimitBits > 0 && secs > 0 && sent2 >= sent1 {
+		bwPct = int64(float64(sent2-sent1) * 8 / secs / float64(bwLimitBits) * 100)
+	}
+	bwSent := sentSinceLast(uid, sent2)
 	usage := fmt.Sprintf(`{"timestamp":"%s","user":"%s","uid":%s,"memory":{"total":{"bytes":%d,"human":"%s"},"used":{"bytes":%d,"human":"%s"},"free":{"bytes":%d,"human":"%s"},"buff_cache":{"bytes":%d,"human":"%s"},"available":{"bytes":%d,"human":"%s"},"usage_pct":%d},"cpu":{"usage":{"pct":%d,"human":"%s"},"total":{"pct":%d,"human":"%s"},"server":{"pct":%d,"human":"%s"}},"tasks":{"current":%d,"limit":%s,"usage_pct":%d},"bandwidth":{"limit":{"bits":%d,"human":"%s"},"total_sent":{"bytes":%d,"human":"%s"},"usage_pct":%d},"warning":%s}`,
 		timestamp, user, uid,
 		int64(mm), statsHuman(mm),
@@ -257,9 +273,9 @@ func (s *statsServer) processUser(user string, delay float64) {
 		cpuMaxPct, statsCores(float64(cpuMaxPct)),
 		cpuTotalServer, statsCores(float64(cpuTotalServer)),
 		int64(statsNum(pidsCurrent)), tasksLimit, tasksPct,
-		0, statsHumanBits(0),
-		0, statsHumanBits(0),
-		0,
+		bwLimitBits, statsHumanBits(float64(bwLimitBits)),
+		int64(bwSent), statsHuman(float64(bwSent)),
+		bwPct,
 		warn)
 
 	usageFile := "/home/" + user + "/resource_usage.txt"
@@ -280,6 +296,34 @@ func (s *statsServer) processUser(user string, delay float64) {
 		}
 	}
 	fmt.Println(usage)
+}
+
+// planBandwidth is the port speed in Mbit/s from the account's plan, 0 is unlimited
+func planBandwidth(context string) (int, bool) {
+	c := db.Escape(context)
+	out := db.Cmd("SELECT p.bandwidth FROM users u JOIN plans p ON p.id = u.plan_id WHERE u.server = '"+c+"' OR u.username = '"+c+"' ORDER BY u.server = '"+c+"' DESC LIMIT 1", "-N", "-B").Str()
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	return n, err == nil
+}
+
+// counters live as long as the filters, both are gone after a reboot, so the last value goes in /run too
+const bwStateDir = "/run/openpanel/bandwidth"
+
+// sentSinceLast turns the filters' running byte count into the bytes since the previous sample
+func sentSinceLast(uid string, now uint64) uint64 {
+	path := bwStateDir + "/" + uid
+	last, err := strconv.ParseUint(strings.TrimSpace(conf.Read(path)), 10, 64)
+	os.MkdirAll(bwStateDir, 0o700)
+	os.WriteFile(path, []byte(strconv.FormatUint(now, 10)), 0o600)
+	if err != nil {
+		// first sample since boot, the whole count is since the filters came up
+		return now
+	}
+	if now < last {
+		// filters were set up again and started from zero
+		return now
+	}
+	return now - last
 }
 
 func collectStats(args []string) int {
