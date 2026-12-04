@@ -31,7 +31,9 @@ package security
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,7 +58,10 @@ var (
 	crsDir         = "/etc/openpanel/caddy/coreruleset"
 	rblDir         = "/var/lib/openpanel/rbl"
 	notificationsI = "/etc/openpanel/openadmin/config/notifications.ini"
+	sshdConfig     = "/etc/ssh/sshd_config"
 	now            = time.Now
+	// a var so tests run on machines without csf
+	csfInstalled = func() bool { return sh.Has("csf") }
 )
 
 const quick = 15 * time.Second
@@ -139,7 +144,7 @@ func notComment(l string) bool {
 
 func firewall() Layer {
 	l := Layer{ID: "firewall", Facts: map[string]any{}}
-	if !sh.Has("csf") {
+	if !csfInstalled() {
 		l.State = stMissing
 		return l
 	}
@@ -165,7 +170,7 @@ var lfdBlockRe = regexp.MustCompile(`^(\w{3}\s+\d+ \d\d:\d\d:\d\d) .*Blocked in 
 
 func bruteForce() Layer {
 	l := Layer{ID: "brute_force", Facts: map[string]any{}}
-	if !sh.Has("csf") {
+	if !csfInstalled() {
 		l.State = stMissing
 		return l
 	}
@@ -204,7 +209,7 @@ func bruteForce() Layer {
 
 func blocklists() Layer {
 	l := Layer{ID: "blocklists", Facts: map[string]any{}}
-	if !sh.Has("csf") {
+	if !csfInstalled() {
 		l.State = stMissing
 		return l
 	}
@@ -259,37 +264,57 @@ func waf() Layer {
 	return l
 }
 
+// only the end of each audit log is read, same cap as the bot traffic page in OpenAdmin
+const wafLogTailBytes = 8 * 1024 * 1024
+
+var wafUnixRe = regexp.MustCompile(`"unix_timestamp":\s*(\d+)`)
+
 // audit logs keep every 4xx/5xx, only is_interrupted ones were stopped by the WAF
 func wafBlocks24h() (blocked, logged int) {
-	cut := now().Add(-24 * time.Hour)
+	cut := now().Add(-24 * time.Hour).UnixNano()
 	files, _ := filepath.Glob(wafLogDir + "/*.log")
 	for _, f := range files {
-		st, err := os.Stat(f)
-		if err != nil || st.ModTime().Before(cut) {
+		b, l := wafBlocksIn(f, cut)
+		blocked, logged = blocked+b, logged+l
+	}
+	return
+}
+
+func wafBlocksIn(path string, cut int64) (blocked, logged int) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer fh.Close()
+	st, err := fh.Stat()
+	if err != nil || st.Size() == 0 || st.ModTime().UnixNano() < cut {
+		return
+	}
+	var r io.Reader = fh
+	if st.Size() > wafLogTailBytes {
+		if _, err := fh.Seek(-wafLogTailBytes, io.SeekEnd); err == nil {
+			br := bufio.NewReader(fh)
+			// the seek lands mid-line, drop that piece
+			_, _ = br.ReadString('\n')
+			r = br
+		}
+	}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		// the two fields are picked out of the line as text, decoding every entry is the slow part
+		line := sc.Bytes()
+		g := wafUnixRe.FindSubmatch(line)
+		if g == nil {
 			continue
 		}
-		fh, err := os.Open(f)
-		if err != nil {
+		if ts, err := strconv.ParseInt(string(g[1]), 10, 64); err != nil || ts < cut {
 			continue
 		}
-		sc := bufio.NewScanner(fh)
-		sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			var e struct {
-				Transaction struct {
-					Unix        int64 `json:"unix_timestamp"`
-					Interrupted bool  `json:"is_interrupted"`
-				} `json:"transaction"`
-			}
-			if json.Unmarshal(sc.Bytes(), &e) != nil || time.Unix(0, e.Transaction.Unix).Before(cut) {
-				continue
-			}
-			logged++
-			if e.Transaction.Interrupted {
-				blocked++
-			}
+		logged++
+		if bytes.Contains(line, []byte(`"is_interrupted":true`)) {
+			blocked++
 		}
-		fh.Close()
 	}
 	return
 }
@@ -555,17 +580,68 @@ func countLines2(s string) int {
 	return n
 }
 
+// sshEffective is what sshd really uses, a var so tests can make it fail
+var sshEffective = func() map[string]string {
+	v := map[string]string{}
+	for _, line := range strings.Split(sh.C("sshd", "-T").Timeout(quick).NoErr().Str(), "\n") {
+		if k, val, ok := strings.Cut(strings.TrimSpace(line), " "); ok {
+			if _, seen := v[k]; !seen {
+				v[k] = strings.TrimSpace(val)
+			}
+		}
+	}
+	return v
+}
+
+// sshFromConfig reads sshd_config when sshd -T gives nothing, sshd keeps the first value it meets and reads Include files in place
+func sshFromConfig(path string, v map[string]string, depth int) {
+	for _, line := range conf.Lines(path) {
+		f := strings.Fields(strings.ReplaceAll(line, "=", " "))
+		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		k := strings.ToLower(f[0])
+		switch k {
+		case "match":
+			// Match blocks only apply to some logins, the global values end here
+			return
+		case "include":
+			if depth >= 3 {
+				continue
+			}
+			for _, pat := range f[1:] {
+				if !filepath.IsAbs(pat) {
+					pat = filepath.Join(filepath.Dir(sshdConfig), pat)
+				}
+				inc, _ := filepath.Glob(pat)
+				sort.Strings(inc)
+				for _, i := range inc {
+					sshFromConfig(i, v, depth+1)
+				}
+			}
+		case "port", "permitrootlogin", "passwordauthentication":
+			if _, seen := v[k]; !seen {
+				v[k] = strings.ToLower(strings.Trim(f[1], `"`))
+			}
+		}
+	}
+}
+
 func sshLogin() Layer {
 	l := Layer{ID: "ssh", Facts: map[string]any{}}
-	out := sh.C("sshd", "-T").Timeout(quick).NoErr().Str()
-	if out == "" {
-		l.State = stMissing
-		return l
-	}
-	v := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if k, val, ok := strings.Cut(line, " "); ok {
-			v[k] = val
+	v := sshEffective()
+	if v["port"] == "" {
+		if !conf.IsFile(sshdConfig) {
+			l.State = stMissing
+			return l
+		}
+		v = map[string]string{}
+		sshFromConfig(sshdConfig, v, 0)
+		// OpenSSH defaults for what the file leaves out
+		for k, d := range map[string]string{"port": "22", "permitrootlogin": "prohibit-password", "passwordauthentication": "yes"} {
+			if v[k] == "" {
+				v[k] = d
+			}
 		}
 	}
 	root, pass := v["permitrootlogin"], v["passwordauthentication"]

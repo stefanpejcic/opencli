@@ -3,6 +3,7 @@ package security
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -17,9 +18,17 @@ func write(t *testing.T, path, body string) {
 	}
 }
 
+// swap sets a package var for one test and puts the old value back after it
+func swap[T any](t *testing.T, v *T, val T) {
+	t.Helper()
+	old := *v
+	*v = val
+	t.Cleanup(func() { *v = old })
+}
+
 func TestCSFValuesParsesSpacedLines(t *testing.T) {
 	d := t.TempDir()
-	csfConf = filepath.Join(d, "csf.conf")
+	swap(t, &csfConf, filepath.Join(d, "csf.conf"))
 	write(t, csfConf, "# comment\nTESTING = \"0\"\nCT_LIMIT=\"300\"\n  SMTP_BLOCK = \"1\"\n")
 	v := csfValues()
 	if v["TESTING"] != "0" || v["CT_LIMIT"] != "300" || v["SMTP_BLOCK"] != "1" {
@@ -29,10 +38,9 @@ func TestCSFValuesParsesSpacedLines(t *testing.T) {
 
 func TestWafBlocksCountsOnlyInterruptedInLastDay(t *testing.T) {
 	d := t.TempDir()
-	wafLogDir = d
+	swap(t, &wafLogDir, d)
 	n := time.Now()
-	now = func() time.Time { return n }
-	defer func() { now = time.Now }()
+	swap(t, &now, func() time.Time { return n })
 	recent := n.Add(-time.Hour).UnixNano()
 	old := n.Add(-48 * time.Hour).UnixNano()
 	body := `{"transaction":{"unix_timestamp":` + itoa(recent) + `,"is_interrupted":true}}
@@ -47,10 +55,26 @@ not json
 	}
 }
 
+func TestWafBlocksReadsOnlyTheEndOfABigLog(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &wafLogDir, d)
+	n := time.Now()
+	swap(t, &now, func() time.Time { return n })
+	line := `{"transaction":{"unix_timestamp":` + itoa(n.Add(-time.Hour).UnixNano()) + `,"is_interrupted":true},"pad":"` + strings.Repeat("x", 1000) + `"}` + "\n"
+	// 12 MB of recent blocks, only the last 8 MB may be counted
+	total := 12 * 1024 * 1024 / len(line)
+	write(t, filepath.Join(d, "big.com.log"), strings.Repeat(line, total))
+	blocked, logged := wafBlocks24h()
+	want := wafLogTailBytes / len(line)
+	if blocked != logged || blocked < want-1 || blocked > want || blocked >= total {
+		t.Fatalf("blocked=%d logged=%d, want about %d of %d", blocked, logged, want, total)
+	}
+}
+
 func TestWafDomainsOffListed(t *testing.T) {
 	d := t.TempDir()
-	caddyDomains = d
-	wafLogDir = filepath.Join(d, "logs")
+	swap(t, &caddyDomains, d)
+	swap(t, &wafLogDir, filepath.Join(d, "logs"))
 	write(t, filepath.Join(d, "a.com.conf"), "coraza_waf {\n  directives `\n    SecRuleEngine On\n  `\n}\n")
 	write(t, filepath.Join(d, "b.com.conf"), "coraza_waf {\n  directives `\n    SecRuleEngine Off\n  `\n}\n")
 	write(t, filepath.Join(d, "c.com.conf"), "reverse_proxy x\n")
@@ -66,21 +90,56 @@ func TestWafDomainsOffListed(t *testing.T) {
 
 func TestBruteForceCountsLast24h(t *testing.T) {
 	d := t.TempDir()
-	lfdLog = filepath.Join(d, "lfd.log")
-	csfConf = filepath.Join(d, "csf.conf")
+	swap(t, &lfdLog, filepath.Join(d, "lfd.log"))
+	swap(t, &csfConf, filepath.Join(d, "csf.conf"))
+	swap(t, &csfInstalled, func() bool { return true })
 	write(t, csfConf, "LF_SSHD = \"5\"\n")
 	n := time.Date(2026, 12, 4, 12, 0, 0, 0, time.Local)
-	now = func() time.Time { return n }
-	defer func() { now = time.Now }()
+	swap(t, &now, func() time.Time { return n })
 	write(t, lfdLog, "Dec  4 10:00:00 host lfd[1]: (sshd) Failed SSH login from 1.2.3.4: 5 in the last 3600 secs - *Blocked in csf* for 3600 secs\n"+
 		"Dec  1 10:00:00 host lfd[1]: (sshd) x - *Blocked in csf*\n"+
 		"Dec  4 11:00:00 host lfd[1]: daemon started\n")
 	l := bruteForce()
-	if l.State == stMissing {
-		t.Skip("csf not installed here")
-	}
-	if l.Facts["blocks_total"] != 2 || l.Facts["blocks_24h"] != 1 {
+	if l.Facts["blocks_total"] != 2 || l.Facts["blocks_24h"] != 1 || l.Facts["ssh_tries"] != 5 {
 		t.Fatalf("facts %v", l.Facts)
+	}
+	swap(t, &csfInstalled, func() bool { return false })
+	if l := bruteForce(); l.State != stMissing {
+		t.Fatalf("without csf the layer is missing, got %s", l.State)
+	}
+}
+
+func TestSSHUsesSshdAnswer(t *testing.T) {
+	swap(t, &sshEffective, func() map[string]string {
+		return map[string]string{"port": "2222", "permitrootlogin": "yes", "passwordauthentication": "yes"}
+	})
+	l := sshLogin()
+	if l.State != stWarn || l.Facts["port"] != 2222 || l.Facts["password_login"] != true {
+		t.Fatalf("%s %v", l.State, l.Facts)
+	}
+}
+
+func TestSSHFallsBackToConfigFile(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &sshEffective, func() map[string]string { return map[string]string{} })
+	swap(t, &sshdConfig, filepath.Join(d, "sshd_config"))
+	// the drop-in is included first, so its value wins over the one further down
+	write(t, sshdConfig, "Include sshd_config.d/*.conf\n#Port 22\nPort 2200\nPermitRootLogin yes\nPasswordAuthentication yes\nMatch User deploy\n  PasswordAuthentication no\n")
+	write(t, filepath.Join(d, "sshd_config.d", "00-openadmin.conf"), "PasswordAuthentication no\n")
+	l := sshLogin()
+	if l.State != stOn || l.Facts["port"] != 2200 || l.Facts["root_login"] != "yes" || l.Facts["password_login"] != false {
+		t.Fatalf("%s %v", l.State, l.Facts)
+	}
+	// nothing set in the file means the OpenSSH defaults
+	write(t, sshdConfig, "# empty\n")
+	os.RemoveAll(filepath.Join(d, "sshd_config.d"))
+	l = sshLogin()
+	if l.Facts["port"] != 22 || l.Facts["root_login"] != "prohibit-password" || l.Facts["password_login"] != true {
+		t.Fatalf("defaults: %v", l.Facts)
+	}
+	swap(t, &sshdConfig, filepath.Join(d, "nope"))
+	if l := sshLogin(); l.State != stMissing {
+		t.Fatalf("no sshd and no config is missing, got %s", l.State)
 	}
 }
 
