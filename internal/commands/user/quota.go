@@ -210,7 +210,7 @@ func awkNum(s string) float64 {
 func quotaGenerateReport() {
 	tmp := quotaReportFile + ".tmp"
 	stamp := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	repOut, repErr := sh.C("repquota", "-u", "/").NoErr().Out()
+	repOut, repErr := sh.C("repquota", "-u", diskquota.Mount()).NoErr().Out()
 	// with project quotas the home's project is what the limit is on, files owned by the container subuids included
 	projects := diskquota.ProjectRows()
 	uidMap := map[string]string{}
