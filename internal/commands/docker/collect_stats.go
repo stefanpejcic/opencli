@@ -4,7 +4,7 @@
 // Usage: opencli docker-collect_stats <username|--all>
 // Author: Stefan Pejcic
 // Created: 22.07.2025
-// Last Modified: 20.11.2026
+// Last Modified: 04.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -32,6 +32,7 @@ package docker
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -40,9 +41,11 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
 	"opencli/internal/sh"
 )
 
@@ -61,6 +64,9 @@ type statsServer struct {
 	memory    int64
 	cpus      int
 	retention int
+	// read once per run, nil when tc or nft is missing
+	bw    *bandwidth.Snapshot
+	plans map[string]int
 }
 
 func statsHuman(n float64) string {
@@ -150,6 +156,24 @@ func (s *statsServer) processUser(user string, delay float64) {
 
 	pidsCurrent := strings.TrimRight(conf.Read(cgroup+"/pids.current"), "\n")
 	pidsMax := strings.TrimRight(conf.Read(cgroup+"/pids.max"), "\n")
+
+	uidN, _ := strconv.Atoi(uid)
+	bwMbit, bwOK := s.plans[user]
+	var bwCount uint64
+	bwAt := time.Now()
+	if s.bw != nil && bandwidth.Account(uidN) {
+		bwCount, bwAt = s.bw.Sent(uidN), s.bw.At
+		// after a host failure the admin is told once and it isn't tried again until a plan-apply works or the server reboots
+		if bwOK && s.bw.Missing(uidN) && bandwidth.Broken() == "" {
+			// after a reboot or a firewall flush the limit is gone until something sets it again, and the counters with it
+			if err := bandwidth.Apply(uidN, bwMbit); err != nil {
+				bwRepairFailed(user, err)
+			} else {
+				fresh := bandwidth.Read()
+				bwCount, bwAt = fresh.Sent(uidN), fresh.At
+			}
+		}
+	}
 
 	time.Sleep(time.Duration(delay * float64(time.Second)))
 
@@ -244,7 +268,17 @@ func (s *statsServer) processUser(user string, delay float64) {
 		warn = `"` + wmsg + " — above threshold\""
 	}
 
-	// bandwidth used to come from tc stats in dockerd's netns, no podman equivalent yet so it's 0 and kept in the json so consumers don't break
+	// limit is the port speed, total_sent the bytes since the previous sample, usage_pct the average share of the port speed over that time
+	bwLimitBits := int64(bwMbit) * 1000000
+	var bwSent uint64
+	bwPct := int64(0)
+	if s.bw != nil {
+		var secs float64
+		bwSent, secs = sentSinceLast(bwStateDir+"/"+uid, bwCount, bwAt)
+		if bwLimitBits > 0 && secs > 0 {
+			bwPct = int64(float64(bwSent) * 8 / secs / float64(bwLimitBits) * 100)
+		}
+	}
 	usage := fmt.Sprintf(`{"timestamp":"%s","user":"%s","uid":%s,"memory":{"total":{"bytes":%d,"human":"%s"},"used":{"bytes":%d,"human":"%s"},"free":{"bytes":%d,"human":"%s"},"buff_cache":{"bytes":%d,"human":"%s"},"available":{"bytes":%d,"human":"%s"},"usage_pct":%d},"cpu":{"usage":{"pct":%d,"human":"%s"},"total":{"pct":%d,"human":"%s"},"server":{"pct":%d,"human":"%s"}},"tasks":{"current":%d,"limit":%s,"usage_pct":%d},"bandwidth":{"limit":{"bits":%d,"human":"%s"},"total_sent":{"bytes":%d,"human":"%s"},"usage_pct":%d},"warning":%s}`,
 		timestamp, user, uid,
 		int64(mm), statsHuman(mm),
@@ -257,9 +291,9 @@ func (s *statsServer) processUser(user string, delay float64) {
 		cpuMaxPct, statsCores(float64(cpuMaxPct)),
 		cpuTotalServer, statsCores(float64(cpuTotalServer)),
 		int64(statsNum(pidsCurrent)), tasksLimit, tasksPct,
-		0, statsHumanBits(0),
-		0, statsHumanBits(0),
-		0,
+		bwLimitBits, statsHumanBits(float64(bwLimitBits)),
+		int64(bwSent), statsHuman(float64(bwSent)),
+		bwPct,
 		warn)
 
 	usageFile := "/home/" + user + "/resource_usage.txt"
@@ -280,6 +314,43 @@ func (s *statsServer) processUser(user string, delay float64) {
 		}
 	}
 	fmt.Println(usage)
+}
+
+// bwRepairFailed tells the admin, a host failure is also recorded so the hourly run stops retrying something only they can fix
+func bwRepairFailed(user string, err error) {
+	fmt.Fprintln(os.Stderr, `{"error": "Port speed limit could not be set for `+user+`: `+strings.ReplaceAll(err.Error(), `"`, `'`)+`"}`)
+	if !bandwidth.HostError(err) {
+		notify.Add("yes", "unread", "warning", "bandwidth", "collect_stats", "Port speed limit not applied for "+user,
+			"The plan's port speed could not be set for "+user+": "+err.Error()+". The other accounts are not affected. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set it again.", "")
+		return
+	}
+	bandwidth.SetBroken(err.Error())
+	notify.Add("yes", "unread", "warning", "bandwidth", "collect_stats", "Port speed limits are not applied",
+		"The plan's port speed could not be set for "+user+": "+err.Error()+". Limits are off for accounts that lost them until this is fixed. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
+}
+
+// counters live as long as the filters, both are gone after a reboot, so the last reading goes in /run too
+const bwStateDir = "/run/openpanel/bandwidth"
+
+// sentSinceLast turns the filters' running byte count into the bytes and seconds since the previous sample, 0 seconds on the first one
+func sentSinceLast(path string, count uint64, at time.Time) (uint64, float64) {
+	prev := strings.Fields(conf.Read(path))
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte(fmt.Sprintf("%d %d", count, at.UnixNano())), 0o600)
+	if len(prev) != 2 {
+		return count, 0
+	}
+	last, err1 := strconv.ParseUint(prev[0], 10, 64)
+	lastAt, err2 := strconv.ParseInt(prev[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return count, 0
+	}
+	secs := float64(at.UnixNano()-lastAt) / 1e9
+	if count < last {
+		// filters were set up again and started from zero
+		return count, secs
+	}
+	return count - last, secs
 }
 
 func collectStats(args []string) int {
@@ -303,7 +374,10 @@ func collectStats(args []string) int {
 		return 1
 	}
 
-	s := &statsServer{retention: retention}
+	s := &statsServer{retention: retention, plans: bandwidth.Plans()}
+	if bandwidth.Supported() {
+		s.bw = bandwidth.Read()
+	}
 	for _, l := range conf.Lines("/proc/meminfo") {
 		if strings.Contains(l, "MemTotal") {
 			if f := strings.Fields(l); len(f) > 1 {
