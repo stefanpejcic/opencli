@@ -281,3 +281,62 @@ func TestBruteForceTotalIsCappedOnBigLogs(t *testing.T) {
 		t.Fatalf("facts %v", l.Facts)
 	}
 }
+
+func accessFixture(t *testing.T, tcpIn, allow, adminIni, apiValue string, hostBlock bool) {
+	t.Helper()
+	d := t.TempDir()
+	swap(t, &csfConf, filepath.Join(d, "csf.conf"))
+	swap(t, &csfAllow, filepath.Join(d, "csf.allow"))
+	swap(t, &caddyfile, filepath.Join(d, "Caddyfile"))
+	swap(t, &adminINI, filepath.Join(d, "admin.ini"))
+	swap(t, &panelConfig, filepath.Join(d, "openpanel.config"))
+	swap(t, &adminDisabled, filepath.Join(d, "disabled"))
+	swap(t, &adminOn443, filepath.Join(d, "on443"))
+	swap(t, &csfInstalled, func() bool { return true })
+	swap(t, &adminRunning, func() bool { return true })
+	write(t, csfConf, "TCP_IN = \""+tcpIn+"\"\n")
+	write(t, csfAllow, allow)
+	write(t, adminINI, "[SECURITY]\n"+adminIni)
+	write(t, panelConfig, "[PANEL]\napi="+apiValue+"\n")
+	cf := "# START HOSTNAME DOMAIN #\n# END HOSTNAME DOMAIN #\n"
+	if hostBlock {
+		cf = "# START HOSTNAME DOMAIN #\nserver.example.com {\n    reverse_proxy localhost:2087\n}\n# END HOSTNAME DOMAIN #\n"
+	}
+	write(t, caddyfile, cf)
+}
+
+func TestAdminAccessOpenPortWithoutBasicAuth(t *testing.T) {
+	accessFixture(t, "22,80,443,2083,2087", "", "basic_auth=no\n", "off", true)
+	l := adminAccess()
+	if l.State != stPartial || l.Facts["port_open"] != true || l.Facts["hostname"] != "server.example.com" || l.Facts["port"] != 2087 {
+		t.Fatalf("%+v", l)
+	}
+	if a := apiAccess(); a.State != stOn || a.Facts["enabled"] != false {
+		t.Fatalf("api off: %+v", a)
+	}
+}
+
+func TestAdminAccessBasicAuthOrClosedPort(t *testing.T) {
+	accessFixture(t, "22,80,443,2087", "", "basic_auth=yes\n", "on", false)
+	if l := adminAccess(); l.State != stOn {
+		t.Fatalf("basic auth: %+v", l)
+	}
+	// basic auth doesn't cover /api, so the api is still open to everyone
+	if a := apiAccess(); a.State != stWarn {
+		t.Fatalf("api open: %+v", a)
+	}
+	accessFixture(t, "22,80,443,32768:60999", "tcp|in|d=2087|s=203.0.113.5 # office\n", "basic_auth=no\n", "on", false)
+	l := adminAccess()
+	if l.State != stOn || l.Facts["port_open"] != false || l.Facts["allow_rules"] != 1 {
+		t.Fatalf("closed port: %+v", l)
+	}
+	if a := apiAccess(); a.State != stOn {
+		t.Fatalf("api behind closed port: %+v", a)
+	}
+}
+
+func TestCSFPortOpenRanges(t *testing.T) {
+	if !csfPortOpen("22, 1000:3000", 2087) || csfPortOpen("22,20870", 2087) || !csfPortOpen("2087", 2087) {
+		t.Fatal("TCP_IN parsing")
+	}
+}

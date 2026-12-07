@@ -84,6 +84,7 @@ var collectors = []func() Layer{
 	realtimeScan, imunifyScan, clamav, autoRepair,
 	rblServer,
 	osUpdates, osLayer, sshLogin,
+	adminAccess, apiAccess,
 }
 
 func run(args []string) int {
