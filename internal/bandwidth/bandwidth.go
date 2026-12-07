@@ -36,12 +36,14 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"opencli/internal/db"
 	"opencli/internal/sh"
 )
 
@@ -62,6 +64,12 @@ func markHex(uid int) string { return fmt.Sprintf("0x%x", Mark(uid)) }
 // Dev is the account's ifb device, under the 15 char limit for any uid
 func Dev(uid int) string { return "opbw" + strconv.Itoa(uid) }
 
+// MinUID is the lowest uid an account can have, anything below is root or a system user
+const MinUID = 1000
+
+// Account is false for root and system users, a home folder owned by root must never get the plan's limit
+func Account(uid int) bool { return uid >= MinUID }
+
 // Supported is false when tc or nft is missing on the host
 func Supported() bool { return sh.Has("tc") && sh.Has("nft") }
 
@@ -77,6 +85,32 @@ var ruleset = fmt.Sprintf(`table inet %s {
 
 // Apply limits the account to mbit Mbit/s, 0 means no limit but its traffic is still counted
 func Apply(uid, mbit int) error {
+	if !Account(uid) {
+		return fmt.Errorf("uid %d is not an account, refusing to limit a system user", uid)
+	}
+	err := apply(uid, mbit)
+	if err == nil {
+		os.Remove(brokenFile)
+	}
+	return err
+}
+
+// brokenFile holds why the host can't shape traffic, in /run so a reboot gives it another try
+var brokenFile = "/run/openpanel/bandwidth/failed"
+
+// Broken is the reason the last automatic repair failed, empty when nothing is known to be wrong
+func Broken() string {
+	data, _ := os.ReadFile(brokenFile)
+	return strings.TrimSpace(string(data))
+}
+
+// SetBroken stops collect_stats from trying again every hour, the next Apply that works clears it
+func SetBroken(reason string) {
+	os.MkdirAll(filepath.Dir(brokenFile), 0o700)
+	os.WriteFile(brokenFile, []byte(reason), 0o600)
+}
+
+func apply(uid, mbit int) error {
 	if !Supported() {
 		return fmt.Errorf("tc or nft is not installed")
 	}
@@ -119,9 +153,54 @@ func Apply(uid, mbit int) error {
 	return nil
 }
 
+// Plans is every account's port speed in Mbit/s by context, 0 is unlimited
+func Plans() map[string]int {
+	plans := map[string]int{}
+	for _, r := range db.Rows("SELECT u.server, u.username, p.bandwidth FROM users u JOIN plans p ON p.id = u.plan_id") {
+		if len(r) < 3 {
+			continue
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(r[2]))
+		if err != nil {
+			continue
+		}
+		// the context is what collect_stats is called with, the username only matters for rows without one
+		if _, ok := plans[r[1]]; !ok {
+			plans[r[1]] = n
+		}
+		if r[0] != "" && r[0] != "NULL" {
+			plans[r[0]] = n
+		}
+	}
+	return plans
+}
+
+// RestoreAll sets every account's port speed again, for boot when the filters are gone, and stops at the first failure since the rest would fail the same way
+func RestoreAll(plans map[string]int) (int, error) {
+	done := map[int]bool{}
+	for name, mbit := range plans {
+		st, err := os.Stat("/home/" + name)
+		if err != nil {
+			continue
+		}
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if !ok || !Account(int(sys.Uid)) || done[int(sys.Uid)] {
+			continue
+		}
+		if err := Apply(int(sys.Uid), mbit); err != nil {
+			SetBroken(err.Error())
+			return len(done), err
+		}
+		done[int(sys.Uid)] = true
+	}
+	return len(done), nil
+}
+
 // shaper sets up the ifb with one HTB class at the rate, an existing one keeps its class and counters
 func shaper(dev string, mbit int) error {
-	sh.C("ip", "link", "add", dev, "type", "ifb").Quiet().Run()
+	if out, err := sh.C("ip", "link", "add", dev, "type", "ifb").Combined(); err != nil && !sh.C("ip", "link", "show", dev).Quiet().OK() {
+		return fmt.Errorf("ifb device %s: %s (is the ifb kernel module available?)", dev, strings.TrimSpace(out))
+	}
 	rate := strconv.Itoa(mbit) + "mbit"
 	// lo hands over 64K GSO packets, a burst smaller than that makes HTB undershoot the rate
 	burst := strconv.Itoa(max(mbit*125000/100, 70000))
@@ -145,7 +224,7 @@ func shaper(dev string, mbit int) error {
 
 // Remove drops the account's mark, filters and ifb, for a deleted account whose uid may be reused
 func Remove(uid int) {
-	if !Supported() {
+	if !Account(uid) || !Supported() {
 		return
 	}
 	unlock := lockFile()

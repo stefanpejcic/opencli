@@ -45,6 +45,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
 	"opencli/internal/sh"
 )
 
@@ -160,13 +161,17 @@ func (s *statsServer) processUser(user string, delay float64) {
 	bwMbit, bwOK := s.plans[user]
 	var bwCount uint64
 	bwAt := time.Now()
-	if s.bw != nil {
+	if s.bw != nil && bandwidth.Account(uidN) {
 		bwCount, bwAt = s.bw.Sent(uidN), s.bw.At
-		if bwOK && s.bw.Missing(uidN) {
+		// one failed repair is enough, the admin is told and it isn't tried again until a plan-apply works or the server reboots
+		if bwOK && s.bw.Missing(uidN) && bandwidth.Broken() == "" {
 			// after a reboot or a firewall flush the limit is gone until something sets it again, and the counters with it
-			bandwidth.Apply(uidN, bwMbit)
-			fresh := bandwidth.Read()
-			bwCount, bwAt = fresh.Sent(uidN), fresh.At
+			if err := bandwidth.Apply(uidN, bwMbit); err != nil {
+				bwRepairFailed(user, err)
+			} else {
+				fresh := bandwidth.Read()
+				bwCount, bwAt = fresh.Sent(uidN), fresh.At
+			}
 		}
 	}
 
@@ -311,26 +316,12 @@ func (s *statsServer) processUser(user string, delay float64) {
 	fmt.Println(usage)
 }
 
-// planBandwidths is every account's port speed in Mbit/s by context, 0 is unlimited
-func planBandwidths() map[string]int {
-	plans := map[string]int{}
-	for _, r := range db.Rows("SELECT u.server, u.username, p.bandwidth FROM users u JOIN plans p ON p.id = u.plan_id") {
-		if len(r) < 3 {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimSpace(r[2]))
-		if err != nil {
-			continue
-		}
-		// the context is what collect_stats is called with, the username only matters for rows without one
-		if _, ok := plans[r[1]]; !ok {
-			plans[r[1]] = n
-		}
-		if r[0] != "" && r[0] != "NULL" {
-			plans[r[0]] = n
-		}
-	}
-	return plans
+// bwRepairFailed records the reason once and tells the admin, so the hourly run stops retrying something only they can fix
+func bwRepairFailed(user string, err error) {
+	bandwidth.SetBroken(err.Error())
+	fmt.Fprintln(os.Stderr, `{"error": "Port speed limit could not be set for `+user+`: `+strings.ReplaceAll(err.Error(), `"`, `'`)+`"}`)
+	notify.Add("yes", "unread", "warning", "bandwidth", "collect_stats", "Port speed limits are not applied",
+		"The plan's port speed could not be set for "+user+": "+err.Error()+". Limits are off for accounts that lost them until this is fixed. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
 }
 
 // counters live as long as the filters, both are gone after a reboot, so the last reading goes in /run too
@@ -378,7 +369,7 @@ func collectStats(args []string) int {
 		return 1
 	}
 
-	s := &statsServer{retention: retention, plans: planBandwidths()}
+	s := &statsServer{retention: retention, plans: bandwidth.Plans()}
 	if bandwidth.Supported() {
 		s.bw = bandwidth.Read()
 	}

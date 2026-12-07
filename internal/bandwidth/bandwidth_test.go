@@ -1,9 +1,38 @@
 package bandwidth
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 )
+
+func TestApplyRefusesSystemUsers(t *testing.T) {
+	// the uid comes from whoever owns /home/<user>, a root-owned folder would cap root itself
+	for _, uid := range []int{0, 1, 999, -5} {
+		if Account(uid) {
+			t.Errorf("Account(%d) = true", uid)
+		}
+		if err := Apply(uid, 10); err == nil {
+			t.Errorf("Apply(%d) should fail", uid)
+		}
+	}
+	if !Account(1000) {
+		t.Error("Account(1000) = false")
+	}
+}
+
+func TestBrokenMarker(t *testing.T) {
+	old := brokenFile
+	brokenFile = filepath.Join(t.TempDir(), "sub", "failed")
+	defer func() { brokenFile = old }()
+	if Broken() != "" {
+		t.Fatal("nothing is broken before a failure")
+	}
+	SetBroken("ifb device opbw1004: Operation not supported")
+	if got := Broken(); got != "ifb device opbw1004: Operation not supported" {
+		t.Fatalf("Broken() = %q", got)
+	}
+}
 
 func TestMark(t *testing.T) {
 	if got := Mark(1004); got != 0x0f0003ec {

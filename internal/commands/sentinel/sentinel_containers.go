@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"opencli/internal/bandwidth"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/mail"
@@ -840,8 +841,15 @@ func (r *run) performStartupActions() {
 	}
 	r.updateFTPPasvAddress()
 
+	// tc and nft state doesn't survive a reboot, set the plans' port speeds before the sites come back
+	restored := r.restorePortSpeeds()
+
 	touch(lockFileForUserContainers) // so a cron run during the staged start doesn't sweep all users at once
 	st := r.restartDeadUserContainers("staged")
+	if !restored {
+		// the database wasn't up yet the first time
+		r.restorePortSpeeds()
+	}
 	touch(lockFileForUserContainers) // starts the hourly window from reboot, so the next cron tick doesn't re-sweep immediately
 
 	summary := ""
@@ -859,6 +867,26 @@ func (r *run) performStartupActions() {
 	}
 	msg += summary
 	r.writeNotification("warning", "system", "SYSTEM REBOOT!", msg, "")
+}
+
+// restorePortSpeeds is false when there was nothing to go by yet, a failure is reported once and counts as handled
+func (r *run) restorePortSpeeds() bool {
+	if !bandwidth.Supported() {
+		return true
+	}
+	plans := bandwidth.Plans()
+	if len(plans) == 0 {
+		return false
+	}
+	n, err := bandwidth.RestoreAll(plans)
+	if err != nil {
+		r.fail++
+		r.printf("%s Port speed limits could not be set: %v\n", cFail, err)
+		r.writeNotification("warning", "system", "Port speed limits are not applied", "The plans' port speed could not be set after the reboot: "+err.Error()+". Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
+		return true
+	}
+	r.printf("%s Port speed set for %d accounts.\n", cOK, n)
+	return true
 }
 
 func (r *run) checkUserContainers() {
