@@ -85,6 +85,7 @@ var collectors = []func() Layer{
 	rblServer,
 	osUpdates, osLayer, sshLogin,
 	adminAccess, apiAccess,
+	sslLayer,
 }
 
 func run(args []string) int {

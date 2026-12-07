@@ -1,6 +1,13 @@
 package security
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
@@ -338,5 +345,64 @@ func TestAdminAccessBasicAuthOrClosedPort(t *testing.T) {
 func TestCSFPortOpenRanges(t *testing.T) {
 	if !csfPortOpen("22, 1000:3000", 2087) || csfPortOpen("22,20870", 2087) || !csfPortOpen("2087", 2087) {
 		t.Fatal("TCP_IN parsing")
+	}
+}
+
+// writes a PEM certificate for name ending at end, signed by a separate CA unless self is set
+func writeCert(t *testing.T, path, name string, end time.Time, self bool) {
+	t.Helper()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: name}, NotBefore: end.Add(-90 * 24 * time.Hour), NotAfter: end, DNSNames: []string{name}}
+	parent, signer := leaf, key
+	if !self {
+		ca := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Test CA R3"}, NotBefore: end.Add(-365 * 24 * time.Hour), NotAfter: end.Add(365 * 24 * time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+		parent = ca
+	}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, parent, &key.PublicKey, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Dir(path), 0o755)
+	write(t, path, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})))
+}
+
+func TestSSLLayerFindsExpiringSelfSignedAndMissing(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &caddyDomains, filepath.Join(d, "domains"))
+	swap(t, &sslDir, filepath.Join(d, "ssl"))
+	n := time.Now()
+	swap(t, &now, func() time.Time { return n })
+	swap(t, &caddyLogs, func() string {
+		return `{"level":"error","logger":"tls.obtain","identifier":"new.com","error":"HTTP 429 urn:ietf:params:acme:error:rateLimited - too many certificates"}` + "\n" +
+			`{"level":"error","logger":"http.log.access","identifier":"good.com","error":"x"}` + "\n"
+	})
+	acme := filepath.Join(d, "ssl", "acme-v02.api.letsencrypt.org-directory")
+	for _, dom := range []string{"good.com", "soon.com", "self.com", "new.com", "own.com"} {
+		body := "tls {\n on_demand\n}\n"
+		if dom == "own.com" {
+			body = "tls /etc/openpanel/caddy/ssl/custom/own.com/fullchain.pem /etc/openpanel/caddy/ssl/custom/own.com/key.pem\n"
+		}
+		write(t, filepath.Join(d, "domains", dom+".conf"), body)
+	}
+	writeCert(t, filepath.Join(acme, "good.com", "good.com.crt"), "good.com", n.Add(60*24*time.Hour), false)
+	writeCert(t, filepath.Join(acme, "soon.com", "soon.com.crt"), "soon.com", n.Add(5*24*time.Hour), false)
+	writeCert(t, filepath.Join(d, "ssl", "local", "self.com", "self.com.crt"), "self.com", n.Add(5*24*time.Hour), true)
+	writeCert(t, filepath.Join(d, "ssl", "custom", "own.com", "fullchain.pem"), "own.com", n.Add(-24*time.Hour), false)
+
+	l := sslLayer()
+	f := l.Facts
+	eq := func(k string, want ...string) {
+		got, _ := f[k].([]string)
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s = %v, want %v", k, got, want)
+		}
+	}
+	eq("no_cert", "new.com")
+	eq("self_signed", "self.com")
+	eq("expiring", "soon.com")
+	eq("expired", "own.com")
+	eq("acme_failed_24h", "new.com")
+	if l.State != stWarn || f["rate_limited"] != true || f["valid"] != 2 || f["custom"] != 1 || f["auto"] != 4 {
+		t.Fatalf("%s %v", l.State, f)
 	}
 }
