@@ -163,7 +163,7 @@ func (s *statsServer) processUser(user string, delay float64) {
 	bwAt := time.Now()
 	if s.bw != nil && bandwidth.Account(uidN) {
 		bwCount, bwAt = s.bw.Sent(uidN), s.bw.At
-		// one failed repair is enough, the admin is told and it isn't tried again until a plan-apply works or the server reboots
+		// after a host failure the admin is told once and it isn't tried again until a plan-apply works or the server reboots
 		if bwOK && s.bw.Missing(uidN) && bandwidth.Broken() == "" {
 			// after a reboot or a firewall flush the limit is gone until something sets it again, and the counters with it
 			if err := bandwidth.Apply(uidN, bwMbit); err != nil {
@@ -316,10 +316,15 @@ func (s *statsServer) processUser(user string, delay float64) {
 	fmt.Println(usage)
 }
 
-// bwRepairFailed records the reason once and tells the admin, so the hourly run stops retrying something only they can fix
+// bwRepairFailed tells the admin, a host failure is also recorded so the hourly run stops retrying something only they can fix
 func bwRepairFailed(user string, err error) {
-	bandwidth.SetBroken(err.Error())
 	fmt.Fprintln(os.Stderr, `{"error": "Port speed limit could not be set for `+user+`: `+strings.ReplaceAll(err.Error(), `"`, `'`)+`"}`)
+	if !bandwidth.HostError(err) {
+		notify.Add("yes", "unread", "warning", "bandwidth", "collect_stats", "Port speed limit not applied for "+user,
+			"The plan's port speed could not be set for "+user+": "+err.Error()+". The other accounts are not affected. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set it again.", "")
+		return
+	}
+	bandwidth.SetBroken(err.Error())
 	notify.Add("yes", "unread", "warning", "bandwidth", "collect_stats", "Port speed limits are not applied",
 		"The plan's port speed could not be set for "+user+": "+err.Error()+". Limits are off for accounts that lost them until this is fixed. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
 }

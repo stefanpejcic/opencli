@@ -1,6 +1,7 @@
 package bandwidth
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -163,5 +164,21 @@ func TestSnapshot(t *testing.T) {
 	}
 	if got := (&Snapshot{}).Sent(1004); got != 0 {
 		t.Errorf("empty snapshot sent %d", got)
+	}
+}
+
+// a failure of one account must not stop the others or mark the host as broken
+func TestHostError(t *testing.T) {
+	if HostError(nil) {
+		t.Fatal("nil is not a host error")
+	}
+	if HostError(AccountError{fmt.Errorf("nft element: interval overlaps")}) {
+		t.Fatal("account error counted as host error")
+	}
+	if HostError(Apply(0, 10)) {
+		t.Fatal("refusing uid 0 counted as host error")
+	}
+	if !HostError(fmt.Errorf("ifb device opbw1001: no such device")) {
+		t.Fatal("plain error should be a host error")
 	}
 }

@@ -33,6 +33,7 @@ package bandwidth
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -86,13 +87,25 @@ var ruleset = fmt.Sprintf(`table inet %s {
 // Apply limits the account to mbit Mbit/s, 0 means no limit but its traffic is still counted
 func Apply(uid, mbit int) error {
 	if !Account(uid) {
-		return fmt.Errorf("uid %d is not an account, refusing to limit a system user", uid)
+		return AccountError{fmt.Errorf("uid %d is not an account, refusing to limit a system user", uid)}
 	}
 	err := apply(uid, mbit)
 	if err == nil {
 		os.Remove(brokenFile)
 	}
 	return err
+}
+
+// AccountError is a failure that only affects one account, the others can still be limited
+type AccountError struct{ Err error }
+
+func (e AccountError) Error() string { return e.Err.Error() }
+func (e AccountError) Unwrap() error { return e.Err }
+
+// HostError is true when the host can't shape traffic at all, so trying other accounts is pointless
+func HostError(err error) bool {
+	var ae AccountError
+	return err != nil && !errors.As(err, &ae)
 }
 
 // brokenFile holds why the host can't shape traffic, in /run so a reboot gives it another try
@@ -124,7 +137,7 @@ func apply(uid, mbit int) error {
 		}
 	}
 	if err := syncElems(uid, uidSpans(uid)); err != nil {
-		return err
+		return AccountError{err}
 	}
 
 	dev := Dev(uid)
@@ -175,9 +188,10 @@ func Plans() map[string]int {
 	return plans
 }
 
-// RestoreAll sets every account's port speed again, for boot when the filters are gone, and stops at the first failure since the rest would fail the same way
-func RestoreAll(plans map[string]int) (int, error) {
+// RestoreAll sets every account's port speed again, for boot when the filters are gone, accounts that fail on their own are skipped and a host failure stops it
+func RestoreAll(plans map[string]int) (int, []string, error) {
 	done := map[int]bool{}
+	var failed []string
 	for name, mbit := range plans {
 		st, err := os.Stat("/home/" + name)
 		if err != nil {
@@ -187,13 +201,16 @@ func RestoreAll(plans map[string]int) (int, error) {
 		if !ok || !Account(int(sys.Uid)) || done[int(sys.Uid)] {
 			continue
 		}
-		if err := Apply(int(sys.Uid), mbit); err != nil {
-			SetBroken(err.Error())
-			return len(done), err
-		}
 		done[int(sys.Uid)] = true
+		if err := Apply(int(sys.Uid), mbit); err != nil {
+			if HostError(err) {
+				SetBroken(err.Error())
+				return len(done) - 1 - len(failed), failed, err
+			}
+			failed = append(failed, name+": "+err.Error())
+		}
 	}
-	return len(done), nil
+	return len(done) - len(failed), failed, nil
 }
 
 // shaper sets up the ifb with one HTB class at the rate, an existing one keeps its class and counters
@@ -289,17 +306,22 @@ func syncElems(uid int, want []span) error {
 			have[e.span] = true
 		}
 	}
+	var add []span
 	for _, sp := range want {
 		if have[sp] {
 			delete(have, sp)
-			continue
+		} else {
+			add = append(add, sp)
 		}
+	}
+	// stale spans go first, the map takes no overlapping intervals so an old one would block a changed range
+	for sp := range have {
+		sh.C("nft", "delete", "element", "inet", table, "users", fmt.Sprintf("{ %s }", sp)).Quiet().Run()
+	}
+	for _, sp := range add {
 		if out, err := sh.C("nft", "add", "element", "inet", table, "users", fmt.Sprintf("{ %s : %s }", sp, markHex(uid))).Combined(); err != nil {
 			return fmt.Errorf("nft element %s: %s", sp, strings.TrimSpace(out))
 		}
-	}
-	for sp := range have {
-		sh.C("nft", "delete", "element", "inet", table, "users", fmt.Sprintf("{ %s }", sp)).Quiet().Run()
 	}
 	return nil
 }

@@ -878,11 +878,16 @@ func (r *run) restorePortSpeeds() bool {
 	if len(plans) == 0 {
 		return false
 	}
-	n, err := bandwidth.RestoreAll(plans)
+	n, failed, err := bandwidth.RestoreAll(plans)
+	if len(failed) > 0 {
+		r.fail++
+		r.printf("%s Port speed could not be set for %d accounts: %s\n", cFail, len(failed), strings.Join(failed, "; "))
+		r.writeNotification("warning", "bandwidth", "Port speed limit not applied for some accounts", "The plan's port speed could not be set after the reboot for: "+strings.Join(failed, "; ")+". The other accounts are limited. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
+	}
 	if err != nil {
 		r.fail++
 		r.printf("%s Port speed limits could not be set: %v\n", cFail, err)
-		r.writeNotification("warning", "system", "Port speed limits are not applied", "The plans' port speed could not be set after the reboot: "+err.Error()+". Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
+		r.writeNotification("warning", "bandwidth", "Port speed limits are not applied", "The plans' port speed could not be set after the reboot: "+err.Error()+". Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
 		return true
 	}
 	r.printf("%s Port speed set for %d accounts.\n", cOK, n)
