@@ -406,3 +406,32 @@ func TestSSLLayerFindsExpiringSelfSignedAndMissing(t *testing.T) {
 		t.Fatalf("%s %v", l.State, f)
 	}
 }
+
+func TestSSHSessionsActiveAndHistory(t *testing.T) {
+	swap(t, &sshSockets, func() string {
+		return `0 0 10.0.0.1:22 203.0.113.5:45670 users:(("sshd-session",pid=11,fd=9),("sshd-session",pid=10,fd=9))
+0 0 10.0.0.1:22 198.51.100.7:4000 users:(("sshd-auth",pid=21,fd=5),("sshd-session",pid=20,fd=9))
+0 0 10.0.0.1:443 192.0.2.1:5000 users:(("caddy",pid=30,fd=9))`
+	})
+	swap(t, &sshProc, func(pid string) string {
+		return map[string]string{"10": "sshd-session: root [priv]", "11": "sshd-session: root@pts/0", "20": "sshd-session: root [priv]", "21": "sshd-auth: root [net]"}[pid]
+	})
+	n := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	swap(t, &now, func() time.Time { return n })
+	swap(t, &sshJournal, func() string {
+		return "2026-12-01T10:00:00+00:00 h sshd-session[1]: Accepted publickey for root from 203.0.113.5 port 1 ssh2: ED25519\n" +
+			"2026-12-06T10:00:00+00:00 h sshd[2]: Failed password for root from 192.0.2.9 port 2 ssh2\n" +
+			"2026-12-07T10:00:00+00:00 h sshd-session[3]: Invalid user admin from 192.0.2.9 port 3\n" +
+			"2026-12-07T11:00:00+00:00 h sshd-session[4]: Accepted password for root from 198.51.100.7 port 4 ssh2\n"
+	})
+	l := sshSessions()
+	active, _ := l.Facts["active"].([]sshSession)
+	// the second connection is still logging in, only the first one counts
+	if len(active) != 1 || active[0] != (sshSession{User: "root", IP: "203.0.113.5", Count: 1}) {
+		t.Fatalf("active %+v", active)
+	}
+	recent, _ := l.Facts["recent"].([]sshLoginEntry)
+	if l.State != stWarn || l.Facts["logins_7d"] != 2 || l.Facts["ips_7d"] != 2 || l.Facts["root_password_logins_7d"] != 1 || l.Facts["failed_24h"] != 1 || len(recent) != 2 || recent[0].IP != "198.51.100.7" {
+		t.Fatalf("%s %+v", l.State, l.Facts)
+	}
+}
