@@ -52,21 +52,32 @@ import (
 	"opencli/internal/sh"
 )
 
-// Mount is the filesystem the limits are set on, homes are on /
-const Mount = "/"
-
 var (
+	mountOnce       sync.Once
+	mount           string
 	projectOnce     sync.Once
 	projectOn       bool
 	projectEnforced bool
 )
 
+// Mount is the filesystem the homes are on, / unless /home is a filesystem of its own,
+// the limits are set and read there
+func Mount() string {
+	mountOnce.Do(func() {
+		out, _ := sh.C("findmnt", "-no", "TARGET", "-T", "/home").NoErr().Out()
+		if mount = strings.TrimSpace(out); mount == "" {
+			mount = "/"
+		}
+	})
+	return mount
+}
+
 func projectState() {
 	projectOnce.Do(func() {
-		out, _ := sh.C("quotaon", "-pPv", Mount).NoErr().Out()
+		out, _ := sh.C("quotaon", "-pPv", Mount()).NoErr().Out()
 		for _, l := range strings.Split(out, "\n") {
 			l = strings.TrimSpace(l)
-			if !strings.HasPrefix(l, "project quota on "+Mount+" ") {
+			if !strings.HasPrefix(l, "project quota on "+Mount()+" ") {
 				continue
 			}
 			switch {
@@ -79,19 +90,19 @@ func projectState() {
 	})
 }
 
-// ProjectOn reports whether project quotas are counted on Mount
+// ProjectOn reports whether project quotas are counted on Mount()
 func ProjectOn() bool { projectState(); return projectOn }
 
 // Enforce turns enforcement of the counted project quotas on: with the ext4 quota feature
-// they are only counted unless / is mounted with prjquota, and that option is left out of
+// they are only counted unless the filesystem is mounted with prjquota, and that option is left out of
 // fstab because a filesystem without the project feature then fails to mount at all
 func Enforce() error {
 	projectState()
 	if !projectOn || projectEnforced {
 		return nil
 	}
-	if out, err := sh.C("quotaon", "-P", Mount).Combined(); err != nil {
-		return fmt.Errorf("quotaon -P %s: %v %s", Mount, err, strings.TrimSpace(out))
+	if out, err := sh.C("quotaon", "-P", Mount()).Combined(); err != nil {
+		return fmt.Errorf("quotaon -P %s: %v %s", Mount(), err, strings.TrimSpace(out))
 	}
 	projectEnforced = true
 	return nil
@@ -242,7 +253,7 @@ func Tag(dir string, id uint32) (tagged int, failed int, err error) {
 // project of its home, which is tagged first when it isn't yet (new account,
 // restored or recreated home). The returned string says what was done.
 func Set(username, blocks, inodes string) (string, error) {
-	if out, err := sh.C("setquota", "-u", username, blocks, blocks, inodes, inodes, Mount).Combined(); err != nil {
+	if out, err := sh.C("setquota", "-u", username, blocks, blocks, inodes, inodes, Mount()).Combined(); err != nil {
 		return "", fmt.Errorf("setquota -u %s: %v %s", username, err, strings.TrimSpace(out))
 	}
 	if !ProjectOn() {
@@ -268,7 +279,7 @@ func Set(username, blocks, inodes string) (string, error) {
 		return "user quota", err
 	}
 	idS := strconv.FormatUint(uint64(id), 10)
-	if out, err := sh.C("setquota", "-P", idS, blocks, blocks, inodes, inodes, Mount).Combined(); err != nil {
+	if out, err := sh.C("setquota", "-P", idS, blocks, blocks, inodes, inodes, Mount()).Combined(); err != nil {
 		return "user quota", fmt.Errorf("setquota -P %s: %v %s", idS, err, strings.TrimSpace(out))
 	}
 	return note, nil
@@ -315,7 +326,7 @@ func ProjectRows() map[uint32]Row {
 	if !ProjectOn() {
 		return nil
 	}
-	out, err := sh.C("repquota", "-P", "-n", Mount).NoErr().Out()
+	out, err := sh.C("repquota", "-P", "-n", Mount()).NoErr().Out()
 	if err != nil {
 		return nil
 	}
