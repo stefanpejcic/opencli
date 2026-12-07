@@ -4,7 +4,7 @@
 // Usage: opencli security status [--json]
 // Author: Stefan Pejcic
 // Created: 04.12.2026
-// Last Modified: 04.12.2026
+// Last Modified: 07.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -83,7 +83,7 @@ var collectors = []func() Layer{
 	waf, wafRules, botControl,
 	realtimeScan, imunifyScan, clamav, autoRepair,
 	rblServer,
-	osUpdates, sshLogin,
+	osUpdates, osLayer, sshLogin,
 }
 
 func run(args []string) int {

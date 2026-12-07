@@ -190,3 +190,94 @@ func itoa(n int64) string {
 	}
 	return string(b)
 }
+
+func TestVerCmpSortsKernelsByNumber(t *testing.T) {
+	if verCmp("6.12.0-55.el10.x86_64", "6.12.0-9.el10.x86_64") <= 0 || verCmp("7.0.0-44-generic", "7.0.0-45-generic") >= 0 || verCmp("5.14.0", "5.14.0") != 0 {
+		t.Fatal("kernel versions compared as text")
+	}
+}
+
+func TestOSLayerReportsEOLAndPendingKernel(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &osRelease, filepath.Join(d, "os-release"))
+	swap(t, &bootDir, d)
+	swap(t, &eolCache, filepath.Join(d, "cache"))
+	n := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	swap(t, &now, func() time.Time { return n })
+	swap(t, &runningKernel, func() string { return "6.12.0-9.el10.x86_64" })
+	fetched := 0
+	swap(t, &eolFetch, func(product, cycle string) (eolInfo, error) {
+		fetched++
+		if product != "almalinux" || cycle != "10" {
+			t.Fatalf("asked for %s %s", product, cycle)
+		}
+		return eolInfo{EOL: "2035-05-31"}, nil
+	})
+	write(t, osRelease, "NAME=\"AlmaLinux\"\nPRETTY_NAME=\"AlmaLinux 10.1 (Heliotrope Lion)\"\n")
+	write(t, filepath.Join(d, "vmlinuz-6.12.0-9.el10.x86_64"), "")
+	write(t, filepath.Join(d, "vmlinuz-0-rescue-abc"), "")
+
+	l := osLayer()
+	if l.State != stOn || l.Facts["eol"] != "2035-05-31" || l.Facts["kernel_pending"] != false {
+		t.Fatalf("supported os, same kernel: %+v", l)
+	}
+	// a newer kernel waits for a reboot, and the second run reads the cached date
+	write(t, filepath.Join(d, "vmlinuz-6.12.0-55.el10.x86_64"), "")
+	l = osLayer()
+	if l.State != stWarn || l.Facts["kernel_newest"] != "6.12.0-55.el10.x86_64" || fetched != 1 {
+		t.Fatalf("pending kernel: %+v fetched=%d", l, fetched)
+	}
+}
+
+func TestOSLayerEndOfSupport(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &osRelease, filepath.Join(d, "os-release"))
+	swap(t, &bootDir, d)
+	swap(t, &eolCache, filepath.Join(d, "cache"))
+	n := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	swap(t, &now, func() time.Time { return n })
+	swap(t, &runningKernel, func() string { return "" })
+	write(t, osRelease, "PRETTY_NAME=\"Ubuntu 22.04.5 LTS\"\n")
+	for eol, want := range map[string]string{"2026-01-01": stWarn, "2027-03-01": stPartial, "2030-01-01": stOn} {
+		os.RemoveAll(eolCache)
+		swap(t, &eolFetch, func(string, string) (eolInfo, error) { return eolInfo{EOL: eol}, nil })
+		if l := osLayer(); l.State != want {
+			t.Fatalf("eol %s: state %s, want %s", eol, l.State, want)
+		}
+	}
+}
+
+func TestCountAdvisoriesSkipsHeaders(t *testing.T) {
+	out := "Name           Type     Severity  Package   Issued\nALSA-2025:1234 security Important openssl-3 2025-01-01\nFEDORA-2025-1a2b3c Moderate/Sec. curl-8\nLast metadata expiration check: 0:01:00 ago\n"
+	if n := countAdvisories(out); n != 2 {
+		t.Fatalf("counted %d", n)
+	}
+}
+
+func TestWafMonitorDomainsArePartial(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &caddyDomains, d)
+	swap(t, &wafLogDir, d)
+	write(t, filepath.Join(d, "a.com.conf"), "SecRuleEngine On\n")
+	write(t, filepath.Join(d, "b.com.conf"), "  SecRuleEngine DetectionOnly\n")
+	l := waf()
+	mon, _ := l.Facts["domains_monitor"].([]string)
+	off, _ := l.Facts["domains_off"].([]string)
+	if len(mon) != 1 || mon[0] != "b.com" || len(off) != 0 || l.Facts["domains_on"] != 1 {
+		t.Fatalf("facts %v", l.Facts)
+	}
+}
+
+func TestBruteForceTotalIsCappedOnBigLogs(t *testing.T) {
+	d := t.TempDir()
+	swap(t, &lfdLog, filepath.Join(d, "lfd.log"))
+	swap(t, &csfConf, filepath.Join(d, "csf.conf"))
+	swap(t, &csfInstalled, func() bool { return true })
+	write(t, csfConf, "LF_SSHD = \"5\"\n")
+	line := "Dec  7 10:00:00 host lfd[1]: (sshd) Failed SSH login from 203.0.113.5 (XX/-/-): 5 in the last 3600 secs - *Blocked in csf* for 3600 secs [LF_SSHD]\n"
+	write(t, lfdLog, strings.Repeat(line, lfdLogTailBytes/len(line)+1000))
+	l := bruteForce()
+	if l.Facts["blocks_total_capped"] != true {
+		t.Fatalf("facts %v", l.Facts)
+	}
+}

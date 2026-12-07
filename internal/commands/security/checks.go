@@ -4,7 +4,7 @@
 // Usage: opencli security status [--json]
 // Author: Stefan Pejcic
 // Created: 04.12.2026
-// Last Modified: 04.12.2026
+// Last Modified: 07.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -179,13 +179,14 @@ func bruteForce() Layer {
 	l.Facts["mail_tries"] = atoi(c["LF_SMTPAUTH"])
 	total, day := 0, 0
 	cut := now().Add(-24 * time.Hour)
-	for _, line := range conf.Lines(lfdLog) {
-		g := lfdBlockRe.FindStringSubmatch(line)
+	// the whole log can be big on a busy server, the total only covers what fits in the cap
+	_, short := reverseLines(lfdLog, lfdLogTailBytes, func(line []byte) bool {
+		g := lfdBlockRe.FindSubmatch(line)
 		if g == nil {
-			continue
+			return false
 		}
 		total++
-		if t, err := time.ParseInLocation("Jan _2 15:04:05", strings.Join(strings.Fields(g[1]), " "), time.Local); err == nil {
+		if t, err := time.ParseInLocation("Jan _2 15:04:05", strings.Join(strings.Fields(string(g[1])), " "), time.Local); err == nil {
 			t = t.AddDate(now().Year(), 0, 0)
 			if t.After(now()) {
 				t = t.AddDate(-1, 0, 0)
@@ -194,9 +195,13 @@ func bruteForce() Layer {
 				day++
 			}
 		}
-	}
+		return false
+	})
 	l.Facts["blocks_total"] = total
 	l.Facts["blocks_24h"] = day
+	if short {
+		l.Facts["blocks_total_capped"] = true
+	}
 	l.MemoryMB = unitMemMB("lfd")
 	if active("lfd") && atoi(c["LF_SSHD"]) > 0 {
 		l.State = stOn
@@ -227,25 +232,36 @@ func blocklists() Layer {
 	return l
 }
 
-var engineOnRe = regexp.MustCompile(`(?im)^\s*SecRuleEngine\s+On\b`)
+var (
+	engineOnRe      = regexp.MustCompile(`(?im)^\s*SecRuleEngine\s+On\b`)
+	engineMonitorRe = regexp.MustCompile(`(?im)^\s*SecRuleEngine\s+DetectionOnly\b`)
+)
 
 func waf() Layer {
 	l := Layer{ID: "waf", Facts: map[string]any{}}
 	files, _ := filepath.Glob(caddyDomains + "/*.conf")
 	module := conf.ModuleEnabled("waf")
 	image := strings.Contains(conf.Read(conf.RootEnv), `CADDY_IMAGE="openpanel/caddy-coraza"`)
-	var off []string
+	var off, monitor []string
 	for _, f := range files {
-		if !engineOnRe.MatchString(conf.Read(f)) {
-			off = append(off, strings.TrimSuffix(filepath.Base(f), ".conf"))
+		s, name := conf.Read(f), strings.TrimSuffix(filepath.Base(f), ".conf")
+		switch {
+		case engineOnRe.MatchString(s):
+		case engineMonitorRe.MatchString(s):
+			// monitor mode logs attacks but lets them through
+			monitor = append(monitor, name)
+		default:
+			off = append(off, name)
 		}
 	}
 	sort.Strings(off)
+	sort.Strings(monitor)
 	l.Facts["module"] = module
 	l.Facts["image"] = image
 	l.Facts["domains"] = len(files)
-	l.Facts["domains_on"] = len(files) - len(off)
+	l.Facts["domains_on"] = len(files) - len(off) - len(monitor)
 	l.Facts["domains_off"] = off
+	l.Facts["domains_monitor"] = monitor
 	blocked, logged, capped := wafBlocks24h()
 	l.Facts["blocked_24h"] = blocked
 	l.Facts["logged_24h"] = logged
@@ -259,7 +275,7 @@ func waf() Layer {
 		l.State = stOff
 	case len(files) > 0 && len(off) == len(files):
 		l.State = stOff
-	case len(off) > 0:
+	case len(off) > 0 || len(monitor) > 0:
 		l.State = stPartial
 	default:
 		l.State = stOn
@@ -272,6 +288,7 @@ const (
 	wafLogTailBytes = 8 * 1024 * 1024
 	wafLogBudget    = 256 * 1024 * 1024
 	wafLogChunk     = 256 * 1024
+	lfdLogTailBytes = 16 * 1024 * 1024
 )
 
 var wafUnixRe = regexp.MustCompile(`"unix_timestamp":\s*(\d+)`)
@@ -296,41 +313,22 @@ func wafBlocks24h() (blocked, logged int, capped bool) {
 	return
 }
 
-// wafBlocksIn walks one log backwards, entries are in time order so the first old one ends the read
-func wafBlocksIn(path string, cut, limit int64) (blocked, logged int, read int64, short bool) {
+// reverseLines hands fn the lines of a file from the last one up, until fn says stop or limit bytes were read, short is true when the limit cut it off
+func reverseLines(path string, limit int64, fn func(line []byte) (stop bool)) (read int64, short bool) {
 	fh, err := os.Open(path)
 	if err != nil {
 		return
 	}
 	defer fh.Close()
 	st, err := fh.Stat()
-	if err != nil || st.ModTime().UnixNano() < cut {
+	if err != nil {
 		return
-	}
-	count := func(line []byte) (old bool) {
-		g := wafUnixRe.FindSubmatch(line)
-		if g == nil {
-			return false
-		}
-		ts, err := strconv.ParseInt(string(g[1]), 10, 64)
-		if err != nil {
-			return false
-		}
-		if ts < cut {
-			return true
-		}
-		logged++
-		// the field is matched as text, decoding every entry is the slow part
-		if bytes.Contains(line, []byte(`"is_interrupted":true`)) {
-			blocked++
-		}
-		return false
 	}
 	var carry []byte
 	buf := make([]byte, wafLogChunk)
 	for pos := st.Size(); pos > 0; {
 		if read >= limit {
-			return blocked, logged, read, true
+			return read, true
 		}
 		n := int64(len(buf))
 		if n > pos {
@@ -353,11 +351,38 @@ func wafBlocksIn(path string, cut, limit int64) (blocked, logged int, read int64
 		carry = append(carry[:0], data[:first+1]...)
 		lines := bytes.Split(data[first+1:], []byte{'\n'})
 		for i := len(lines) - 1; i >= 0; i-- {
-			if count(lines[i]) {
-				return
+			if len(lines[i]) > 0 && fn(lines[i]) {
+				return read, false
 			}
 		}
 	}
+	return read, false
+}
+
+// wafBlocksIn walks one log backwards, entries are in time order so the first old one ends the read
+func wafBlocksIn(path string, cut, limit int64) (blocked, logged int, read int64, short bool) {
+	if st, err := os.Stat(path); err != nil || st.ModTime().UnixNano() < cut {
+		return
+	}
+	read, short = reverseLines(path, limit, func(line []byte) bool {
+		g := wafUnixRe.FindSubmatch(line)
+		if g == nil {
+			return false
+		}
+		ts, err := strconv.ParseInt(string(g[1]), 10, 64)
+		if err != nil {
+			return false
+		}
+		if ts < cut {
+			return true
+		}
+		logged++
+		// the field is matched as text, decoding every entry is the slow part
+		if bytes.Contains(line, []byte(`"is_interrupted":true`)) {
+			blocked++
+		}
+		return false
+	})
 	return
 }
 
@@ -559,7 +584,8 @@ func rblServer() Layer {
 	files, _ := filepath.Glob(rblDir + "/*.json")
 	sort.Strings(files)
 	if len(files) == 0 {
-		l.State = stOn
+		// sentinel hasn't checked yet, so nothing is known
+		l.State = stUnknown
 		return l
 	}
 	var r struct {
@@ -587,8 +613,12 @@ func osUpdates() Layer {
 	l := Layer{ID: "os_updates", Facts: map[string]any{}}
 	switch {
 	case sh.Has("dnf"):
-		out := sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Str()
-		l.Facts["security_updates"] = countLines2(out)
+		// cached metadata first, the dnf-makecache timer keeps it fresh and a refresh on every check goes to the network
+		out, err := sh.LowPrio("dnf", "-q", "-C", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Out()
+		if err != nil {
+			out = sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Str()
+		}
+		l.Facts["security_updates"] = countAdvisories(out)
 		l.Facts["reboot_needed"] = sh.Has("needs-restarting") && sh.C("needs-restarting", "-r").Timeout(quick).Quiet().Code() == 1
 	case sh.Has("apt-get"):
 		out := sh.LowPrio("apt-get", "-s", "upgrade").Timeout(90 * time.Second).NoErr().Str()
@@ -612,10 +642,13 @@ func osUpdates() Layer {
 	return l
 }
 
-func countLines2(s string) int {
+// advisory ids like ALSA-2025:1234 or FEDORA-2025-1a2b, so dnf5's table header and notices don't count
+var advisoryRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]{4}[-:][0-9A-Za-z]+\s`)
+
+func countAdvisories(s string) int {
 	n := 0
 	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) != "" {
+		if advisoryRe.MatchString(strings.TrimSpace(line) + " ") {
 			n++
 		}
 	}
