@@ -59,7 +59,7 @@ func init() {
 		Name:  "email-sni",
 		Desc:  "Gives mail.<domain> and webmail.<domain> their own certificate, served by SNI in Dovecot and Postfix.",
 		Usage: "opencli email-sni [sync] [--domain=DOMAIN] [--quiet] | opencli email-sni remove DOMAIN | opencli email-sni list",
-		Docs:  "https://openpanel.com/docs/admin/email/#mail-hostnames-per-domain",
+		Docs:  "https://openpanel.com/docs/admin/emails/settings/#mail-hostnames-per-domain",
 		Run:   emailSNI,
 	})
 }
