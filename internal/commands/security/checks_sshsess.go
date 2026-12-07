@@ -46,8 +46,9 @@ var (
 		b, _ := os.ReadFile("/proc/" + pid + "/cmdline")
 		return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
 	}
-	sshJournal = func() string {
-		return sh.LowPrio("journalctl", "-q", "--since", "-7d", "-o", "short-iso", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session").Timeout(60 * time.Second).NoErr().Str()
+	// journalctl filters with -g itself, so only the matching lines come back instead of a week of sshd noise
+	sshJournal = func(since, grep string) string {
+		return sh.LowPrio("journalctl", "-q", "--since", since, "-o", "short-iso", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "-g", grep).Timeout(30 * time.Second).NoErr().Str()
 	}
 	ssPIDRe     = regexp.MustCompile(`pid=(\d+)`)
 	sshAcceptRe = regexp.MustCompile(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port`)
@@ -117,8 +118,7 @@ func sshSessions() Layer {
 	var logins []sshLoginEntry
 	ips := map[string]bool{}
 	password, rootPassword, failed := 0, 0, 0
-	day := now().Add(-24 * time.Hour)
-	for _, line := range strings.Split(sshJournal(), "\n") {
+	for _, line := range strings.Split(sshJournal("-7d", "^Accepted "), "\n") {
 		if m := sshAcceptRe.FindStringSubmatch(line); m != nil {
 			logins = append(logins, sshLoginEntry{Time: m[1], Method: m[2], User: m[3], IP: m[4]})
 			ips[m[4]] = true
@@ -128,12 +128,11 @@ func sshSessions() Layer {
 					rootPassword++
 				}
 			}
-			continue
 		}
-		if m := sshFailedRe.FindStringSubmatch(line); m != nil {
-			if t, err := time.Parse("2006-01-02T15:04:05-07:00", m[1]); err == nil && t.After(day) {
-				failed++
-			}
+	}
+	for _, line := range strings.Split(sshJournal("-24h", "^(Failed \\S+ for|Invalid user) "), "\n") {
+		if sshFailedRe.MatchString(line) {
+			failed++
 		}
 	}
 	l.Facts["logins_7d"] = len(logins)

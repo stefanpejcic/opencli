@@ -418,10 +418,11 @@ func TestSSHSessionsActiveAndHistory(t *testing.T) {
 	})
 	n := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 	swap(t, &now, func() time.Time { return n })
-	swap(t, &sshJournal, func() string {
+	swap(t, &sshJournal, func(since, grep string) string {
+		if since == "-24h" {
+			return "2026-12-07T10:00:00+00:00 h sshd-session[3]: Invalid user admin from 192.0.2.9 port 3\n"
+		}
 		return "2026-12-01T10:00:00+00:00 h sshd-session[1]: Accepted publickey for root from 203.0.113.5 port 1 ssh2: ED25519\n" +
-			"2026-12-06T10:00:00+00:00 h sshd[2]: Failed password for root from 192.0.2.9 port 2 ssh2\n" +
-			"2026-12-07T10:00:00+00:00 h sshd-session[3]: Invalid user admin from 192.0.2.9 port 3\n" +
 			"2026-12-07T11:00:00+00:00 h sshd-session[4]: Accepted password for root from 198.51.100.7 port 4 ssh2\n"
 	})
 	l := sshSessions()
