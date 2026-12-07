@@ -335,6 +335,8 @@ func (j *addJob) caddyTask(t addTask) {
 		t.log("Caddy not running (or stuck), recovering in background")
 		sh.Opencli("domains-add-bg", "ensure", "caddy", "/root", "caddy").Quiet().Background()
 	}
+	// mail.<domain> gets its own certificate once its DNS points here, the cron run picks it up later if it doesn't yet (OpenPanel#1432)
+	sh.Opencli("email-sni", "sync", "--domain="+j.domain, "--quiet").Quiet().Background()
 }
 
 // ---------------------------------------------------------------- dns

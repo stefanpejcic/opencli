@@ -318,6 +318,8 @@ func (j *delJob) deleteCaddyFiles() {
 		}
 	}
 	os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + j.domain)
+	// drops mail.<domain> from Caddy, Dovecot and Postfix (OpenPanel#1432)
+	sh.Opencli("email-sni", "remove", j.domain, "--quiet").Quiet().Background()
 }
 
 func (j *delJob) dnsStuff() {
