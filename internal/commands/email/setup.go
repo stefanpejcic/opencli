@@ -4,7 +4,7 @@
 // Usage: opencli email-setup <COMMAND> <ATTRIBUTES>
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 20.11.2026
+// Last Modified: 08.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -318,6 +318,11 @@ func setup(args []string) int {
 		}
 	}
 
+	// a key made for one domain goes into its zone when this server hosts it, domains-add sets the env and adds it itself
+	if rc == 0 && pair == "config dkim" && a3 == "domain" && os.Getenv("OPENCLI_DKIM_SKIP_ZONE") == "" {
+		suAddDKIMToZone(strings.ToLower(sa(a, 3)))
+	}
+
 	// catch-all rules leave out every mailbox and alias, so they follow those
 	if rc == 0 && (a1 == "email" || a1 == "alias") && suSubcmdRe.MatchString(a2) {
 		// the account is saved by now and the panels read any stdout as a failed add
@@ -346,4 +351,39 @@ func suSetUID(email, uid string) {
 		// s/^\([^|]*|[^|]*\).*/\1|UID/
 		return f[0] + "|" + f[1] + "|" + uid, true
 	})
+}
+
+var (
+	suZoneDir = "/etc/bind/zones/"
+	suDKIMDir = mailDir + "/docker-data/dms/config/opendkim/keys/"
+	suDKIMRe  = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+)
+
+// suAddDKIMToZone appends mail.txt to the domain's own zone file, leaves zones that already have a mail._domainkey record alone
+func suAddDKIMToZone(domain string) {
+	if domain == "" || strings.ContainsAny(domain, `/\`) || strings.Contains(domain, "..") {
+		return
+	}
+	zone := suZoneDir + domain + ".zone"
+	key := suDKIMDir + domain + "/mail.txt"
+	if !conf.IsFile(zone) || !conf.IsFile(key) || strings.Contains(conf.Read(zone), "mail._domainkey") {
+		return
+	}
+	lines := strings.Split(conf.Read(key), "\n")
+	for i, l := range lines {
+		lines[i] = suDKIMRe.ReplaceAllLiteralString(l, "mail._domainkey\t14400\tIN")
+	}
+	f, err := os.OpenFile(zone, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return
+	}
+	_, err = f.WriteString("\n" + strings.Join(lines, "\n") + "\n")
+	f.Close()
+	if err != nil {
+		return
+	}
+	if podman.IsRunning("openpanel_dns") {
+		sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", domain).Quiet().Run()
+	}
+	fmt.Println("DKIM record mail._domainkey was added to the DNS zone of " + domain)
 }

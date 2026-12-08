@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 20.11.2026
+// Last Modified: 08.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -422,7 +422,7 @@ func (j *addJob) generateDKIM(t addTask) bool {
 		return false
 	}
 	t.log("Generating DKIM for the domain")
-	sh.Opencli("email-setup", "config", "dkim", "domain", j.domain).Quiet().Run()
+	sh.Opencli("email-setup", "config", "dkim", "domain", j.domain).Env("OPENCLI_DKIM_SKIP_ZONE=1").Quiet().Run()
 	return conf.IsFile("/usr/local/mail/openmail/docker-data/dms/config/opendkim/keys/" + j.domain + "/mail.txt")
 }
 
