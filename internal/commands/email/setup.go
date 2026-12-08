@@ -306,16 +306,8 @@ func setup(args []string) int {
 	}
 
 	// dms copies the dkim keys into /etc/opendkim only when the container starts, so new keys signed nothing until a mailserver restart
-	if rc == 0 && pair == "config dkim" && podman.CanExec(container) {
-		script := `
-        [[ -d /tmp/docker-mailserver/opendkim/keys ]] || exit 0
-        cp -a /tmp/docker-mailserver/opendkim/* /etc/opendkim/ \
-            && chown -R opendkim:opendkim /etc/opendkim/ \
-            && chmod -R 0700 /etc/opendkim/keys/ \
-            && { ! supervisorctl status opendkim 2>/dev/null | grep -q RUNNING || supervisorctl restart opendkim; }`
-		if sh.C("podman", "exec", container, "bash", "-c", script).Quiet().Run() != nil {
-			suEprintf("Warning: the DKIM key was saved, but the running mailserver did not load it. Restart the mailserver to start signing with it.\n")
-		}
+	if rc == 0 && pair == "config dkim" && podman.CanExec(container) && !dkimLoad() {
+		suEprintf("Warning: the DKIM key was saved, but the running mailserver did not load it. Restart the mailserver to start signing with it.\n")
 	}
 
 	// a key made for one domain goes into its zone when this server hosts it, domains-add sets the env and adds it itself
