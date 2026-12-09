@@ -4,7 +4,7 @@
 // Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 20.11.2026
+// Last Modified: 09.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,15 +30,19 @@
 package waf
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/podman"
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
 )
@@ -53,10 +57,11 @@ func init() {
 }
 
 const (
-	domainsDir  = "/etc/openpanel/caddy/domains"
-	crsDir      = "/etc/openpanel/caddy/coreruleset"
-	customImage = `CADDY_IMAGE="openpanel/caddy-coraza"`
-	auditLog    = "/var/log/caddy/coraza_audit.log"
+	domainsDir   = "/etc/openpanel/caddy/domains"
+	suspendedDir = "/etc/openpanel/caddy/suspended_domains"
+	crsDir       = "/etc/openpanel/caddy/coreruleset"
+	customImage  = `CADDY_IMAGE="openpanel/caddy-coraza"`
+	auditLog     = "/var/log/caddy/coraza_audit.log"
 )
 
 func usage() {
@@ -167,6 +172,61 @@ func reloadCaddyNow() {
 	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
 }
 
+// caddy keeps the running config when it refuses the new one, a stopped caddy reads the files when it starts
+var reloadCaddyWait = func() error {
+	if !podman.IsRunning("caddy") {
+		return nil
+	}
+	out, err := sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(10 * time.Minute).Combined()
+	if err == nil {
+		return nil
+	}
+	return errors.New(caddyError(out))
+}
+
+// caddy logs JSON lines, the msg of the first error is the part worth showing
+func caddyError(out string) string {
+	for _, l := range strings.Split(out, "\n") {
+		if !strings.Contains(strings.ToLower(l), "error") {
+			continue
+		}
+		var entry struct {
+			Msg string `json:"msg"`
+		}
+		if json.Unmarshal([]byte(l), &entry) == nil && entry.Msg != "" {
+			return entry.Msg
+		}
+		return strings.TrimSpace(l)
+	}
+	return strings.TrimSpace(out)
+}
+
+// sets SecRuleEngine in the files and reloads caddy, the files are put back when caddy refuses them
+func switchEngine(files []string, value string) error {
+	saved := map[string]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		saved[f] = string(b)
+		setEngine(f, value)
+	}
+	if len(saved) == 0 {
+		return nil
+	}
+	err := reloadCaddyWait()
+	if err == nil {
+		return nil
+	}
+	for f, old := range saved {
+		conf.WriteFileKeep(f, old, true)
+	}
+	return err
+}
+
+const notApplied = "Caddy did not accept the configuration, so nothing was changed"
+
 func sentinel(action, title, message string) {
 	sh.Opencli("sentinel", "--action="+action, "--title="+title, "--message="+message).Quiet().Background()
 }
@@ -196,13 +256,11 @@ func setDomain(domain, action string) {
 		fmt.Printf("Invalid action: %s. Use 'enable', 'disable' or 'monitor'.\n", action)
 		cli.Exit(1)
 	}
-	if setEngine(file, value) {
-		reloadCaddyNow()
-		fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, domain)
-	} else {
-		fmt.Printf("Failed setting SecRuleEngine %s - please contact Administrator.\n", value)
+	if err := switchEngine([]string{file}, value); err != nil {
+		fmt.Printf("Failed setting SecRuleEngine %s for domain %s. %s: %v\n", value, domain, notApplied, err)
 		cli.Exit(1)
 	}
+	fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, domain)
 	done := action + "d"
 	if action == "monitor" {
 		done = "set to monitor only"
@@ -249,31 +307,40 @@ func setUser(username, action string) {
 		}
 		return
 	case "enable":
-		os.Remove(flag)
 		value = "On"
 		// without the module domains-add sets Off anyway, so leave existing domains alone
 		if !wafModule() {
+			os.Remove(flag)
 			fmt.Printf("CorazaWAF will be used for new domains of user %s once the 'waf' module is enabled.\n", username)
 			return
 		}
 	case "disable":
-		touch(flag)
 		value = "Off"
 	default:
 		fmt.Printf("Invalid action: %s. Use 'enable' or 'disable'.\n", action)
 		cli.Exit(1)
 	}
+	var files []string
 	for _, d := range domains {
 		// suspended domains keep the real vhost in suspended_domains, update both
-		for _, f := range []string{domainFile(d), "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"} {
+		for _, f := range []string{domainFile(d), suspendedDir + "/" + d + ".conf"} {
 			if conf.IsFile(f) {
-				setEngine(f, value)
+				files = append(files, f)
 			}
 		}
-		fmt.Printf("- SecRuleEngine %s is now set for domain %s\n", value, d)
 	}
-	if out != "" {
-		reloadCaddyNow()
+	if err := switchEngine(files, value); err != nil {
+		fmt.Printf("Failed setting SecRuleEngine %s for the domains of user %s. %s: %v\n", value, username, notApplied, err)
+		cli.Exit(1)
+	}
+	// the flag follows the domains so a refused config leaves the user as it was
+	if action == "enable" {
+		os.Remove(flag)
+	} else {
+		touch(flag)
+	}
+	for _, d := range domains {
+		fmt.Printf("- SecRuleEngine %s is now set for domain %s\n", value, d)
 	}
 	fmt.Printf("CorazaWAF is now %sd for all current and new domains of user %s\n", action, username)
 	sentinel("waf_domain", "WAF "+action+" for user", "CorazaWAF has been "+action+"d for all domains of user '"+username+"'.")
