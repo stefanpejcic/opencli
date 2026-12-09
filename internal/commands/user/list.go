@@ -436,7 +436,12 @@ func (l *listCtx) printUsers() {
 		}
 		diskUsed, diskHard, inodesUsed, inodesHard := "0GB", "unlimited", "0", "unlimited"
 		diskUsedKB, diskHardKB, inodesUsedN, inodesHardN := "0", "0", "0", "0"
-		if q := l.quota[plain]; q != "" {
+		// report rows are system users, which is the context and doesn't change on rename
+		quotaKey := context
+		if quotaKey == "" {
+			quotaKey = plain
+		}
+		if q := l.quota[quotaKey]; q != "" {
 			qf := strings.FieldsFunc(q, func(r rune) bool { return r == '\t' })
 			qg := func(i int) string {
 				if i < len(qf) {

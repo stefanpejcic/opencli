@@ -412,6 +412,9 @@ func quota(args []string) int {
 		quotaGenerateReport()
 		fmt.Print(conf.Read(quotaReportFile))
 		quotaNotify()
+		// the panel caches the report for 30 min, drop it so the cron run shows up right away
+		redis.DropKey("openpanel_cache__load_quota_report")
+		redis.DropPattern("openpanel_cache_get_disk_and_inodes_for_user:*")
 		return 0
 	}
 	if args[0] == "--enable-project" {
