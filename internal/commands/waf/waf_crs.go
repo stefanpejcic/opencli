@@ -4,7 +4,7 @@
 // Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 30.11.2026
+// Last Modified: 09.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -55,9 +55,9 @@ const pluginsDir = "/etc/openpanel/caddy/coreruleset-plugins"
 // official CRS rule exclusion plugins users can turn on per domain as app profiles in OpenPanel
 var crsPlugins = []string{"wordpress", "drupal", "nextcloud", "dokuwiki", "phpbb", "xenforo", "phpmyadmin"}
 
-// rule sets for stacks we don't run (IIS) or only rarely host (Java, Ruby)
+// response leak rule sets for stacks we don't run (IIS) or only rarely host (Java, Ruby)
+// REQUEST-944 stays on, it is the only set that catches Log4Shell style payloads sent in a header
 var unusedRulesets = []string{
-	"REQUEST-944-APPLICATION-ATTACK-JAVA",
 	"RESPONSE-952-DATA-LEAKAGES-JAVA",
 	"RESPONSE-954-DATA-LEAKAGES-IIS",
 	"RESPONSE-956-DATA-LEAKAGES-RUBY",
@@ -462,9 +462,7 @@ func disable(flag string) {
 	}
 
 	// 4. reload caddy to apply
-	if !reloadCaddyNow() {
-		fmt.Println("Caddy did not accept the configuration, WAF stays active on the domains until it reloads.")
-	}
+	reloadCaddyNow()
 	sentinel("waf_status", "WAF unconfigured", "CorazaWAF has been unconfigured on the server and WAF will be auto-disabled for new domains.")
 	// 5. check status
 	checkStatus()

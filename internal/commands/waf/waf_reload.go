@@ -4,7 +4,7 @@
 // Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 30.11.2026
-// Last Modified: 30.11.2026
+// Last Modified: 09.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -107,8 +107,13 @@ var reloadRules = func() bool {
 		fmt.Fprintf(os.Stderr, "Caddy configuration could not be parsed: %v\n", err)
 		return false
 	}
+	// no waf handler in the config, a normal reload is enough
 	if n == 0 {
-		return reloadCaddyNow()
+		if out, err := sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", caddyfile).Timeout(15 * time.Minute).Combined(); err != nil {
+			fmt.Fprintf(os.Stderr, "Caddy did not reload, kept the running configuration: %s\n", firstErrorLine(out))
+			return false
+		}
+		return true
 	}
 	tmp := "/tmp/waf-rules-" + rev + "-" + strconv.Itoa(os.Getpid()) + ".json"
 	script := "cat > " + tmp + " && caddy reload --config " + tmp + "; rc=$?; rm -f " + tmp + "; exit $rc"
