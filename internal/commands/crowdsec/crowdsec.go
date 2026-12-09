@@ -93,8 +93,11 @@ metadata_expire=300
 )
 
 var (
-	portRe    = regexp.MustCompile(`(?m)^\s*listen_uri:\s*127\.0\.0\.1:(\d+)`)
-	sharingRe = regexp.MustCompile(`(?m)^\s*sharing:\s*(true|false)`)
+	portRe        = regexp.MustCompile(`(?m)^\s*listen_uri:\s*127\.0\.0\.1:(\d+)`)
+	sharingRe     = regexp.MustCompile(`(?m)^\s*sharing:\s*(true|false)`)
+	listenLineRe  = regexp.MustCompile(`(?m)^(\s*listen_uri:[ \t]*)\S*`)
+	sharingLineRe = regexp.MustCompile(`(?m)^(\s*sharing:[ \t]*)\S*`)
+	apiKeyRe      = regexp.MustCompile(`(?m)^api:`)
 	// what the hub gives for a caddy web server, wordpress included since most sites run it
 	collections = []string{"crowdsecurity/caddy", "crowdsecurity/base-http-scenarios", "crowdsecurity/http-cve", "crowdsecurity/wordpress"}
 )
@@ -107,7 +110,7 @@ func usage() {
 	fmt.Println("  uninstall           Remove CrowdSec, the firewall bouncer and their OpenPanel setup.")
 	fmt.Println("  start | stop        Start or stop CrowdSec and the firewall bouncer.")
 	fmt.Println("  sharing [on|off]    Show or change if attacker IPs seen on this server are reported to CrowdSec.")
-	fmt.Println("  refresh             Copy the CSF allow list into CrowdSec and pick up logs of new domains.")
+	fmt.Println("  refresh             Copy the CSF allow list and the server's own IPs into CrowdSec and pick up logs of new domains.")
 }
 
 func installed() bool { return sh.Has("cscli") }
@@ -179,13 +182,27 @@ func sharingOn() bool {
 // crowdsec merges config.yaml.local over config.yaml, package updates never touch it
 func writeLocal(port int, sharing bool) {
 	os.MkdirAll(csDir, 0o755)
-	os.WriteFile(csLocal, []byte(fmt.Sprintf(`# managed by opencli crowdsec
-api:
-  server:
-    listen_uri: 127.0.0.1:%d
-    online_client:
-      sharing: %t
-`, port, sharing)), 0o600)
+	os.WriteFile(csLocal, []byte(localConfig(conf.Read(csLocal), port, sharing)), 0o600)
+}
+
+// only our two keys change, whatever else the admin put in the file stays
+func localConfig(old string, port int, sharing bool) string {
+	const head = "# managed by opencli crowdsec\n"
+	block := fmt.Sprintf("api:\n  server:\n    listen_uri: 127.0.0.1:%d\n    online_client:\n      sharing: %t\n", port, sharing)
+	if strings.TrimSpace(old) == "" {
+		return head + block
+	}
+	if listenLineRe.MatchString(old) && sharingLineRe.MatchString(old) {
+		s := listenLineRe.ReplaceAllString(old, fmt.Sprintf("${1}127.0.0.1:%d", port))
+		return sharingLineRe.ReplaceAllString(s, fmt.Sprintf("${1}%t", sharing))
+	}
+	if !apiKeyRe.MatchString(old) {
+		return strings.TrimRight(old, "\n") + "\n" + block
+	}
+	// an api: section without our keys can't be edited line by line, keep a copy and start over
+	os.WriteFile(csLocal+".bak", []byte(old), 0o600)
+	fmt.Println("Could not update " + csLocal + " in place, the previous version was saved as " + csLocal + ".bak")
+	return head + block
 }
 
 // the packages write these on install, older ones still put 8080 in
@@ -298,7 +315,7 @@ func install() int {
 	writeAcquis()
 	writeRefreshUnit()
 
-	fmt.Println("Copying the CSF allow list into CrowdSec...")
+	fmt.Println("Copying the CSF allow list and the server's own IPs into CrowdSec...")
 	syncAllowlist()
 
 	sh.C("systemctl", "restart", "crowdsec").Run()
@@ -398,12 +415,39 @@ func csfAllowed() []string {
 	return out
 }
 
+// public addresses on this server, sites calling themselves through them must never get the server banned
+func ownIPs() []string {
+	addrs, _ := net.InterfaceAddrs()
+	var out []string
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || !n.IP.IsGlobalUnicast() || n.IP.IsPrivate() {
+			continue
+		}
+		out = append(out, n.IP.String())
+	}
+	return out
+}
+
+func allowed() []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range append(csfAllowed(), ownIPs()...) {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func syncAllowlist() {
-	want := csfAllowed()
+	want := allowed()
 	have := map[string]bool{}
 	raw, err := cscli("allowlists", "inspect", allowlist, "-o", "json").NoErr().Out()
 	if err != nil {
-		cscli("allowlists", "create", allowlist, "-d", "IPs from the CSF allow list, kept in sync by opencli crowdsec").Quiet().Run()
+		cscli("allowlists", "create", allowlist, "-d", "The CSF allow list and this server's own IPs, kept in sync by opencli crowdsec").Quiet().Run()
 	} else {
 		var cur struct {
 			Items []struct {
@@ -662,6 +706,40 @@ func status(asJSON bool) int {
 	return 0
 }
 
+func start() int {
+	if !installed() {
+		fmt.Println("CrowdSec is not installed.")
+		return 1
+	}
+	sh.C("systemctl", "start", "crowdsec").Run()
+	// same rule as install: the bouncer only comes up once crowdsec owns the port
+	if !waitListener(localPort()) {
+		cli.Errf("[ERROR] CrowdSec did not start, check: journalctl -u crowdsec")
+		return 1
+	}
+	sh.C("systemctl", "start", bouncerUnit).Run()
+	if !active("crowdsec") || !active(bouncerUnit) {
+		cli.Errf("[ERROR] The firewall bouncer did not start, check: journalctl -u %s", bouncerUnit)
+		return 1
+	}
+	fmt.Println("CrowdSec started.")
+	return 0
+}
+
+func stop() int {
+	if !installed() {
+		fmt.Println("CrowdSec is not installed.")
+		return 1
+	}
+	sh.C("systemctl", "stop", bouncerUnit, "crowdsec").Run()
+	if active("crowdsec") || active(bouncerUnit) {
+		cli.Errf("[ERROR] CrowdSec is still running, check: systemctl status crowdsec %s", bouncerUnit)
+		return 1
+	}
+	fmt.Println("CrowdSec stopped.")
+	return 0
+}
+
 func crowdsec(args []string) int {
 	switch cli.Arg(args, 0) {
 	case "status":
@@ -671,11 +749,9 @@ func crowdsec(args []string) int {
 	case "uninstall":
 		return uninstall()
 	case "start":
-		sh.C("systemctl", "start", "crowdsec", bouncerUnit).Run()
-		return 0
+		return start()
 	case "stop":
-		sh.C("systemctl", "stop", bouncerUnit, "crowdsec").Run()
-		return 0
+		return stop()
 	case "sharing":
 		return setSharing(cli.Arg(args, 1))
 	case "refresh":
