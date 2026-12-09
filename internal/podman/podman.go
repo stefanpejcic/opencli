@@ -347,6 +347,16 @@ func FixSharedPerms() {
 	sh.Quiet("find", store, "-name", "*.lock", "-exec", "chmod", "o+rw", "{}", "+")
 }
 
+// ReviveSocket starts a user's podman.socket again if it gave up (trigger-limit-hit after podman kept exiting 125), failed is false when it was fine
+func ReviveSocket(ctx string) (failed, started bool) {
+	m := ctx + "@"
+	if !sh.C("systemctl", "--user", "-M", m, "is-failed", "--quiet", "podman.socket").NoErr().OK() {
+		return false, false
+	}
+	sh.C("systemctl", "--user", "-M", m, "reset-failed", "podman.socket", "podman.service").Quiet().Run()
+	return true, sh.C("systemctl", "--user", "-M", m, "start", "podman.socket").Quiet().OK()
+}
+
 // ComposeFile is the docker-compose.yml path for a context
 func ComposeFile(ctx string) string {
 	if isRoot(ctx) {

@@ -897,11 +897,11 @@ func (u *updState) reviveSockets() {
 		if ctx == "root" {
 			continue
 		}
-		if !sh.C("systemctl", "--user", "-M", ctx+"@", "is-failed", "--quiet", "podman.socket").NoErr().OK() {
+		failed, started := podman.ReviveSocket(ctx)
+		if !failed {
 			continue
 		}
-		sh.C("systemctl", "--user", "-M", ctx+"@", "reset-failed", "podman.socket", "podman.service").Quiet().Run()
-		if sh.C("systemctl", "--user", "-M", ctx+"@", "start", "podman.socket").Quiet().OK() {
+		if started {
 			u.log("  started the podman socket again for " + u.label[ctx])
 		} else {
 			u.log(fmt.Sprintf("  ERROR: podman socket for %s is down, start it with: systemctl --user -M %s@ start podman.socket", u.label[ctx], ctx))

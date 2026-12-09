@@ -31,8 +31,11 @@ package sentinel
 
 import (
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -49,6 +52,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
 
@@ -841,6 +845,12 @@ func (r *run) performStartupActions() {
 	}
 	r.updateFTPPasvAddress()
 
+	// a root pull or prune can leave the shared store root-only, users' podman then exits 125 so fix it before they start
+	if store := podman.SharedImageStore(); isDir(store) {
+		podman.FixSharedPerms()
+		r.printf("%s Shared image store permissions set: %s\n", cOK, store)
+	}
+
 	// tc and nft state doesn't survive a reboot, set the plans' port speeds before the sites come back
 	restored := r.restorePortSpeeds()
 
@@ -892,6 +902,87 @@ func (r *run) restorePortSpeeds() bool {
 	}
 	r.printf("%s Port speed set for %d accounts.\n", cOK, n)
 	return true
+}
+
+// a podman.socket that hit its trigger limit stays down until someone starts it, the user's panel then fails with "connection refused" on every podman call
+func (r *run) checkPodmanSockets() {
+	hr(r.out)
+	r.println("Checking podman sockets of openpanel users...")
+	// only active panel users, suspended ones are stopped on purpose and leftover system users from old accounts can have a broken podman nobody uses
+	users := lines(db.Cmd(`SELECT DISTINCT server FROM users WHERE username NOT LIKE 'SUSPENDED\_%'`, "-N", "-B").NoErr().Str())
+	if len(users) == 0 {
+		r.warn++
+		r.printf("%s Could not read the users from the database, podman sockets not checked.\n", cWarn)
+		return
+	}
+	safe := regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]*$`)
+	var down []string
+	for _, ctx := range users {
+		if ctx != "root" && safe.MatchString(ctx) && sh.C("systemctl", "--user", "-M", ctx+"@", "is-failed", "--quiet", "podman.socket").NoErr().OK() {
+			down = append(down, ctx)
+		}
+	}
+	sort.Strings(down)
+	if len(down) == 0 {
+		r.pass++
+		r.printf("%s Podman sockets are up for all %d users.\n", cOK, len(users))
+		return
+	}
+
+	// usually the socket gave up because the shared store was root-only for a moment, so fix that first or it fails again
+	store := podman.SharedImageStore()
+	podman.FixSharedPerms()
+	var working, broken []string
+	for _, ctx := range down {
+		label := ctx
+		if u := db.Cmd("SELECT username FROM users WHERE server = '"+ctx+"' LIMIT 1", "-N", "-B").NoErr().Str(); u != "" && u != ctx {
+			label = u + " (" + ctx + ")"
+		}
+		_, started := podman.ReviveSocket(ctx)
+		if started && podmanSocketPing(ctx) {
+			working = append(working, label)
+		} else {
+			broken = append(broken, label)
+		}
+	}
+
+	msg := fmt.Sprintf("The podman socket was down for %d user(s): %s.\nShared image store permissions were fixed (%s), then the socket was started again.\n", len(down), strings.Join(down, ", "), store)
+	if len(working) > 0 {
+		msg += fmt.Sprintf("Working again (%d): %s.\n", len(working), strings.Join(working, ", "))
+	}
+	severity := "warning"
+	if len(broken) > 0 {
+		severity = "critical"
+		r.fail++
+		r.status = 2
+		msg += fmt.Sprintf("Still down (%d): %s. Check with: systemctl --user -M <user>@ status podman.socket podman.service\n", len(broken), strings.Join(broken, ", "))
+		r.printf("%s Podman socket still down for: %s\n", cFail, strings.Join(broken, ", "))
+	} else {
+		r.warn++
+	}
+	if len(working) > 0 {
+		r.printf("%s Podman socket started again for: %s\n", cWarn, strings.Join(working, ", "))
+	}
+	r.writeNotification(severity, "service", fmt.Sprintf("Podman socket restarted for %d user(s)", len(down)), msg, "")
+}
+
+// asks the user's podman for _ping through the socket, which also starts podman.service so a storage error shows up here
+func podmanSocketPing(ctx string) bool {
+	u, err := user.Lookup(ctx)
+	if err != nil {
+		return false
+	}
+	sock := "/run/user/" + u.Uid + "/podman/podman.sock"
+	c := &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+	}}}
+	resp, err := c.Get("http://d/_ping")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode == 200 && strings.TrimSpace(string(b)) == "OK"
 }
 
 func (r *run) checkUserContainers() {
