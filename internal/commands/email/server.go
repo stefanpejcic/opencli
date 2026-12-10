@@ -4,7 +4,7 @@
 // Usage: opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 08.12.2026
+// Last Modified: 10.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -653,6 +653,55 @@ func srvOpenCSF(port string) {
 	srvDbg("Port " + port + " opened in CSF.")
 }
 
+// the mail server is named local.host when the panel has no hostname, and receivers score that HELO as spam, so a real
+// FQDN of this server takes its place in the compose file (OpenPanel#1456). A panel hostname set later still wins.
+func srvHostnameFallback() {
+	h := srvServerFQDN()
+	if h == "" {
+		return
+	}
+	b, err := os.ReadFile(srvCompose)
+	if err != nil {
+		return
+	}
+	out := srvReplaceHostnameFallback(string(b), h)
+	if out == string(b) {
+		return
+	}
+	conf.WriteFileKeep(srvCompose, out, false)
+	srvDbg("Mail server hostname without a panel domain: " + h)
+}
+
+func srvReplaceHostnameFallback(compose, host string) string {
+	return strings.Replace(compose, "${OVERRIDE_HOSTNAME:-local.host}", "${OVERRIDE_HOSTNAME:-"+host+"}", 1)
+}
+
+// srvServerFQDN is the server's hostname when it is a public FQDN, otherwise ""
+func srvServerFQDN() string {
+	h, _ := os.Hostname()
+	if !strings.Contains(h, ".") {
+		if out, err := sh.C("hostname", "-f").Out(); err == nil {
+			h = out
+		}
+	}
+	return srvValidFQDN(h)
+}
+
+var srvFQDNRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+
+func srvValidFQDN(h string) string {
+	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
+	if len(h) > 253 || !strings.Contains(h, ".") || !srvFQDNRe.MatchString(h) {
+		return ""
+	}
+	for _, suffix := range []string{".localhost", ".localdomain", ".local", ".lan", ".home", ".internal", ".intranet", ".invalid", ".test", ".example", ".arpa"} {
+		if strings.HasSuffix(h, suffix) {
+			return ""
+		}
+	}
+	return h
+}
+
 func srvInstall() {
 	srvSection("INSTALLING MAILSERVER")
 	srvDbg("Downloading from " + srvRepo)
@@ -666,6 +715,8 @@ func srvInstall() {
 			cli.Exit(1)
 		}
 	}
+
+	srvHostnameFallback()
 
 	// https://github.com/stefanpejcic/OpenPanel/discussions/1186
 	os.MkdirAll(mailDir+"/docker-data/dms/config/", 0o755)
