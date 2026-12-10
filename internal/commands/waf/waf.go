@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 20.11.2026
+// Last Modified: 09.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -47,7 +47,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "waf",
 		Desc:  "Manage CorazaWAF",
-		Usage: "opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]",
+		Usage: "opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]",
 		Run:   waf,
 	})
 }
@@ -80,6 +80,7 @@ Commands:
   ids                                          Display all rule IDs from enabled sets.
   update                                       Update OWASP CRS and CRS plugins.
   update log                                   Show OWASP CRS update history (git log).
+  reload                                       Make Caddy read changed rule files, a normal reload keeps the old rules.
   stats <country|agent|hourly|ip|request|path> Display top requests by country, ip, path, etc.
   count                                         Display total number of audit log records.
 
@@ -96,6 +97,7 @@ Examples:
   opencli waf user stefan disable
   opencli waf plugins
   opencli waf plugins install
+  opencli waf reload
   opencli waf stats ip
   opencli waf stats hourly
 `)
@@ -343,6 +345,8 @@ func waf(args []string) int {
 	case "disable":
 		disable(a2)
 		return 0
+	case "reload":
+		return reloadRulesCmd()
 	case "update":
 		switch a2 {
 		case "":
