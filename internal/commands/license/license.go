@@ -141,17 +141,29 @@ func (l *lic) out(msg, color string) {
 	}
 }
 
+func stdoutIsTerminal() bool {
+	st, err := os.Stdout.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
 func (l *lic) keyText() string {
 	k := readKey()
+	g, r, rs := green, red, reset
+	// no colors when piped so $(opencli license key) gives the bare key
+	if !stdoutIsTerminal() {
+		g, r, rs = "", "", ""
+	}
 	switch {
 	case k == "" && l.json:
 		return `{"key": null}`
 	case k == "":
-		return red + "No License Key" + reset
+		return r + "No License Key" + rs
 	case l.json:
 		return `{"key": "` + jsonEscape(k) + `"}`
 	}
-	return green + k + reset
+	return g + k + rs
 }
 
 func client(connect, max time.Duration) *http.Client {
@@ -461,7 +473,8 @@ func license(args []string) int {
 			l.noRestart = true
 		}
 	}
-	cmd := args[0]
+	// strip colors and whitespace a pasted or piped key can carry
+	cmd := strings.TrimSpace(ansiRe.ReplaceAllString(args[0], ""))
 	switch {
 	case cmd == "key":
 		fmt.Println(strings.TrimRight(l.keyText(), "\n"))
