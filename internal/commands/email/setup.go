@@ -346,10 +346,29 @@ func suSetUID(email, uid string) {
 }
 
 var (
-	suZoneDir = "/etc/bind/zones/"
-	suDKIMDir = mailDir + "/docker-data/dms/config/opendkim/keys/"
-	suDKIMRe  = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+	suZoneDir  = "/etc/bind/zones/"
+	suDKIMDir  = mailDir + "/docker-data/dms/config/opendkim/keys/"
+	suDKIMRe   = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+	suSerialRe = regexp.MustCompile(`(\d{10})(\s*;\s*Serial number)`)
 )
+
+// suBumpSerial raises the "; Serial number" of a zone to today's date with counter 01, or by one when it is already that high, so it never goes back
+func suBumpSerial(zone string, now time.Time) string {
+	done := false
+	return suSerialRe.ReplaceAllStringFunc(zone, func(m string) string {
+		if done {
+			return m
+		}
+		done = true
+		sub := suSerialRe.FindStringSubmatch(m)
+		cur, _ := strconv.ParseInt(sub[1], 10, 64)
+		next, _ := strconv.ParseInt(now.Format("20060102")+"01", 10, 64)
+		if cur >= next {
+			next = cur + 1
+		}
+		return strconv.FormatInt(next, 10) + sub[2]
+	})
+}
 
 // suAddDKIMToZone appends mail.txt to the domain's own zone file, leaves zones that already have a mail._domainkey record alone
 func suAddDKIMToZone(domain string) {
@@ -365,11 +384,13 @@ func suAddDKIMToZone(domain string) {
 	for i, l := range lines {
 		lines[i] = suDKIMRe.ReplaceAllLiteralString(l, "mail._domainkey\t14400\tIN")
 	}
-	f, err := os.OpenFile(zone, os.O_APPEND|os.O_WRONLY, 0)
+	// the serial goes up with the record, or secondary DNS servers keep the zone without it
+	text := suBumpSerial(conf.Read(zone), time.Now().UTC()) + "\n" + strings.Join(lines, "\n") + "\n"
+	f, err := os.OpenFile(zone, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return
 	}
-	_, err = f.WriteString("\n" + strings.Join(lines, "\n") + "\n")
+	_, err = f.WriteString(text)
 	f.Close()
 	if err != nil {
 		return
