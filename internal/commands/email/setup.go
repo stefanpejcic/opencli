@@ -4,7 +4,7 @@
 // Usage: opencli email-setup <COMMAND> <ATTRIBUTES>
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 20.11.2026
+// Last Modified: 08.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -306,16 +306,13 @@ func setup(args []string) int {
 	}
 
 	// dms copies the dkim keys into /etc/opendkim only when the container starts, so new keys signed nothing until a mailserver restart
-	if rc == 0 && pair == "config dkim" && podman.CanExec(container) {
-		script := `
-        [[ -d /tmp/docker-mailserver/opendkim/keys ]] || exit 0
-        cp -a /tmp/docker-mailserver/opendkim/* /etc/opendkim/ \
-            && chown -R opendkim:opendkim /etc/opendkim/ \
-            && chmod -R 0700 /etc/opendkim/keys/ \
-            && { ! supervisorctl status opendkim 2>/dev/null | grep -q RUNNING || supervisorctl restart opendkim; }`
-		if sh.C("podman", "exec", container, "bash", "-c", script).Quiet().Run() != nil {
-			suEprintf("Warning: the DKIM key was saved, but the running mailserver did not load it. Restart the mailserver to start signing with it.\n")
-		}
+	if rc == 0 && pair == "config dkim" && podman.CanExec(container) && !dkimLoad() {
+		suEprintf("Warning: the DKIM key was saved, but the running mailserver did not load it. Restart the mailserver to start signing with it.\n")
+	}
+
+	// a key made for one domain goes into its zone when this server hosts it, domains-add sets the env and adds it itself
+	if rc == 0 && pair == "config dkim" && a3 == "domain" && os.Getenv("OPENCLI_DKIM_SKIP_ZONE") == "" {
+		suAddDKIMToZone(strings.ToLower(sa(a, 3)))
 	}
 
 	// catch-all rules leave out every mailbox and alias, so they follow those
@@ -346,4 +343,60 @@ func suSetUID(email, uid string) {
 		// s/^\([^|]*|[^|]*\).*/\1|UID/
 		return f[0] + "|" + f[1] + "|" + uid, true
 	})
+}
+
+var (
+	suZoneDir  = "/etc/bind/zones/"
+	suDKIMDir  = mailDir + "/docker-data/dms/config/opendkim/keys/"
+	suDKIMRe   = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+	suSerialRe = regexp.MustCompile(`(\d{10})(\s*;\s*Serial number)`)
+)
+
+// suBumpSerial raises the "; Serial number" of a zone to today's date with counter 01, or by one when it is already that high, so it never goes back
+func suBumpSerial(zone string, now time.Time) string {
+	done := false
+	return suSerialRe.ReplaceAllStringFunc(zone, func(m string) string {
+		if done {
+			return m
+		}
+		done = true
+		sub := suSerialRe.FindStringSubmatch(m)
+		cur, _ := strconv.ParseInt(sub[1], 10, 64)
+		next, _ := strconv.ParseInt(now.Format("20060102")+"01", 10, 64)
+		if cur >= next {
+			next = cur + 1
+		}
+		return strconv.FormatInt(next, 10) + sub[2]
+	})
+}
+
+// suAddDKIMToZone appends mail.txt to the domain's own zone file, leaves zones that already have a mail._domainkey record alone
+func suAddDKIMToZone(domain string) {
+	if domain == "" || strings.ContainsAny(domain, `/\`) || strings.Contains(domain, "..") {
+		return
+	}
+	zone := suZoneDir + domain + ".zone"
+	key := suDKIMDir + domain + "/mail.txt"
+	if !conf.IsFile(zone) || !conf.IsFile(key) || strings.Contains(conf.Read(zone), "mail._domainkey") {
+		return
+	}
+	lines := strings.Split(conf.Read(key), "\n")
+	for i, l := range lines {
+		lines[i] = suDKIMRe.ReplaceAllLiteralString(l, "mail._domainkey\t14400\tIN")
+	}
+	// the serial goes up with the record, or secondary DNS servers keep the zone without it
+	text := suBumpSerial(conf.Read(zone), time.Now().UTC()) + "\n" + strings.Join(lines, "\n") + "\n"
+	f, err := os.OpenFile(zone, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return
+	}
+	_, err = f.WriteString(text)
+	f.Close()
+	if err != nil {
+		return
+	}
+	if podman.IsRunning("openpanel_dns") {
+		sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", domain).Quiet().Run()
+	}
+	fmt.Println("DKIM record mail._domainkey was added to the DNS zone of " + domain)
 }
