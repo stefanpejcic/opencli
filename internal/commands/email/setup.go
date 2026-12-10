@@ -4,7 +4,7 @@
 // Usage: opencli email-setup <COMMAND> <ATTRIBUTES>
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 08.12.2026
+// Last Modified: 10.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -275,7 +275,7 @@ func setup(args []string) int {
 			if i > 0 {
 				time.Sleep(time.Second)
 			}
-			saved = suHasKey(suAccounts, strings.ToLower(a3), "|", true)
+			saved = suAccountSaved(strings.ToLower(a3))
 		}
 		if !saved {
 			suEprintf("Error: '%s' was not saved to the mailserver accounts file.\n", a3)
@@ -332,7 +332,7 @@ func suAddUpdDel(s string) bool { return s == "add" || s == "update" || s == "de
 
 // suSetUID is the sed that keeps the first two fields of the account line and sets the uid as the third
 func suSetUID(email, uid string) {
-	suEdit(suAccounts, func(l string) (string, bool) {
+	set := func(l string) (string, bool) {
 		if !strings.HasPrefix(l, email+"|") {
 			return l, true
 		}
@@ -342,7 +342,66 @@ func suSetUID(email, uid string) {
 		}
 		// s/^\([^|]*|[^|]*\).*/\1|UID/
 		return f[0] + "|" + f[1] + "|" + uid, true
-	})
+	}
+	if suAccountsOnHost() {
+		suEdit(suAccounts, set)
+		return
+	}
+	suEditInContainer(suAccountsInContainer, set)
+}
+
+// the mailserver sees its config dir as /tmp/docker-mailserver
+const suAccountsInContainer = "/tmp/docker-mailserver/postfix-accounts.cf"
+
+// suAccountsOnHost is false in the openpanel container when /usr/local/mail/openmail isn't mounted:
+// opencli license adds that mount to the compose file, but it only exists once the container is recreated
+func suAccountsOnHost() bool { return conf.IsDir(suConfigDir) }
+
+// suAccountSaved looks for the account line on disk, or inside the mailserver when the panel container has no mount
+func suAccountSaved(email string) bool {
+	if suAccountsOnHost() {
+		return suHasKey(suAccounts, email, "|", true)
+	}
+	out, err := sh.C("podman", "exec", container, "cat", suAccountsInContainer).Timeout(10 * time.Second).NoErr().Raw()
+	if err != nil {
+		return false
+	}
+	p := strings.ToLower(email) + "|"
+	for _, l := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.ToLower(l), p) {
+			return true
+		}
+	}
+	return false
+}
+
+// suEditInContainer is suEdit for a file only the mailserver can reach, written back in place so its owner and mode stay
+func suEditInContainer(file string, fn func(l string) (string, bool)) {
+	in, err := sh.C("podman", "exec", container, "cat", file).Timeout(10 * time.Second).NoErr().Raw()
+	if err != nil {
+		suEprintf("Warning: could not read %s in %s.\n", file, container)
+		return
+	}
+	var out strings.Builder
+	for _, l := range strings.SplitAfter(in, "\n") {
+		if l == "" {
+			continue
+		}
+		nl, t := "", l
+		if strings.HasSuffix(l, "\n") {
+			nl, t = "\n", strings.TrimSuffix(l, "\n")
+		}
+		if n, keep := fn(t); keep {
+			out.WriteString(n + nl)
+		}
+	}
+	if out.String() == in {
+		return
+	}
+	script := `t=$(mktemp) && cat > "$t" && cat "$t" > "$1"; rc=$?; rm -f "$t"; exit $rc`
+	if sh.C("podman", "exec", "-i", container, "sh", "-c", script, "sh", file).Stdin(out.String()).Timeout(10*time.Second).Quiet().Run() != nil {
+		suEprintf("Warning: could not write %s in %s.\n", file, container)
+	}
 }
 
 var (
