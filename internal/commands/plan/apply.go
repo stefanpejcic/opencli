@@ -216,21 +216,26 @@ func apply(args []string) int {
 		if !partial || doram {
 			ram = strings.TrimSuffix(ram, "G")
 			ram = strings.TrimSuffix(ram, "g")
+			ramMB := 0
 			if toInt(ram) == 0 && !strings.Contains(ram, ".") {
 				_, high, max := podman.UnlimitedSliceCeiling()
+				ramMB = max
 				tasks := podman.TasksMax(max/1024, context)
 				sh.C("systemctl", "set-property", slice, fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max)).Run()
 				sh.C("systemctl", "set-property", slice, fmt.Sprintf("TasksMax=%d", tasks)).Run()
 				fmt.Printf("- Ceiling:    [OK]   Unlimited RAM, safety ceiling at %dMB (throttled) / %dMB (max), %d tasks.\n", high, max, tasks)
 			} else {
 				tasks := podman.TasksMax(toInt(ram), context)
+				if f, err := strconv.ParseFloat(ram, 64); err == nil {
+					ramMB = int(f * 1024)
+				}
 				ram += "G"
 				sh.C("systemctl", "set-property", slice, "MemoryHigh=infinity", "MemoryMax="+ram).Run()
 				sh.C("systemctl", "set-property", slice, fmt.Sprintf("TasksMax=%d", tasks)).Run()
 				fmt.Printf("- Tasks:      [OK]   Ceiling set to %d tasks (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, context)
 			}
-			// no swap even on unlimited plans, a container at its memory limit gets oom-killed and restarted instead of swapping and saturating the disk for every account
-			sh.C("systemctl", "set-property", slice, "MemorySwapMax=0").Run()
+			// no disk swap even on unlimited plans, with zswap the cold pages get compressed in RAM instead
+			sh.C("systemctl", append([]string{"set-property", slice}, podman.SwapProps(ramMB)...)...).Run()
 			fmt.Println("- Memory:     [OK]   " + ramText)
 		}
 

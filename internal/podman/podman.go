@@ -411,6 +411,50 @@ func UnlimitedSliceCeiling() (int, int, int) {
 	return cpu, ramMB * 80 / 100, ramMB * 90 / 100
 }
 
+// SwapProps lets the account swap only into zswap when the server runs it and systemd knows MemoryZSwapWriteback (256+), otherwise no swap at all so a full account can't saturate the disk
+// swap slots are shared and zero-filled pages take a slot without using RAM, so one account gets at most its own RAM limit and a quarter of the swap
+func SwapProps(limitMB int) []string {
+	if !ZswapForAccounts() {
+		return []string{"MemorySwapMax=0"}
+	}
+	capMB := swapTotalMB() / 4
+	if limitMB > 0 && limitMB < capMB {
+		capMB = limitMB
+	}
+	if capMB <= 0 {
+		return []string{"MemorySwapMax=0"}
+	}
+	return []string{fmt.Sprintf("MemorySwapMax=%dM", capMB), "MemoryZSwapWriteback=no"}
+}
+
+func swapTotalMB() int {
+	for _, l := range conf.Lines("/proc/meminfo") {
+		if strings.HasPrefix(l, "SwapTotal:") {
+			if f := strings.Fields(l); len(f) > 1 {
+				kb, _ := strconv.Atoi(f[1])
+				return kb / 1024
+			}
+		}
+	}
+	return 0
+}
+
+// ZswapForAccounts is true once openpanel-zswap turned zswap on and the kernel and systemd can keep accounts' pages off the disk
+func ZswapForAccounts() bool {
+	if l := conf.Lines("/sys/module/zswap/parameters/enabled"); len(l) == 0 || strings.TrimSpace(l[0]) != "Y" {
+		return false
+	}
+	if !conf.Exists("/sys/fs/cgroup/system.slice/memory.zswap.writeback") {
+		return false
+	}
+	f := strings.Fields(sh.Str("systemctl", "--version"))
+	if len(f) < 2 {
+		return false
+	}
+	v, err := strconv.Atoi(f[1])
+	return err == nil && v >= 256
+}
+
 // IOWeight is cores x 100 clamped to 50..1000, unlimited gets 100
 func IOWeight(cpu string) int {
 	c := strings.TrimRight(cpu, "Gg")

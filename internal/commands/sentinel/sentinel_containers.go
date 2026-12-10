@@ -287,6 +287,80 @@ func planConditionalContainers(u string) (needed, unneeded []string) {
 	return
 }
 
+// php-fpm containers of <user> that aren't the default version and that no domain or active cron job points at
+func unusedPHPContainers(u, sock string) []string {
+	home := "/home/" + u
+	env := conf.Read(home + "/.env")
+	def := regexp.MustCompile(`(?m)^DEFAULT_PHP_VERSION=["']?([0-9.]+)`).FindStringSubmatch(env)
+	ws := regexp.MustCompile(`(?m)^WEB_SERVER=["']?([a-z]+)`).FindStringSubmatch(env)
+	// without a known default or web server there's nothing safe to compare against
+	if len(def) < 2 || len(ws) < 2 || ws[1] == "openlitespeed" || ws[1] == "litespeed" {
+		return nil
+	}
+	crons := conf.Read(home + "/crons.ini")
+	var out []string
+	for _, name := range strings.Split(atSock(sock, "ps", "-a", "--format", "{{.Names}}").Timeout(20*time.Second).NoErr().Str(), "\n") {
+		name = strings.TrimSpace(name)
+		ver := strings.TrimPrefix(name, "php-fpm-")
+		if ver == name || ver == def[1] {
+			continue
+		}
+		// disabled jobs are commented out, so only an active container = line counts
+		if regexp.MustCompile(`(?m)^[ \t]*container[ \t]*=[ \t]*` + regexp.QuoteMeta(name) + `[ \t]*$`).MatchString(crons) {
+			continue
+		}
+		if ws[1] == "caddy" {
+			if confTreeHas("/etc/openpanel/caddy/domains/", home+"/sockets/php/"+name+"/") {
+				continue
+			}
+		} else if confTreeHas(home+"/docker-data/volumes/"+u+"_webserver_data/_data/", name) {
+			continue
+		}
+		out = append(out, name)
+	}
+	return out
+}
+
+// confTreeHas looks for needle in the .conf files under dir, symlinks are skipped since the account owns its webserver volume
+func confTreeHas(dir, needle string) bool {
+	found := false
+	filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if err != nil || found || !d.Type().IsRegular() || !strings.HasSuffix(d.Name(), ".conf") {
+			return nil
+		}
+		if b, e := os.ReadFile(p); e == nil && strings.Contains(string(b), needle) {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
+// phpBusy says why an unused php-fpm container should keep running for now, empty when it can be stopped
+func phpBusy(sock, name string) string {
+	started := text1(atSock(sock, "inspect", name, "--format", "{{.State.StartedAt}}").Timeout(10 * time.Second).NoErr().Str())
+	// podman prints e.g. 2026-12-10 22:52:29.344323964 +0100 CET
+	if f := fields(started); len(f) >= 3 {
+		if t, err := time.Parse("2006-01-02 15:04:05.999999999 -0700", f[0]+" "+f[1]+" "+f[2]); err == nil && time.Since(t) < 10*time.Minute {
+			return "it was started less than 10 minutes ago"
+		}
+	}
+	// a CLI script, queue worker or wp-cli run inside it, anything but the php-fpm master and its workers
+	out := atSock(sock, "exec", name, "ps", "-eo", "args=").Timeout(15 * time.Second).NoErr().Str()
+	// a running php-fpm always shows its master, so empty output means the check itself failed
+	if strings.TrimSpace(out) == "" {
+		return "its processes could not be listed"
+	}
+	for _, l := range strings.Split(out, "\n") {
+		l = strings.TrimSpace(l)
+		if l == "" || strings.HasPrefix(l, "php-fpm") || strings.HasPrefix(l, "ps ") {
+			continue
+		}
+		return "it is running " + strings.Fields(l)[0]
+	}
+	return ""
+}
+
 // pgrepF is pgrep -f >/dev/null
 func pgrepF(pattern string) bool { return sh.C("pgrep", "-f", pattern).Quiet().Run() == nil }
 
@@ -306,6 +380,12 @@ func (r *run) startConditionalContainersForUser(u, sock string, rr *restartResul
 		// docker-backup starts docker-proxy itself and runs backup as a one-off container, don't pull it out from under that
 		if svc == "docker-proxy" && atSock(sock, "ps", "--filter", "name=backup", "--format", "{{.Names}}").Timeout(10*time.Second).NoErr().Str() != "" {
 			continue
+		}
+		if strings.HasPrefix(svc, "php-fpm-") {
+			if why := phpBusy(sock, svc); why != "" {
+				r.printf("%s: keeping %s, no domain uses it but %s\n", u, svc, why)
+				continue
+			}
 		}
 		r.printf("%s: stopping %s (not needed)\n", u, svc)
 		if atSock(sock, "stop", "-t", "30", svc).Timeout(60*time.Second).Quiet().Run() != nil {
@@ -344,6 +424,7 @@ func (r *run) startContainersForUser(u string, rr *restartResults) {
 		return
 	}
 	needed, unneeded := planConditionalContainers(u)
+	unneeded = append(unneeded, unusedPHPContainers(u, sock)...)
 	r.startContainersForSocket(sock, u, rr, strings.Join(unneeded, " "))
 	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded)
 }

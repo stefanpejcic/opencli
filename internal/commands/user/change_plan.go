@@ -165,14 +165,19 @@ func (c *cpCtx) updateResource(typ, value string) {
 		c.setProp(fmt.Sprintf("IOWeight=%d", podman.IOWeight(value)))
 	}
 	if typ == "ram" {
+		ramMB := 0
 		if cpIsZero(value) {
 			_, high, max := podman.UnlimitedSliceCeiling()
+			ramMB = max
 			tasks := podman.TasksMax(max/1024, c.username)
 			c.setProp(fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max))
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
 			fmt.Printf("[✔] Unlimited RAM, safety ceiling set to %dMB (throttled) / %dMB (max), %d tasks.\n", high, max, tasks)
 		} else {
 			ramGB := value
+			if f, err := strconv.ParseFloat(strings.TrimSuffix(value, "G"), 64); err == nil {
+				ramMB = int(f * 1024)
+			}
 			if !strings.HasSuffix(value, "G") {
 				value += "G"
 			}
@@ -182,8 +187,8 @@ func (c *cpCtx) updateResource(typ, value string) {
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
 			fmt.Printf("[✔] Tasks ceiling set to %d (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, c.username)
 		}
-		// no swap even on unlimited plans, a container at its memory limit gets oom-killed and restarted instead of swapping and saturating the disk for every account
-		c.setProp("MemorySwapMax=0")
+		// no disk swap even on unlimited plans, with zswap the cold pages get compressed in RAM instead
+		c.setProp(podman.SwapProps(ramMB)...)
 	}
 	fmt.Printf("[✔] Total %s limit (%s) set successfully.\n", upper, value)
 }
