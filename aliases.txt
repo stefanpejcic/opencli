@@ -2,6 +2,7 @@ opencli admin
 opencli api
 opencli backup
 opencli config
+opencli crowdsec
 opencli docker
 opencli docker-autostart
 opencli docker-backup
