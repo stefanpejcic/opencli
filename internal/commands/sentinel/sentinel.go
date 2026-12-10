@@ -394,6 +394,7 @@ func sentinel(args []string) int {
 		{"check_swap_usage", (*run).checkSwapUsage},
 		{"check_if_panel_domain_and_ns_resolve_to_server", (*run).checkDNS},
 		{"check_user_containers", (*run).checkUserContainers},
+		{"check_podman_sockets", (*run).checkPodmanSockets},
 		{"check_ratelimit_hits", (*run).checkRatelimitHits},
 		{"check_mail_queue", (*run).checkMailQueue},
 		{"check_mail_report", (*run).checkMailReport},

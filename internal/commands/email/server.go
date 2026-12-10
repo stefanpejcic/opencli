@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/email/server.go
 // Description: Manage mailserver
-// Usage: opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|update-check|update-packages|versions> [args] [--debug]
+// Usage: opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 23.11.2026
+// Last Modified: 08.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -55,7 +55,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "email-server",
 		Desc:  "Manage mailserver",
-		Usage: "opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|update-check|update-packages|versions> [args] [--debug]",
+		Usage: "opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]",
 		Docs:  "https://docs.openpanel.com",
 		Run:   server,
 	})
@@ -190,6 +190,10 @@ func server(args []string) int {
 		srvPflogsumm()
 	case a1 == "status":
 		srvStatus()
+	case a1 == "dkim":
+		if rc := srvDKIMAll(); rc != 0 {
+			return rc
+		}
 	case a1 == "config":
 		srvExec("cat", "/etc/dms-settings").Run()
 	case a1 == "start":
@@ -690,7 +694,10 @@ func srvInstall() {
 	}
 
 	srvSection("ENABLE MAIL FOR EXISTING USERS")
-	srvStart()
+	if srvStart() {
+		// domains added before the mailserver have no DKIM key yet
+		sh.Opencli("email-server", "dkim").Quiet().Background()
+	}
 
 	// apply CSF port changes after all mailserver networks have been created
 	if sh.Has("csf") {
@@ -1170,6 +1177,7 @@ opencli email-server login                            Run container shell
 opencli email-server supervisor                       Interact with supervisorctl
 opencli email-server postfwd                          Enable/disable postfwd rate-limiting and edit limits.
 opencli email-server pflogsumm                        Generate email summary reports.
+opencli email-server dkim                             Generate a DKIM key for every domain that has none
 opencli email-server update-check                     Check for container package updates
 opencli email-server update-packages                  Update container packages
 opencli email-server versions                         Show versions

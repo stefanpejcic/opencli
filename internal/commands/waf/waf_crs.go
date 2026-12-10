@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf_crs.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 20.11.2026
+// Last Modified: 09.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -233,7 +233,7 @@ func updateRules() {
 	fmt.Println("Update successful.")
 	fmt.Println("Updating CRS plugins..")
 	updatePlugins()
-	reloadCaddyNow()
+	applyUpdatedRules()
 }
 
 // download is wget --timeout=15 --tries=3 --inet4-only url -O file

@@ -4,7 +4,7 @@
 // Usage: opencli user-add <USERNAME> <PASSWORD|generate> <EMAIL> "<PLAN_NAME>" [--send-email] [--debug] [--webserver="<nginx|apache|openresty|openlitespeed|litespeed|varnish+nginx|varnish+apache|varnish+openresty|varnish+openlitespeed>"] [--sql=<mysql|mariadb>] [--reseller=<RESELLER_USERNAME>] [--private-note="this user.."] [--no-sentinel]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 05.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -508,8 +508,8 @@ additionalimagestores = [
 mount_program = "/usr/bin/fuse-overlayfs"
 `), 0o666)
 
-	// security hardening that used to live in rootless docker's daemon.json (no-new-privileges + custom DNS) -- containers.conf is the podman equivalent, applied as the default for every container this user creates
-	containersConf := "[containers]\nno_new_privileges = true\ndns_servers = [\"1.1.1.1\", \"1.0.0.1\"]\n"
+	// custom DNS for every container this user creates; no-new-privileges is set per service in the compose template, podman has no containers.conf key for it
+	containersConf := "[containers]\ndns_servers = [\"1.1.1.1\", \"1.0.0.1\"]\n"
 
 	// containers start with the panel and mail hostnames pointing at the server, so apps reach its mail over tls without extra_hosts
 	hosts := "/etc/openpanel/docker/container_hosts"

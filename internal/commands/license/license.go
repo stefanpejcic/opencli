@@ -4,7 +4,7 @@
 // Usage: opencli license [key|verify|info|delete|<LICENSE_KEY>] [--json] [--no-restart]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 10.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -231,18 +231,21 @@ func field(resp, name string) string {
 	return strings.Join(out, "\n")
 }
 
-func (l *lic) manageVolumes(enable bool) {
+// manageVolumes adds or removes the enterprise mounts in the compose file and reports whether it changed it
+func (l *lic) manageVolumes(enable bool) bool {
 	vols := []string{
 		"/root/.ssh/:/root/.ssh/:ro",
 		"/usr/local/mail/openmail/:/usr/local/mail/openmail/",
 		"/etc/openpanel/openpanel/conf/knowledge_base_articles.json:/etc/openpanel/openpanel/conf/knowledge_base_articles.json:ro",
 	}
 	exists := func(v string) bool { return strings.Contains(conf.Read(composeFile), "- "+v) }
+	changed := false
 	if !enable {
 		for _, v := range vols {
 			if !exists(v) {
 				continue
 			}
+			changed = true
 			re := regexp.MustCompile(`^\s*-\s*` + v + `\s*$`)
 			conf.SedFile(composeFile, func(lines []string) []string {
 				var out []string
@@ -254,7 +257,7 @@ func (l *lic) manageVolumes(enable bool) {
 				return out
 			})
 		}
-		return
+		return changed
 	}
 	start := 0
 	flag := false
@@ -271,6 +274,7 @@ func (l *lic) manageVolumes(enable bool) {
 		if exists(v) {
 			continue
 		}
+		changed = true
 		add := "      - " + v
 		conf.SedFile(composeFile, func(lines []string) []string {
 			var out []string
@@ -287,17 +291,26 @@ func (l *lic) manageVolumes(enable bool) {
 			start++
 		}
 	}
+	return changed
 }
 
-func (l *lic) restartServices() {
+// restartServices recreates the openpanel container and restarts OpenAdmin. --no-restart (OpenAdmin saving the key, which can't
+// restart itself mid-request) skips only OpenAdmin: new mounts exist only in a recreated container, podman restart keeps the old ones
+func (l *lic) restartServices(volumesChanged bool) {
+	recreate := func() {
+		if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {
+			sh.Bash("cd /root && podman-compose down openpanel && podman-compose up -d openpanel").Quiet().Background()
+		}
+	}
 	if l.noRestart {
+		if volumesChanged {
+			recreate()
+		}
 		fmt.Println("Please restart OpenAdmin service to enable new features.")
 		return
 	}
 	sh.C("service", "admin", "restart").NoOut().Run()
-	if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {
-		sh.Bash("cd /root && podman-compose down openpanel && podman-compose up -d openpanel").Quiet().Background()
-	}
+	recreate()
 	fmt.Println("OpenPanel and OpenAdmin are restarted to apply Enterprise features.")
 }
 
@@ -370,8 +383,7 @@ func (l *lic) save(key string) {
 	toggleEmailModules(true)
 	sh.Opencli("config", "update", "how_to_guides", "no").NoOut().Run()
 	pagespeed(false)
-	l.manageVolumes(true)
-	l.restartServices()
+	l.restartServices(l.manageVolumes(true))
 }
 
 func (l *lic) verifyAndSave(key string) {
