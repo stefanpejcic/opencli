@@ -521,20 +521,14 @@ func (u *updater) runUpdateImmediately(version string) int {
 	// ---------------------- 4. DOWNLOAD NEW IMAGE FROM DOCKER HUB
 	u.log("Updating OpenPanel container image")
 	img := u.imageName() + ":" + version
-	// the pipe into tee decided the status, so only a log that can't be opened counts as a failed pull
-	lf := u.logWriter()
-	if lf == nil {
-		sh.C("podman", "image", "pull", img).Timeout(60 * time.Second).ErrToOut().Run()
-		u.err("Failed to pull image or command timed out: podman image pull " + img)
+	// a failed pull stops the update here, before /root/.env points at the new version and the previous images are removed
+	if err := u.pullImage(img); err != nil {
+		u.err("Failed to pull image (" + err.Error() + "): podman image pull " + img)
 		notify.DeleteTitle("OpenPanel update started")
-		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel failed to update to version "+version+".", u.logFile)
+		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel failed to download the image for version "+version+", the server still runs the previous version.", u.logFile)
 		u.log("Update failed!")
 		return 1
 	}
-	w := io.MultiWriter(os.Stdout, lf)
-	sh.C("podman", "image", "pull", img).Timeout(60 * time.Second).Stdout(w).Stderr(w).Run()
-	lf.Close()
-
 	u.log("[✔] image " + img + " downloaded successfully")
 
 	u.log("Updating version in /root/.env")
@@ -651,6 +645,33 @@ func (u *updater) runUpdateImmediately(version string) int {
 }
 
 // waits up to a minute for the openpanel container to be running on the new image
+// pullImage pulls img into the store, printing podman's output and copying it to the update log when that can be opened.
+// Two tries, 10 minutes each: a slow mirror shouldn't fail the update, a pull that never succeeds must.
+func (u *updater) pullImage(img string) error {
+	var err error
+	for try := 1; try <= 2; try++ {
+		var w io.Writer = os.Stdout
+		lf := u.logWriter()
+		if lf != nil {
+			w = io.MultiWriter(os.Stdout, lf)
+		}
+		err = sh.C("podman", "image", "pull", img).Timeout(10 * time.Minute).Stdout(w).Stderr(w).Run()
+		if lf != nil {
+			lf.Close()
+		}
+		if err == nil {
+			return nil
+		}
+		if try == 1 {
+			u.warn("podman image pull " + img + " failed, trying again")
+		}
+	}
+	if sh.Code(err) == 124 {
+		return fmt.Errorf("timed out")
+	}
+	return fmt.Errorf("exit code %d", sh.Code(err))
+}
+
 func (u *updater) verifyOpenpanelRunning(version string) {
 	state := ""
 	for i := 0; i < 30; i++ {
