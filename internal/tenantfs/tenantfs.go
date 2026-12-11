@@ -520,32 +520,19 @@ func Append(root, file string, mode fs.FileMode, content []byte) error {
 	return err
 }
 
-// HomeForFTP lets the account's FTP users (their group is the account's uid) reach html_data, and keeps everyone else out of the home
+// HomeForFTP adds +rx on the path down to html_data so FTP users get there, without following a swapped in symlink
 func HomeForFTP(ctx string) bool {
 	home := "/home/" + ctx
-	st, err := os.Lstat(home)
-	if err != nil || !st.IsDir() {
-		return false
-	}
-	s, _ := st.Sys().(*syscall.Stat_t)
-	// a home whose group isn't the account's own can't go private, the FTP group wouldn't get in anymore
-	private := s != nil && s.Gid == s.Uid
 	ok := true
-	paths := []string{home, home + "/docker-data", home + "/docker-data/volumes", home + "/docker-data/volumes/" + ctx + "_html_data", Volume(ctx, "html_data")}
-	for i, p := range paths {
+	// phpmyadmin (uid 33) walks every home for pma.token, .env and the mysql socket, so homes stay open for traversal
+	for _, p := range []string{home, home + "/docker-data", home + "/docker-data/volumes", home + "/docker-data/volumes/" + ctx + "_html_data", Volume(ctx, "html_data")} {
 		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 		if err != nil {
 			ok = false
 			continue
 		}
 		if st, err := f.Stat(); err == nil {
-			m := st.Mode() | 0o050
-			if !private {
-				m |= 0o005
-			} else if i == 0 {
-				m &^= 0o007
-			}
-			if f.Chmod(m&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) != nil {
+			if f.Chmod((st.Mode()|0o555)&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) != nil {
 				ok = false
 			}
 		}
