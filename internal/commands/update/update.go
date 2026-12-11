@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 29.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -150,8 +150,8 @@ Options:
     --translations      Update translation files and restart OpenPanel UI
     --system            Update system packages and kernel, purge older kernels, check if reboot required
     --modules           Update OpenAdmin modules/features list
-    --compose           Update docker-compose.yml template in /etc/openpanel/docker/compose/1.0/
-    --env               Update .env template in /etc/openpanel/docker/compose/1.0/
+    --compose           Update docker-compose.yml template in /etc/openpanel/docker/compose/2.0/
+    --env               Update .env template in /etc/openpanel/docker/compose/2.0/
     --php               Update /etc/openpanel/php/ and add new PHP versions to the template and all users
     --wp                Update WP-CLI (/etc/openpanel/wordpress/wp-cli.phar)
     --ols               Update OpenLiteSpeed files in /etc/openpanel/openlitespeed/
@@ -802,8 +802,8 @@ func (u *updater) updateModules(noLog bool) bool {
 }
 
 func (u *updater) updateComposeTemplate(file string) bool {
-	dir := "/etc/openpanel/docker/compose/1.0"
-	url := "https://raw.githubusercontent.com/stefanpejcic/openpanel-configuration/refs/heads/main/docker/compose/1.0/" + file
+	dir := "/etc/openpanel/docker/compose/2.0"
+	url := "https://raw.githubusercontent.com/stefanpejcic/openpanel-configuration/refs/heads/main/docker/compose/2.0/" + file
 	t, err := os.CreateTemp("", "tmp.")
 	if err != nil {
 		return false

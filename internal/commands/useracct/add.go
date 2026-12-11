@@ -76,7 +76,7 @@ const (
 	addForbiddenFile = "/etc/openpanel/openadmin/config/forbidden_usernames.txt"
 	addLockFile      = "/var/lock/openpanel_user_add.lock"
 	addPastaModule   = "/etc/openpanel/docker/selinux/pasta_local.pp"
-	addAutostartFile = "/etc/openpanel/docker/compose/1.0/autostart.services"
+	addAutostartFile = "/etc/openpanel/docker/compose/2.0/autostart.services"
 )
 
 var addEmailRe = regexp.MustCompile(`^[a-zA-Z0-9._%+\\\-]+@[a-zA-Z0-9.\\\-]+\.[a-zA-Z]{2,}$`)
@@ -763,7 +763,7 @@ func (j *addJob) configureEnvironment() {
 	rootPw := addRandAlnum([]byte(base64.StdEncoding.EncodeToString(randBytes(16))), 24)
 
 	home := "/home/" + j.username
-	if !cp("/etc/openpanel/docker/compose/1.0/docker-compose.yml", home+"/docker-compose.yml") {
+	if !cp("/etc/openpanel/docker/compose/2.0/docker-compose.yml", home+"/docker-compose.yml") {
 		addDie("docker-compose.yml template missing from /etc/openpanel/")
 	}
 
@@ -772,8 +772,8 @@ func (j *addJob) configureEnvironment() {
 		return strings.ReplaceAll(l, "${PROXY_HTTP_PORT:-${HTTP_PORT}}", "${HTTP_PORT}")
 	})
 
-	sedFile("/etc/openpanel/docker/compose/1.0/.env", func(l string) string { return strings.TrimSuffix(l, "\r") })
-	if !cp("/etc/openpanel/docker/compose/1.0/.env", home+"/.env") {
+	sedFile("/etc/openpanel/docker/compose/2.0/.env", func(l string) string { return strings.TrimSuffix(l, "\r") })
+	if !cp("/etc/openpanel/docker/compose/2.0/.env", home+"/.env") {
 		addDie(".env template missing from /etc/openpanel/")
 	}
 

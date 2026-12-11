@@ -4,7 +4,7 @@
 // Usage: opencli docker-autostart [-f|--force]
 // Author: Stefan Pejcic
 // Created: 14.05.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -53,7 +53,7 @@ func init() {
 }
 
 const (
-	autoComposeDir  = "/etc/openpanel/docker/compose/1.0"
+	autoComposeDir  = "/etc/openpanel/docker/compose/2.0"
 	autoComposeFile = autoComposeDir + "/docker-compose.yml"
 	autoFile        = autoComposeDir + "/autostart.services"
 	// own runroot for pulls into the shared store: root's default one makes a pull unmount every running root container's layer, skopeo since podman 4.9 refuses another runroot (see docker/update.sh)

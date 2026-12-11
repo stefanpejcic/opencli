@@ -46,6 +46,26 @@ const (
 	RootEnv   = "/root/.env"
 )
 
+// ComposeTemplateDir has the docker-compose.yml, .env and autostart.services new accounts are made from
+const ComposeTemplateDir = "/etc/openpanel/docker/compose/2.0"
+
+// legacyComposeTemplateDir is where installs before 2.0.35 keep the templates
+const legacyComposeTemplateDir = "/etc/openpanel/docker/compose/1.0"
+
+// EnsureComposeTemplateDir moves an older 1.0 template folder to 2.0 and leaves 1.0 as a symlink, so old scripts and custom ones still find it
+func EnsureComposeTemplateDir() {
+	if _, err := os.Lstat(ComposeTemplateDir); err == nil {
+		return
+	}
+	st, err := os.Lstat(legacyComposeTemplateDir)
+	if err != nil || !st.IsDir() {
+		return
+	}
+	if os.Rename(legacyComposeTemplateDir, ComposeTemplateDir) == nil {
+		os.Symlink(filepath.Base(ComposeTemplateDir), legacyComposeTemplateDir)
+	}
+}
+
 // Lines reads a file into lines, nil when it can't be read
 func Lines(path string) []string {
 	b, err := os.ReadFile(path)

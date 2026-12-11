@@ -4,7 +4,7 @@
 // Usage: opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move]
 // Author: Stefan Pejcic
 // Created: 20.08.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -65,7 +65,7 @@ const (
 	// first release on each php branch with the latest php security fixes (CVE-2026-109618, CVE-2026-109619), bump on the next php security release
 	updPHPFixed = "8.2.36 8.3.37 8.4.28 8.5.13 8.6.0"
 	// php-fpm blocks from the compose template replace the ones still on shinsenter/php
-	updPHPTemplate = "/etc/openpanel/docker/compose/1.0/docker-compose.yml"
+	updPHPTemplate = "/etc/openpanel/docker/compose/2.0/docker-compose.yml"
 )
 
 var (
@@ -97,7 +97,7 @@ After a php-fpm container is recreated the user's webserver is reloaded so it
 connects to the new container.
 
 php-fpm services that still use shinsenter/php get the openpanel/php-fpm block
-from the compose template (/etc/openpanel/docker/compose/1.0/docker-compose.yml)
+from the compose template (/etc/openpanel/docker/compose/2.0/docker-compose.yml)
 and running ones are recreated on it. Users without PHP_FPM_LISTEN in .env get
 PHP_FPM_LISTEN="port" so their vhosts keep working, switch with opencli php-listen.
 This is skipped when IMAGE is given, unless it's an openpanel/php-fpm image, and

@@ -4,7 +4,7 @@
 // Usage: opencli phpmyadmin [set <domain_name> | ip]
 // Author: Stefan Pejcic
 // Created: 30.03.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -176,7 +176,7 @@ func pmaExistingUsers(domain string) {
 
 func pmaNewUsers(domain string) {
 	fmt.Println("Updating PMA_ABSOLUTE_URI in template for new users..")
-	file := "/etc/openpanel/docker/compose/1.0/.env"
+	file := "/etc/openpanel/docker/compose/2.0/.env"
 	if domain == "disable" {
 		pmaSetURI(file, `""`)
 	} else {

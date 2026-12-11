@@ -4,7 +4,7 @@
 // Usage: opencli user-report <USERNAME|--all> [--section <name,...>] [--json]
 // Author: Stefan Pejcic
 // Created: 02.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -693,7 +693,7 @@ func (r *report) tlsErrorFor(d string) string {
 	return cutC(res, 200)
 }
 
-const rpDefaultCompose = "/etc/openpanel/docker/compose/1.0/docker-compose.yml"
+const rpDefaultCompose = "/etc/openpanel/docker/compose/2.0/docker-compose.yml"
 
 func (r *report) defaultServices() string {
 	r.defSvcOnce.Do(func() { r.defSvc = composeServices(rpDefaultCompose) })

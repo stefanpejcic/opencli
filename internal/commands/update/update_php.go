@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -336,7 +336,7 @@ func composeConfigValid(dir string) bool {
 func (u *updater) updatePHP() bool {
 	requirement.Command("podman-compose")
 	repoURL := "https://github.com/stefanpejcic/openpanel-configuration/archive/refs/heads/main.tar.gz"
-	templateDir := "/etc/openpanel/docker/compose/1.0"
+	templateDir := "/etc/openpanel/docker/compose/2.0"
 	ts := time.Now().Format("20060102_150405")
 	tmpDir, _ := os.MkdirTemp("", "tmp.")
 
@@ -350,13 +350,13 @@ func (u *updater) updatePHP() bool {
 		return false
 	}
 	src := firstSubdir(tmpDir)
-	if !isDir(src+"/php") || !isFile(src+"/docker/compose/1.0/docker-compose.yml") || !isFile(src+"/docker/compose/1.0/.env") {
-		u.err("Downloaded archive is missing php/ or docker/compose/1.0/ files")
+	if !isDir(src+"/php") || !isFile(src+"/docker/compose/2.0/docker-compose.yml") || !isFile(src+"/docker/compose/2.0/.env") {
+		u.err("Downloaded archive is missing php/ or docker/compose/2.0/ files")
 		os.RemoveAll(tmpDir)
 		return false
 	}
-	remoteCompose := src + "/docker/compose/1.0/docker-compose.yml"
-	remoteEnv := src + "/docker/compose/1.0/.env"
+	remoteCompose := src + "/docker/compose/2.0/docker-compose.yml"
+	remoteEnv := src + "/docker/compose/2.0/.env"
 	versions := phpVersionsInCompose(remoteCompose)
 	u.info("PHP versions on github: " + strings.Join(versions, " ") + " ")
 

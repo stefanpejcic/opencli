@@ -4,7 +4,7 @@
 // Usage: opencli <COMMAND-NAME> <ATTRIBUTES>
 // Author: Stefan Pejcic
 // Created: 15.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/cluster"
+	"opencli/internal/conf"
 	"opencli/internal/sh"
 )
 
@@ -453,6 +454,7 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "OpenCLI scripts must be run as root user.")
 		return 1
 	}
+	conf.EnsureComposeTemplateDir()
 	if len(args) < 1 {
 		showUsage()
 		showHistory()
