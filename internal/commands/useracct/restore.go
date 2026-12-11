@@ -825,6 +825,7 @@ func (r *restoreJob) restoreHome() {
 		}
 	}
 	r.remapIDs(home)
+	tenantfs.LockDockerData(r.context)
 
 	if conf.IsFile(r.work+"/mail_external/path.txt") && conf.IsFile(r.work+"/mail_external/mail.tar") {
 		mp := strings.TrimRight(conf.Read(r.work+"/mail_external/path.txt"), "\n")

@@ -58,6 +58,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/reseller"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 	"opencli/internal/text"
 )
 
@@ -524,6 +525,7 @@ mount_program = "/usr/bin/fuse-overlayfs"
 
 	chmodR(home, 0o755)
 	chownName(home, j.username)
+	tenantfs.LockDockerData(j.username)
 
 	j.fixPastaSelinux()
 

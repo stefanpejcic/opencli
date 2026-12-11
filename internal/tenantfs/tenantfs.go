@@ -523,20 +523,53 @@ func Append(root, file string, mode fs.FileMode, content []byte) error {
 // HomeForFTP adds +rx on the path down to html_data so FTP users get there, without following a swapped in symlink
 func HomeForFTP(ctx string) bool {
 	home := "/home/" + ctx
-	ok := true
-	// phpmyadmin (uid 33) walks every home for pma.token, .env and the mysql socket, so homes stay open for traversal
-	for _, p := range []string{home, home + "/docker-data", home + "/docker-data/volumes", home + "/docker-data/volumes/" + ctx + "_html_data", Volume(ctx, "html_data")} {
-		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-		if err != nil {
+	ok := LockDockerData(ctx)
+	// phpmyadmin (uid 33) walks every home for pma.token, .env and the mysql socket, so the home itself stays open
+	for _, p := range []string{home, home + "/docker-data/volumes", home + "/docker-data/volumes/" + ctx + "_html_data", Volume(ctx, "html_data")} {
+		if !chmodNoFollow(p, func(m fs.FileMode) fs.FileMode { return m | 0o555 }) {
 			ok = false
-			continue
 		}
-		if st, err := f.Stat(); err == nil {
-			if f.Chmod((st.Mode()|0o555)&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) != nil {
-				ok = false
-			}
-		}
-		f.Close()
 	}
 	return ok
+}
+
+// LockDockerData makes docker-data 0750 with the account's group, vsftpd enters an FTP folder as the FTP user so other accounts' FTP users can't follow a symlink into it
+func LockDockerData(ctx string) bool {
+	home := "/home/" + ctx
+	hst, err := os.Lstat(home)
+	if err != nil || !hst.IsDir() {
+		return false
+	}
+	hs, _ := hst.Sys().(*syscall.Stat_t)
+	f, err := os.OpenFile(home+"/docker-data", os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	ds, _ := st.Sys().(*syscall.Stat_t)
+	m := st.Mode() | 0o750
+	// the FTP users' group is the home's group, if docker-data has another one shutting others out would lock them out too
+	if hs != nil && ds != nil && ds.Gid == hs.Gid {
+		m &^= 0o007
+	} else {
+		m |= 0o005
+	}
+	return f.Chmod(m&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) == nil
+}
+
+func chmodNoFollow(p string, mode func(fs.FileMode) fs.FileMode) bool {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	return f.Chmod(mode(st.Mode())&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) == nil
 }
