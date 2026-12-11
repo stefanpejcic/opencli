@@ -173,11 +173,12 @@ func dockerLog(name string) string {
 }
 
 // removes a storage-only leftover that still holds the container name, so podman-compose up can't create it
-// rm --storage refuses when the unmounted merged/ dir isn't empty, so clear empty dirs there and retry, never files, never a mounted dir
+// rm --storage refuses when the unmounted merged/ dir isn't empty, so clear the 0-byte bind mount stubs and empty dirs there and retry, never real files, never a mounted dir
 func (r *run) rmStorageLeftover(name string) bool {
 	id := ""
-	for _, l := range strings.Split(tmo(20, "podman", "ps", "-a", "--external", "--filter", "name=^"+name+"$", "--format", "{{.ID}} {{.Status}}").NoErr().Str(), "\n") {
-		if field(l, 2) == "Storage" {
+	// --filter name is ignored for storage-only rows, so match the name ourselves
+	for _, l := range strings.Split(tmo(20, "podman", "ps", "-a", "--external", "--filter", "name=^"+name+"$", "--format", "{{.ID}} {{.Names}} {{.Status}}").NoErr().Str(), "\n") {
+		if field(l, 2) == name && field(l, 3) == "Storage" {
 			id = field(l, 1)
 			break
 		}
@@ -193,6 +194,7 @@ func (r *run) rmStorageLeftover(name string) bool {
 	if m := regexp.MustCompile(`mount point "(/var/lib/containers/storage/overlay/[0-9a-f]{64}/merged)": directory not empty`).FindStringSubmatch(out); m != nil {
 		merged := m[1]
 		if isDir(merged) && !strings.Contains(conf.Read("/proc/mounts"), " "+merged+" ") {
+			sh.C("find", merged, "-mindepth", "1", "-xdev", "-type", "f", "-empty", "-delete").Quiet().Run()
 			sh.C("find", merged, "-mindepth", "1", "-depth", "-type", "d", "-empty", "-delete").Quiet().Run()
 			if tmo(30, "podman", "rm", "--storage", "--force", id).Quiet().Run() == nil {
 				return true
