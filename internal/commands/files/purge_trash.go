@@ -4,7 +4,7 @@
 // Usage: opencli files-purge_trash [--user USERNAME] [--force] [--dry-run]
 // Author: Stefan Pejcic
 // Created: 03.06.2025
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -31,16 +31,20 @@ package files
 
 import (
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -216,27 +220,52 @@ func purgeDu(path string) string {
 	return out
 }
 
-func purgeTouch(path string) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o666)
+// purgeTouch creates or touches name in the trash folder, a link or fifo there is left alone
+func purgeTouch(r *os.Root, name string) {
+	f, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o644)
 	if err != nil {
 		return
 	}
 	f.Close()
 	now := time.Now()
-	os.Chtimes(path, now, now)
+	r.Chtimes(name, now, now)
+}
+
+// purgeReadRestore reads .trash_restore without following a link
+func purgeReadRestore(r *os.Root) []byte {
+	f, err := r.OpenFile(".trash_restore", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	b, _ := io.ReadAll(f)
+	return b
+}
+
+// purgeName is true for a plain entry of the trash folder, .trash_restore lines can't point anywhere else
+func purgeName(n string) bool {
+	return n != "" && n != "." && n != ".." && n != ".trash_restore" && !strings.ContainsAny(n, "/\x00")
 }
 
 func (p *purgeCtx) userTrash(userHome string) {
 	userName := filepath.Base(userHome)
 	trashDir := userHome + "/.local/share/Trash"
-	restore := trashDir + "/.trash_restore"
 	var freed int64
 
-	if st, err := os.Stat(trashDir); err != nil || !st.IsDir() {
+	if st, err := os.Lstat(trashDir); err != nil || !st.IsDir() {
 		return
 	}
-	if st, err := os.Stat(restore); err != nil || !st.Mode().IsRegular() {
-		purgeTouch(restore)
+	// the home belongs to the account, every step below goes through a handle that can't leave the trash folder
+	r, err := tenantfs.OpenDir(userHome, trashDir)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	if st, err := r.Lstat(".trash_restore"); err != nil || !st.Mode().IsRegular() {
+		purgeTouch(r, ".trash_restore")
 	}
 
 	if p.force {
@@ -244,19 +273,18 @@ func (p *purgeCtx) userTrash(userHome string) {
 		if p.dry {
 			fmt.Println("[DRY-RUN] Would purge ALL trash for user: " + userName)
 		} else {
-			ents, _ := os.ReadDir(trashDir)
+			ents, _ := fs.ReadDir(r.FS(), ".")
 			for _, e := range ents {
-				os.RemoveAll(trashDir + "/" + e.Name())
+				r.RemoveAll(e.Name())
 			}
-			purgeTouch(restore)
+			purgeTouch(r, ".trash_restore")
 		}
 		os.WriteFile(p.tmpDir+"/"+userName, []byte(fr+"\n"), 0o666&^calcUmask())
 		return
 	}
 
 	// read stops at a last line without newline, so that one is skipped
-	data, _ := os.ReadFile(restore)
-	text := string(data)
+	text := string(purgeReadRestore(r))
 	for {
 		i := strings.IndexByte(text, '\n')
 		if i < 0 {
@@ -271,6 +299,9 @@ func (p *purgeCtx) userTrash(userHome string) {
 		fileName := line
 		if j := strings.IndexByte(fileName, '='); j >= 0 {
 			fileName = fileName[:j]
+		}
+		if !purgeName(fileName) {
+			continue
 		}
 		deletionDate := line
 		if j := strings.Index(line, "deletion_date="); j >= 0 {
@@ -288,7 +319,7 @@ func (p *purgeCtx) userTrash(userHome string) {
 		if p.now-epoch > p.maxAge {
 			trashFile := trashDir + "/" + fileName
 			var size int64
-			if _, err := os.Stat(trashFile); err == nil {
+			if _, err := r.Lstat(fileName); err == nil {
 				size, _ = strconv.ParseInt(purgeDu(trashFile), 10, 64)
 			}
 			freed += size
@@ -296,17 +327,15 @@ func (p *purgeCtx) userTrash(userHome string) {
 			if p.dry {
 				fmt.Printf("[DRY-RUN] Would delete: %s (user: %s)\n", trashFile, userName)
 			} else {
-				os.RemoveAll(trashFile)
-				// grep -Fxv of this line, then mv over the restore file
+				r.RemoveAll(fileName)
+				// grep -Fxv of this line, then a new file renamed over the restore file
 				var keep strings.Builder
-				for _, l := range purgeLines(restore) {
-					if l != line {
-						keep.WriteString(l + "\n")
+				for _, l := range strings.SplitAfter(string(purgeReadRestore(r)), "\n") {
+					if l != "" && strings.TrimSuffix(l, "\n") != line {
+						keep.WriteString(strings.TrimSuffix(l, "\n") + "\n")
 					}
 				}
-				tmp := restore + ".tmp"
-				os.WriteFile(tmp, []byte(keep.String()), 0o666&^calcUmask())
-				os.Rename(tmp, restore)
+				tenantfs.Write(trashDir, trashDir+"/.trash_restore", 0o644, []byte(keep.String()))
 			}
 		}
 	}

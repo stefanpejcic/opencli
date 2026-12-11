@@ -4,7 +4,7 @@
 // Usage: opencli domains-delete <DOMAIN_NAME> [--debug]
 // Author: Stefan Pejcic
 // Created: 07.11.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -89,7 +89,7 @@ func (j *delJob) preflight() {
 	if j.user == "" {
 		cli.Fail("❌ No owner found for '%s'. Ensure the domain is assigned and MariaDB is running.", j.domain)
 	}
-	out, _ := db.Plain("SELECT domain_id FROM domains WHERE domain_url = '"+j.domain+"';", "-N", "-s").Out()
+	out, _ := db.Plain("SELECT domain_id FROM domains WHERE domain_url = '"+db.Escape(j.domain)+"';", "-N", "-s").Out()
 	j.domainID = out
 	if j.domainID == "" {
 		cli.Fail("❌ Domain ID not found for '%s'. Ensure it exists and MariaDB is running.", j.domain)
@@ -101,7 +101,7 @@ func (j *delJob) preflight() {
 }
 
 func (j *delJob) getUserInfo() {
-	out, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+j.user+"';", "-s").Out()
+	out, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+db.Escape(j.user)+"';", "-s").Out()
 	f := strings.Fields(out)
 	if len(f) > 0 {
 		j.userID = f[0]
@@ -116,11 +116,11 @@ func (j *delJob) getUserInfo() {
 
 func (j *delJob) deleteDomain() {
 	j.log("Removing any websites associated with domain (ID: " + j.domainID + ")")
-	db.Plain("DELETE FROM sites WHERE domain_id = '" + j.domainID + "';").Run()
+	db.Plain("DELETE FROM sites WHERE domain_id = '" + db.Escape(j.domainID) + "';").Run()
 	j.log("Removing " + j.domain + " from the database")
-	db.Plain("DELETE from domains where domain_url = '" + j.domain + "';").Run()
+	db.Plain("DELETE from domains where domain_url = '" + db.Escape(j.domain) + "';").Run()
 
-	result, _ := db.Plain("SELECT COUNT(*) FROM domains WHERE domain_url = '"+j.domain+"';", "-N").Out()
+	result, _ := db.Plain("SELECT COUNT(*) FROM domains WHERE domain_url = '"+db.Escape(j.domain)+"';", "-N").Out()
 	if result != "0" {
 		j.log("Deleting domain " + j.domain + " failed! Contact administrator to check if the mariadb database is running.")
 		fmt.Println("Failed to delete domain " + j.domain)
@@ -271,32 +271,32 @@ func (j *delJob) removeOnionFiles() {
 		} else {
 			continue
 		}
-		b, err := os.ReadFile(torrc)
-		if err != nil {
-			continue
-		}
-		s := string(b)
-		trail := strings.HasSuffix(s, "\n")
-		lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-		var out []string
-		for i := 0; i < len(lines); i++ {
-			// sed N drops the next line too, on the last line it prints and stops
-			if re.MatchString(lines[i]) && i+1 < len(lines) {
-				i++
-				continue
+		// torrc sits in a folder the tor container can write, so no reading or writing through a link
+		tenantfs.Edit(host, torrc, func(b []byte) ([]byte, error) {
+			s := string(b)
+			trail := strings.HasSuffix(s, "\n")
+			lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+			var out []string
+			for i := 0; i < len(lines); i++ {
+				// sed N drops the next line too, on the last line it prints and stops
+				if re.MatchString(lines[i]) && i+1 < len(lines) {
+					i++
+					continue
+				}
+				out = append(out, lines[i])
 			}
-			out = append(out, lines[i])
-		}
-		res := strings.Join(out, "\n")
-		if trail && len(out) > 0 {
-			res += "\n"
-		}
-		conf.WriteFileKeep(torrc, res, false)
+			res := strings.Join(out, "\n")
+			if trail && len(out) > 0 {
+				res += "\n"
+			}
+			return []byte(res), nil
+		})
 	}
 	// each one goes by its bare name from a checked cwd, so a swapped path can't send rm elsewhere
 	for _, dir := range dirs {
-		if real, err := tenantfs.Resolve(host, filepath.Dir(dir)); err == nil {
-			os.RemoveAll(real + "/" + filepath.Base(dir))
+		if r, err := tenantfs.OpenDir(host, filepath.Dir(dir)); err == nil {
+			r.RemoveAll(filepath.Base(dir))
+			r.Close()
 		}
 	}
 }

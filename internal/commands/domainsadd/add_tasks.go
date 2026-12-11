@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 08.12.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -178,17 +178,7 @@ func (j *addJob) ftpPermsTask(t addTask) {
 		return
 	}
 	tenantfs.ChownR(strings.TrimSuffix(realPath, "/"), newDir, j.user+":"+j.user)
-	for _, d := range []string{
-		"/home/" + j.ctx,
-		"/home/" + j.ctx + "/docker-data",
-		"/home/" + j.ctx + "/docker-data/volumes",
-		"/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_html_data",
-		"/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_html_data/_data",
-	} {
-		if st, err := os.Stat(d); err == nil {
-			os.Chmod(d, st.Mode().Perm()|0o555|(st.Mode() & ^fs.ModePerm))
-		}
-	}
+	tenantfs.HomeForFTP(j.ctx)
 }
 
 func (j *addJob) phpFpmTask(t addTask) {
@@ -663,16 +653,23 @@ func (j *addJob) torSetup(t addTask) {
 		}
 	}
 	if uid, ok := statUID("/home/" + j.ctx); ok {
-		os.Chown(torDir, uid, uid)
-	}
-	if os.Chmod(torDir+"/torrc", 0o600) != nil {
-		t.log("chmod: cannot access '" + torDir + "/torrc': No such file or directory")
+		os.Lchown(torDir, uid, uid)
 	}
 	proxy := j.webServer
 	if j.isVarnish() {
 		proxy = "varnish"
 	}
-	appendFile(torDir+"/torrc", fmt.Sprintf("HiddenServiceDir /var/lib/tor/%s/\nHiddenServicePort 80 %s:80\n\n", folder, proxy))
+	// the tor container can swap torrc for a symlink, so it's only touched through the tenant helpers
+	if tenantfs.Append(torDir, torDir+"/torrc", 0o600, []byte(fmt.Sprintf("HiddenServiceDir /var/lib/tor/%s/\nHiddenServicePort 80 %s:80\n\n", folder, proxy))) != nil {
+		t.log("FATAL ERROR: " + torDir + "/torrc is not a regular file")
+		return
+	}
+	if r, err := tenantfs.OpenDir(torDir, torDir); err == nil {
+		if st, err := r.Lstat("torrc"); err == nil && st.Mode().IsRegular() {
+			r.Chmod("torrc", 0o600)
+		}
+		r.Close()
+	}
 	t.log(".onion files saved in " + folder)
 }
 

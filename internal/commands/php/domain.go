@@ -4,7 +4,7 @@
 // Usage: opencli php-domain <DOMAIN_NAME> [--update <PHP_VERSION>]
 // Author: Stefan Pejcic
 // Created: 07.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -371,7 +371,7 @@ func moveCrons(file, dom, root, old, new string) int {
 		out.WriteString(l + "\n")
 	}
 	if moved > 0 {
-		conf.WriteInPlace(file, out.String())
+		conf.WriteInPlaceOwned(file, out.String())
 	}
 	return moved
 }

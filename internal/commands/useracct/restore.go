@@ -4,7 +4,7 @@
 // Usage: opencli user-restore --file <ARCHIVE> [--force] [--new-username=NAME] [--reseller=NAME] [--quiet] [--temp-dir=<PATH> ]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 25.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,6 +30,7 @@
 package useracct
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -48,6 +49,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/reseller"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 	"opencli/internal/text"
 	wm "opencli/internal/webmail"
 )
@@ -66,6 +68,7 @@ const restoreMailContainer = "openadmin_mailserver"
 
 type restoreJob struct {
 	archive, work, newUsername, resellerName string
+	domains                                  map[string]bool
 	force, quiet                             bool
 	logFile                                  string
 	warnings                                 []string
@@ -195,12 +198,13 @@ func restore(args []string) int {
 
 	r.log("Extracting archive ...")
 	lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-	if sh.C("tar", "-C", r.work, "--acls", "--xattrs", "-xzf", r.archive).Stderr(lf).Run() != nil {
+	if sh.C("tar", "-C", r.work, "--acls", "--xattrs", "--xattrs-exclude=security.*", "--xattrs-exclude=trusted.*", "-xzf", r.archive).Stderr(lf).Run() != nil {
 		lf.Close()
 		r.die("Failed to extract archive.")
 	}
 	lf.Close()
 
+	r.sanitizeWork()
 	if !conf.IsFile(r.work + "/manifest.env") {
 		r.die("manifest.env missing from archive.")
 	}
@@ -229,6 +233,9 @@ func restore(args []string) int {
 
 	r.origUsername, r.origContext = r.username, r.context
 	if r.newUsername != "" {
+		if !addUsernameRe.MatchString(r.newUsername) {
+			r.die("Invalid --new-username.")
+		}
 		r.username, r.context = r.newUsername, r.newUsername
 		r.log("Username remapped: " + r.origUsername + " → " + r.username + "  |  Context: " + r.origContext + " → " + r.context)
 	}
@@ -299,8 +306,14 @@ func restore(args []string) int {
 		if reseller.OverDisk(r.resellerFile) {
 			r.die("Reseller '" + r.resellerName + "' has reached the maximum disk usage limit.")
 		}
-		plan := awkSecondQuoted(r.work + "/db/plan.sql")
-		planID := restoreQ("SELECT id FROM plans WHERE name='" + db.Escape(plan) + "' LIMIT 1;")
+		plan := ""
+		if p := r.archivePlan(); p != nil {
+			plan = p.name
+		}
+		planID := ""
+		if plan != "" {
+			planID = restoreQ("SELECT id FROM plans WHERE name='" + db.Escape(plan) + "' LIMIT 1;")
+		}
 		if planID == "" {
 			r.die("Plan '" + plan + "' from the backup doesn't exist on this server, resellers can only restore onto plans that are assigned to them.")
 		}
@@ -420,6 +433,28 @@ func (r *restoreJob) checkDiskExtract() {
 	}
 }
 
+// sanitizeWork drops what an archive made by hand could use against the server: device nodes, fifos and sockets anywhere,
+// and symlinks outside homedir/, every other file restore copies into /etc, /var or the mailserver
+func (r *restoreJob) sanitizeWork() {
+	removed := 0
+	filepath.WalkDir(r.work, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		t := d.Type()
+		inHome := p == r.work+"/homedir" || strings.HasPrefix(p, r.work+"/homedir/")
+		if t&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeNamedPipe|fs.ModeSocket) != 0 || (t&fs.ModeSymlink != 0 && !inHome) {
+			if os.Remove(p) == nil {
+				removed++
+			}
+		}
+		return nil
+	})
+	if removed > 0 {
+		r.warn(fmt.Sprintf("Removed %d device node(s), fifo(s), socket(s) or symlink(s) from the archive.", removed))
+	}
+}
+
 // parseManifest reads the archive's manifest literally, it can come from a reseller so it's never sourced
 func (r *restoreJob) parseManifest() {
 	kv := regexp.MustCompile(`^([A-Z_]+)=(.*)$`)
@@ -529,14 +564,11 @@ func (r *restoreJob) restoreSystemUser() {
 		r.systemUserStatus = "created (UID " + free + ")"
 	}
 
+	// accounts have no system login, a password hash from the archive would give whoever made it one
 	if conf.IsFile(sf) {
-		for _, l := range readLines(sf) {
-			f := strings.SplitN(l, ":", 3)
-			if len(f) > 1 && f[0] == r.origContext && f[1] != "" {
-				sh.C("usermod", "-p", f[1], r.context).NoErr().Run()
-			}
-		}
+		r.log("System password from the archive is not restored, the account stays locked like a new one.")
 	}
+	sh.C("usermod", "-L", r.context).NoErr().Run()
 	r.srcSubUID, r.dstSubUID = r.restoreSubID("subuid")
 	r.srcSubGID, r.dstSubGID = r.restoreSubID("subgid")
 }
@@ -554,7 +586,12 @@ func (r *restoreJob) restoreSubID(f string) (string, string) {
 	start, count := p[1], p[2]
 	src := start + ":" + count
 	etc := "/etc/" + f
-	if !hasLine(etc, r.context+":"+start+":"+count) {
+	// a range over real ids (0 is root) would let the account's containers run as those users on the host
+	if !restoreSubIDOK(start, count) {
+		r.warn(f + " range " + start + ":" + count + " from the archive is not allowed, file owners in the home directory will be remapped.")
+		start, count = "", ""
+	}
+	if start != "" && !hasLine(etc, r.context+":"+start+":"+count) {
 		s, c := text.Atoi(start), text.Atoi(count)
 		end := s + c - 1
 		overlap := false
@@ -594,6 +631,29 @@ func (r *restoreJob) restoreSubID(f string) (string, string) {
 	return src, dst
 }
 
+// restoreSubIDOK wants a range that starts above every real uid/gid and has a sane size, like useradd hands out
+func restoreSubIDOK(start, count string) bool {
+	if !text.IsInt(start) || !text.IsInt(count) {
+		return false
+	}
+	s, err1 := strconv.ParseInt(start, 10, 64)
+	c, err2 := strconv.ParseInt(count, 10, 64)
+	if err1 != nil || err2 != nil || s < 100000 || c < 1 || c > 1<<20 || s+c > 1<<32-2 {
+		return false
+	}
+	for _, file := range []string{"/etc/passwd", "/etc/group"} {
+		for _, l := range conf.Lines(file) {
+			q := strings.Split(l, ":")
+			if len(q) > 2 && text.IsInt(q[2]) {
+				if id, _ := strconv.ParseInt(q[2], 10, 64); id >= s && id < s+c {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func hasLine(path, line string) bool {
 	for _, l := range conf.Lines(path) {
 		if l == line {
@@ -617,9 +677,6 @@ func (r *restoreJob) remapIDs(path string) {
 	if srcGID == "" {
 		srcGID = srcUID
 	}
-	if srcUID == newUID && srcGID == newGID && r.srcSubUID == r.dstSubUID && r.srcSubGID == r.dstSubGID {
-		return
-	}
 	r.log("Remapping file owners in " + path + " ...")
 	pair := func(s string) (int, int) {
 		if s == "" {
@@ -640,7 +697,8 @@ func (r *restoreJob) remapIDs(path string) {
 		if sc != 0 && du != 0 && u >= su && u < su+sc {
 			return u - su + du
 		}
-		return u
+		// root or any id this account doesn't own, the file becomes the account's
+		return NU
 	}
 	mg := func(g int) int {
 		if g == SG {
@@ -649,7 +707,7 @@ func (r *restoreJob) remapIDs(path string) {
 		if gc != 0 && dg != 0 && g >= sg && g < sg+gc {
 			return g - sg + dg
 		}
-		return g
+		return NG
 	}
 	filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -661,12 +719,16 @@ func (r *restoreJob) remapIDs(path string) {
 		}
 		s := st.Sys().(*syscall.Stat_t)
 		u, g := mu(int(s.Uid)), mg(int(s.Gid))
+		// setuid files from an archive have no business on this server, setgid stays on folders for html_data
+		if st.Mode().IsRegular() && st.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
+			os.Chmod(p, st.Mode()&(fs.ModePerm|fs.ModeSticky))
+		}
 		if u != int(s.Uid) || g != int(s.Gid) {
 			if st.Mode()&fs.ModeSymlink != 0 {
 				os.Lchown(p, u, g)
 			} else {
 				os.Chown(p, u, g)
-				if st.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
+				if st.IsDir() && st.Mode()&(fs.ModeSetuid|fs.ModeSetgid) != 0 {
 					os.Chmod(p, st.Mode()&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky))
 				}
 			}
@@ -771,7 +833,7 @@ func (r *restoreJob) restoreHome() {
 		list := r.work + "/mail_external/.extracted.list"
 		lst, _ := os.Create(list)
 		lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-		if sh.C("tar", "-C", mp, "--numeric-owner", "--acls", "--xattrs", "--strip-components=1", "-xvf", r.work+"/mail_external/mail.tar").Stdout(lst).Stderr(lf).Run() != nil {
+		if sh.C("tar", "-C", mp, "--numeric-owner", "--acls", "--xattrs", "--xattrs-exclude=security.*", "--xattrs-exclude=trusted.*", "--strip-components=1", "-xvf", r.work+"/mail_external/mail.tar").Stdout(lst).Stderr(lf).Run() != nil {
 			r.warn("External mail restore failed.")
 		}
 		lst.Close()
@@ -794,54 +856,58 @@ func (r *restoreJob) restoreHome() {
 	}
 }
 
-// 3) Panel DB: patch SQL if new username, then import
+// 3) Panel DB: the archive's rows are parsed as values and written again, its SQL never runs as written
 func (r *restoreJob) restoreDatabase() {
 	r.log("Restoring panel DB rows ...")
 	userSQL := r.work + "/db/user.sql"
 	planSQL := r.work + "/db/plan.sql"
 
-	// Patch user.sql for --new-username: replace old username + old context values
-	if r.newUsername != "" && conf.IsFile(userSQL) {
-		r.log("Patching user.sql: " + r.origUsername + " → " + r.username)
-		sedFile(userSQL, subRe(regexp.MustCompile("'"+r.origUsername+"'"), "'"+r.username+"'", true))
-		if r.origContext != r.origUsername {
-			sedFile(userSQL, subRe(regexp.MustCompile("'"+r.origContext+"'"), "'"+r.context+"'", true))
-		}
-	}
-
 	// Plan
-	planName := awkSecondQuoted(planSQL)
+	plan := r.archivePlan()
+	planName := ""
+	if plan != nil {
+		planName = plan.name
+	}
 	r.man["PLAN_NAME"] = planName
-	planID := restoreQ("SELECT id FROM plans WHERE name='" + planName + "' LIMIT 1;")
+	planID := ""
+	if planName != "" {
+		planID = restoreQ("SELECT id FROM plans WHERE name='" + db.Escape(planName) + "' LIMIT 1;")
+	}
 	if planID != "" {
 		r.log("Plan '" + planName + "' exists (ID: " + planID + ") — reusing.")
 		r.planStatus = "reused (ID " + planID + ")"
-	} else if conf.IsFile(planSQL) {
-		sqlJoinSemicolon(planSQL)
-		mysqlRun("USE `" + db.Database + "`;\n" + conf.Read(planSQL))
-		planID = restoreQ("SELECT id FROM plans WHERE name='" + planName + "' LIMIT 1;")
+	} else if plan != nil && r.resellerName == "" {
+		allowed := tableCols("plans")
+		delete(allowed, "id")
+		mysqlRun("USE `" + db.Database + "`;\n" + buildInsert("plans", plan.cols, nullWords(plan.row), allowed, nil) + "\n")
+		planID = restoreQ("SELECT id FROM plans WHERE name='" + db.Escape(planName) + "' LIMIT 1;")
 		r.log("Plan '" + planName + "' imported (ID: " + planID + ").")
 		r.planStatus = "imported (ID " + planID + ")"
+	} else if conf.IsFile(planSQL) {
+		r.warn("plan.sql in the archive could not be read, the account gets no plan.")
 	}
 
 	// User row
 	if conf.IsFile(userSQL) {
-		sqlJoinSemicolon(userSQL)
-		pid := planID
-		if pid == "" {
-			pid = "NULL"
+		ins, err := parseInserts(conf.Read(userSQL))
+		if err != nil || len(ins) == 0 || !strings.EqualFold(ins[0].table, "users") || len(ins[0].rows) == 0 {
+			r.die("user.sql in the archive is not a plain INSERT INTO users, refusing to import it.")
 		}
-		endRe := regexp.MustCompile(`,[[:space:]]*[0-9]+\);$`)
-		var out []string
-		for _, l := range readLinesAll(userSQL) {
-			l = endRe.ReplaceAllLiteralString(l, ","+pid+");")
-			out = append(out, strings.ReplaceAll(l, "'NULL'", "NULL"))
+		pid := sqlVal{null: true}
+		if planID != "" {
+			pid = sqlVal{num: true, s: planID}
 		}
-		tmp := linesText(out)
-		os.WriteFile(r.work+"/db/_user_local.sql", []byte(tmp), 0o666)
+		allowed := tableCols("users")
+		delete(allowed, "id")
+		// one row, and its name, context and plan always come from this restore, not from the archive
+		set := map[string]sqlVal{"username": {s: r.username}, "server": {s: r.context}, "plan_id": pid}
+		if planName != "" {
+			set["plan"] = sqlVal{s: planName}
+		}
+		q := buildInsert("users", ins[0].cols, nullWords(ins[0].rows[0]), allowed, set)
 
 		if text.Atoi(r.usernameExists) > 0 && r.force {
-			if old := restoreQ("SELECT id FROM users WHERE username='" + r.username + "';"); old != "" {
+			if old := restoreQ("SELECT id FROM users WHERE username='" + db.Escape(r.username) + "';"); text.IsInt(old) {
 				restoreQ("DELETE FROM sites WHERE domain_id IN (SELECT domain_id FROM domains WHERE user_id=" + old + ");")
 				restoreQ("DELETE FROM domains WHERE user_id=" + old + ";")
 				db.Cmd("DELETE FROM mcp_tokens WHERE user_id="+old+";", "-N", "-s").NoErr().Run()
@@ -849,11 +915,11 @@ func (r *restoreJob) restoreDatabase() {
 				restoreQ("DELETE FROM users WHERE id=" + old + ";")
 			}
 		}
-		mysqlRun("USE `" + db.Database + "`;\n" + tmp)
+		mysqlRun("USE `" + db.Database + "`;\n" + q + "\n")
 	}
 
-	r.userID = restoreQ("SELECT id FROM users WHERE username='" + r.username + "';")
-	if r.userID == "" {
+	r.userID = restoreQ("SELECT id FROM users WHERE username='" + db.Escape(r.username) + "';")
+	if !text.IsInt(r.userID) {
 		r.die("Failed to import user row for '" + r.username + "'.")
 	}
 	r.log("User row ready (ID: " + r.userID + ").")
@@ -869,32 +935,96 @@ func (r *restoreJob) restoreDatabase() {
 		r.log("Owner set to reseller '" + r.resellerName + "'.")
 	}
 
-	// mcp tokens / passkeys, the tables only exist once the panel used them so create them first
+	// mcp tokens / passkeys: the table definitions in the archive are ignored, rows only go into tables this server has
 	for _, t := range []string{"mcp_tokens", "user_passkeys"} {
-		ddl := r.work + "/db/" + t + ".ddl"
-		if !nonEmptyFile(ddl) {
-			continue
-		}
-		mysqlRun(conf.Read(ddl), "-D", db.Database)
 		rows := r.work + "/db/" + t + ".rows.sql"
 		if !nonEmptyFile(rows) {
 			continue
 		}
-		restoreQ("DROP TABLE IF EXISTS _import_" + t + "; CREATE TABLE _import_" + t + " LIKE " + t + ";")
-		var fixed []string
+		if t == "user_passkeys" {
+			db.Cmd(createPasskeysTableSQL).NoErr().Run()
+		}
+		allowed := tableCols(t)
+		if len(allowed) == 0 {
+			r.warn("Table " + t + " doesn't exist here, its rows from the archive are skipped.")
+			continue
+		}
+		delete(allowed, "id")
+		ins, err := parseInserts(conf.Read(rows))
+		if err != nil {
+			r.warn(t + ".rows.sql in the archive is not plain INSERT rows, skipped.")
+			continue
+		}
+		var sql strings.Builder
 		n := 0
-		for _, l := range readLinesAll(rows) {
-			if strings.HasPrefix(l, "INSERT") {
+		for _, in := range ins {
+			if !strings.EqualFold(in.table, t) {
+				continue
+			}
+			for _, row := range in.rows {
+				q := buildInsert(t, in.cols, row, allowed, map[string]sqlVal{"user_id": {num: true, s: r.userID}})
+				sql.WriteString(strings.Replace(q, "INSERT INTO", "INSERT IGNORE INTO", 1) + "\n")
 				n++
 			}
-			fixed = append(fixed, strings.Replace(l, "INSERT INTO `"+t+"`", "INSERT INTO `_import_"+t+"`", 1))
 		}
-		mysqlRun(linesText(fixed), "-D", db.Database)
-		cols := restoreQ("SELECT GROUP_CONCAT(column_name ORDER BY ordinal_position) FROM information_schema.columns WHERE table_schema='" + db.Database + "' AND table_name='" + t + "' AND column_name NOT IN ('id','user_id');")
-		if db.Cmd("INSERT IGNORE INTO "+t+" (user_id,"+cols+") SELECT "+r.userID+","+cols+" FROM _import_"+t+"; DROP TABLE _import_"+t+";", "-N", "-s").Run() == nil {
+		if n > 0 {
+			mysqlRun("USE `" + db.Database + "`;\n" + sql.String())
 			r.log(fmt.Sprintf("Restored %d row(s) into %s.", n, t))
 		}
 	}
+}
+
+// createPasskeysTableSQL is the panel's own definition, the panel makes the table on first use
+const createPasskeysTableSQL = `CREATE TABLE IF NOT EXISTS user_passkeys (
+	id INT AUTO_INCREMENT PRIMARY KEY,
+	user_id INT NOT NULL,
+	credential_id VARCHAR(255) NOT NULL UNIQUE,
+	public_key TEXT NOT NULL,
+	sign_count INT NOT NULL DEFAULT 0,
+	name VARCHAR(100) NOT NULL,
+	created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+	last_used_at TIMESTAMP NULL,
+	backup_eligible TINYINT(1) NULL,
+	INDEX idx_user_id (user_id)
+) ENGINE=InnoDB`
+
+// tableCols lists a panel table's columns in lower case, empty when it doesn't exist
+func tableCols(t string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range strings.Split(restoreQ("SELECT LOWER(column_name) FROM information_schema.columns WHERE table_schema='"+db.Escape(db.Database)+"' AND table_name='"+db.Escape(t)+"';"), "\n") {
+		if c = strings.TrimSpace(c); sqlIdentRe.MatchString(c) {
+			out[c] = true
+		}
+	}
+	return out
+}
+
+type archivePlan struct {
+	name string
+	cols []string
+	row  []sqlVal
+}
+
+// archivePlan is the first row of plan.sql, nil when the file is missing or isn't a plain INSERT INTO plans
+func (r *restoreJob) archivePlan() *archivePlan {
+	f := r.work + "/db/plan.sql"
+	if !conf.IsFile(f) {
+		return nil
+	}
+	ins, err := parseInserts(conf.Read(f))
+	if err != nil || len(ins) == 0 || !strings.EqualFold(ins[0].table, "plans") || len(ins[0].rows) == 0 {
+		return nil
+	}
+	p := &archivePlan{cols: ins[0].cols, row: ins[0].rows[0]}
+	for i, c := range p.cols {
+		if strings.EqualFold(c, "name") && !p.row[i].null {
+			p.name = p.row[i].s
+		}
+	}
+	if p.name == "" {
+		return nil
+	}
+	return p
 }
 
 // readLinesAll is like a sed pass, the last line counts even without a newline
@@ -909,6 +1039,9 @@ func (r *restoreJob) restoreStaticConfig() {
 		os.MkdirAll(fdir, 0o777)
 		for _, f := range fs {
 			bn := filepath.Base(f)
+			if !restoreRegular(f) || !regexp.MustCompile(`^[A-Za-z0-9_.-]+\.txt$`).MatchString(bn) {
+				continue
+			}
 			if conf.IsFile(fdir + "/" + bn) {
 				r.log("Feature set " + bn + " present — keeping.")
 			} else {
@@ -918,6 +1051,10 @@ func (r *restoreJob) restoreStaticConfig() {
 		}
 	}
 	if conf.IsDir(r.work+"/core") && dirHasEntries(r.work+"/core") {
+		// the admin's autologin token and custom message are set on this server, never taken from an archive
+		for _, n := range []string{"logintoken.txt", "custom_message.html"} {
+			os.RemoveAll(r.work + "/core/" + n)
+		}
 		os.MkdirAll(conf.UsersDir+"/"+r.username, 0o777)
 		cpAContents(r.work+"/core", conf.UsersDir+"/"+r.username)
 		r.log("Core config restored.")
@@ -934,11 +1071,6 @@ func (r *restoreJob) restoreDomains() {
 	r.log("Restoring domains ...")
 	for _, d := range []string{"/etc/openpanel/caddy/domains/", "/var/log/caddy/domlogs/", "/var/log/caddy/coraza_waf/", "/etc/bind/zones/", "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/", "/etc/openpanel/caddy/ssl/custom/", "/var/log/caddy/stats/"} {
 		os.MkdirAll(d, 0o777)
-	}
-	if f := r.work + "/caddy/blocked.ips"; conf.IsFile(f) {
-		os.MkdirAll("/etc/openpanel/caddy/deny/", 0o777)
-		cpA(f, "/etc/openpanel/caddy/deny/"+r.context+".ips")
-		r.log("Blocked IPs restored.")
 	}
 
 	w := r.work
@@ -963,7 +1095,8 @@ func (r *restoreJob) restoreDomains() {
 			continue
 		}
 		lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-		err := sh.Opencli("domains-add", domain, r.username, "--docroot", docroot, "--php_version", php, "--skip_caddy", "--skip_vhost", "--skip_containers", "--skip_dns", "--skip-sentinel", "--keep-permissions").Stdout(lf).Stderr(lf).Run()
+		// domains-add writes the Caddy file itself, the archive's copy could carry any directive
+		err := sh.Opencli("domains-add", domain, r.username, "--docroot", docroot, "--php_version", php, "--skip_vhost", "--skip_containers", "--skip_dns", "--skip-sentinel", "--keep-permissions").Stdout(lf).Stderr(lf).Run()
 		lf.Close()
 		if err != nil {
 			r.warn("opencli domains-add failed for '" + domain + "' — skipping assets.")
@@ -971,34 +1104,53 @@ func (r *restoreJob) restoreDomains() {
 			continue
 		}
 		r.domainsAdded++
-
-		if s := w + "/caddy/domains/" + domain + ".conf"; conf.IsFile(s) {
-			cpA(s, "/etc/openpanel/caddy/domains/")
+		if r.domains == nil {
+			r.domains = map[string]bool{}
 		}
-		if s := w + "/caddy/domlogs/" + domain + ".log"; conf.IsFile(s) {
+		r.domains[domain] = true
+
+		if s := w + "/caddy/domlogs/" + domain + ".log"; restoreRegular(s) {
 			os.MkdirAll("/var/log/caddy/domlogs/"+domain, 0o777)
 			cpA(s, "/var/log/caddy/domlogs/"+domain+"/access.log")
 		}
-		if s := w + "/caddy/waf/" + domain + ".log"; conf.IsFile(s) {
+		if s := w + "/caddy/waf/" + domain + ".log"; restoreRegular(s) {
 			cpA(s, "/var/log/caddy/coraza_waf/")
 		}
 		if s := w + "/caddy/ssl/acme/" + domain; conf.IsDir(s) {
-			cpA(s, "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/")
+			restoreCopyFiles(s, "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/"+domain, 0o600)
 		}
-		if s := w + "/caddy/ssl/custom/" + domain; conf.IsDir(s) {
-			cpA(s, "/etc/openpanel/caddy/ssl/custom/")
-		}
-		if s := w + "/caddy/suspended/" + domain + ".conf"; conf.IsFile(s) {
-			os.MkdirAll("/etc/openpanel/caddy/suspended_domains/", 0o777)
-			cpA(s, "/etc/openpanel/caddy/suspended_domains/")
-		}
-		if s := w + "/bind/zones/" + domain + ".zone"; conf.IsFile(s) {
-			cpA(s, "/etc/bind/zones/")
-			zone := "/etc/bind/zones/" + domain + ".zone"
-			if srcIP != "" && r.newIP != "" && srcIP != r.newIP {
-				if re, err := regexp.Compile(srcIP); err == nil {
-					sedFile(zone, subRe(re, r.newIP, true))
+		if s := w + "/caddy/ssl/custom/" + domain; conf.IsDir(s) && strings.Contains(conf.Read(w+"/caddy/domains/"+domain+".conf"), "/custom/"+domain+"/fullchain.pem") {
+			dst := "/etc/openpanel/caddy/ssl/custom/" + domain
+			if restoreRegular(s+"/fullchain.pem") && restoreRegular(s+"/key.pem") {
+				os.MkdirAll(dst, 0o755)
+				restoreCopyFile(s+"/fullchain.pem", dst+"/fullchain.pem", 0o644)
+				restoreCopyFile(s+"/key.pem", dst+"/key.pem", 0o600)
+				if sh.Opencli("domains-ssl", domain, "custom-restored").Quiet().Run() != nil {
+					os.Remove(dst + "/fullchain.pem")
+					os.Remove(dst + "/key.pem")
+					r.warn("Custom SSL of '" + domain + "' from the archive is not a valid certificate and key pair, the domain uses AutoSSL.")
 				}
+			}
+		}
+		if s := w + "/caddy/suspended/" + domain + ".conf"; restoreRegular(s) {
+			sh.Opencli("domains-suspend", domain).Quiet().Run()
+		}
+		if s := w + "/bind/zones/" + domain + ".zone"; restoreRegular(s) {
+			zone := "/etc/bind/zones/" + domain + ".zone"
+			// $INCLUDE would make bind read and serve any file on the server
+			var keep []string
+			for _, l := range readLinesAll(s) {
+				t := strings.ToUpper(strings.TrimSpace(l))
+				if strings.HasPrefix(t, "$INCLUDE") || strings.HasPrefix(t, "$GENERATE") {
+					r.warn("Dropped '" + strings.TrimSpace(l) + "' from the zone of " + domain + ".")
+					continue
+				}
+				keep = append(keep, l)
+			}
+			os.Remove(zone)
+			os.WriteFile(zone, []byte(linesText(keep)), 0o644)
+			if srcIP != "" && r.newIP != "" && srcIP != r.newIP {
+				sedFile(zone, subRe(regexp.MustCompile(regexp.QuoteMeta(srcIP)), r.newIP, true))
 			}
 			named := "/etc/bind/named.conf.local"
 			if !strings.Contains(conf.Read(named), `"`+domain+`"`) {
@@ -1006,6 +1158,18 @@ func (r *restoreJob) restoreDomains() {
 			}
 		}
 		r.log("Domain restored: " + domain)
+	}
+
+	// blocked IPs are rebuilt from the addresses alone, the archive's file is imported into every Caddy site of the account
+	if f := r.work + "/caddy/blocked.ips"; restoreRegular(f) && len(r.domains) > 0 {
+		var ips []string
+		for _, m := range regexp.MustCompile(`remote_ip\s+([0-9./]+)`).FindAllStringSubmatch(conf.Read(f), -1) {
+			ips = append(ips, m[1])
+		}
+		if len(ips) > 0 {
+			sh.Opencli("user-block_ip", r.username, "--list="+strings.Join(ips, " ")).Quiet().Run()
+			r.log("Blocked IPs restored.")
+		}
 	}
 
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Run()
@@ -1016,42 +1180,142 @@ func (r *restoreJob) restoreDomains() {
 	if !conf.IsFile(sites) {
 		return
 	}
-	all := conf.Lines(sites)
-	if len(all) > 0 {
-		all = all[1:]
+	rows, err := parseTuples(conf.Read(sites))
+	if err != nil {
+		r.warn("sites.sql in the archive is not plain rows, sites are skipped.")
+		return
 	}
-	body := strings.ReplaceAll(strings.Join(all, "\n"), "),", ")\n")
-	strip := strings.NewReplacer("(", "", ")", "", "'", "")
-	for _, line := range text.Lines(body) {
-		line = strings.TrimSpace(line)
-		clean := strings.TrimSuffix(strip.Replace(line), ",")
-		if clean == "" || clean == ";" {
+	for _, f := range rows {
+		if len(f) < 10 {
 			continue
 		}
-		f := strings.Split(clean, ",")
-		col := func(i int) string {
-			if i < len(f) {
-				return text.Xargs(f[i])
-			}
-			return ""
-		}
-		sname, email, ver, typ, ports, path, container, domainURL := col(0), col(2), col(3), col(5), col(6), col(7), col(8), col(9)
-		did, _ := db.Cmd("SELECT domain_id FROM domains WHERE domain_url='"+domainURL+"' AND user_id="+r.userID+";", "-N", "-s").NoErr().Out()
-		if did == "" {
-			// the old loop ran in a pipe subshell, so this never reached the summary
-			r.log("WARNING: Site '" + sname + "' — could not resolve destination domain_id, skipped.")
+		col := func(i int) sqlVal { return f[i] }
+		domainURL := col(9).s
+		did, _ := db.Cmd("SELECT domain_id FROM domains WHERE domain_url='"+db.Escape(domainURL)+"' AND user_id="+r.userID+";", "-N", "-s").NoErr().Out()
+		if !text.IsInt(did) {
+			r.log("WARNING: Site '" + col(0).s + "' — could not resolve destination domain_id, skipped.")
 			continue
 		}
-		v := func(s string) string {
-			if s == "NULL" || s == "" {
+		v := func(x sqlVal) string {
+			if x.null || x.s == "" || x.s == "NULL" {
 				return "NULL"
 			}
-			return "'" + s + "'"
+			return sqlQuote(x.s)
 		}
-		if !text.IsInt(ports) {
-			ports = "NULL"
+		ports := "NULL"
+		if p := col(6); !p.null && text.IsInt(p.s) {
+			ports = p.s
 		}
-		restoreQ("INSERT INTO sites (site_name,domain_id,admin_email,version,type,ports,path,container) VALUES ('" + sname + "'," + did + "," + v(email) + "," + v(ver) + "," + v(typ) + "," + ports + "," + v(path) + "," + v(container) + ");")
+		restoreQ("INSERT INTO sites (site_name,domain_id,admin_email,version,type,ports,path,container) VALUES (" + sqlQuote(col(0).s) + "," + did + "," + v(col(2)) + "," + v(col(3)) + "," + v(col(5)) + "," + ports + "," + v(col(7)) + "," + v(col(8)) + ");")
+	}
+}
+
+var (
+	restoreFTPLocalRe  = regexp.MustCompile(`^[a-z0-9._-]+$`)
+	restoreFTPDirRe    = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
+	restoreMailLocalRe = regexp.MustCompile(`^[A-Za-z0-9._%+-]*$`)
+	restoreMailRegexRe = regexp.MustCompile(`^\^?[A-Za-z0-9._%+*\\-]*$`)
+	restoreDKIMSelRe   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	restoreFTPHashRe   = regexp.MustCompile(`^\$[0-9a-z]+\$[A-Za-z0-9./$=]+$`)
+)
+
+// mailKeyOK is an address (or @domain) on one of the domains this restore added
+func (r *restoreJob) mailKeyOK(k string) bool {
+	at := strings.LastIndex(k, "@")
+	if at < 0 || !r.domains[k[at+1:]] {
+		return false
+	}
+	return restoreMailLocalRe.MatchString(k[:at])
+}
+
+// mailLineOK checks the key of a mailserver config line: an address, or for postfix-regex.cf a /regex/ that can only match the account's own domain
+func (r *restoreJob) mailLineOK(l string) bool {
+	key := strings.FieldsFunc(l, func(c rune) bool { return c == ' ' || c == '\t' || c == '|' })
+	if len(key) == 0 || strings.ContainsAny(l, "\r") {
+		return false
+	}
+	k := key[0]
+	if strings.HasPrefix(k, "/") {
+		for d := range r.domains {
+			tail := "@" + strings.ReplaceAll(d, ".", `\.`) + "/"
+			if strings.HasSuffix(k, tail) && restoreMailRegexRe.MatchString(strings.TrimSuffix(strings.TrimPrefix(k, "/"), tail)) {
+				return true
+			}
+		}
+		return false
+	}
+	k, _, _ = strings.Cut(k, ":")
+	return r.mailKeyOK(k)
+}
+
+// dkimLineOK keeps KeyTable, SigningTable and TrustedHosts lines that only name a restored domain and its own key folder
+func (r *restoreJob) dkimLineOK(table, l string) bool {
+	f := strings.Fields(l)
+	if len(f) == 0 {
+		return false
+	}
+	for d := range r.domains {
+		switch table {
+		case "TrustedHosts":
+			if len(f) == 1 && (f[0] == d || f[0] == "*."+d) {
+				return true
+			}
+		case "SigningTable":
+			if len(f) == 2 && (f[0] == "*@"+d || f[0] == d) && restoreDKIMSelRe.MatchString(strings.TrimSuffix(f[1], "._domainkey."+d)) && strings.HasSuffix(f[1], "._domainkey."+d) {
+				return true
+			}
+		case "KeyTable":
+			if len(f) != 2 || !strings.HasSuffix(f[0], "._domainkey."+d) {
+				continue
+			}
+			sel := strings.TrimSuffix(f[0], "._domainkey."+d)
+			p := strings.SplitN(f[1], ":", 3)
+			if restoreDKIMSelRe.MatchString(sel) && len(p) == 3 && p[0] == d && p[1] == sel && strings.HasPrefix(p[2], "/etc/opendkim/keys/"+d+"/") && !strings.Contains(p[2], "..") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// restoreRegular is a regular file in the extracted archive, links and specials don't count
+func restoreRegular(p string) bool {
+	st, err := os.Lstat(p)
+	return err == nil && st.Mode().IsRegular()
+}
+
+// restoreCopyFile writes src as a new file at dst with mode, whatever sat at dst is replaced, not written through
+func restoreCopyFile(src, dst string, mode fs.FileMode) error {
+	if !restoreRegular(src) {
+		return errors.New("not a regular file")
+	}
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	os.Remove(dst)
+	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// restoreCopyFiles copies only the regular files of src into dst, no subfolders
+func restoreCopyFiles(src, dst string, mode fs.FileMode) {
+	ents, err := os.ReadDir(src)
+	if err != nil {
+		return
+	}
+	os.MkdirAll(dst, 0o700)
+	for _, e := range ents {
+		if e.Type().IsRegular() {
+			restoreCopyFile(src+"/"+e.Name(), dst+"/"+e.Name(), mode)
+		}
 	}
 }
 
@@ -1081,9 +1345,8 @@ func (r *restoreJob) restoreFTP() {
 		return
 	}
 	r.log("Restoring FTP accounts ...")
-	os.MkdirAll(ldir, 0o777)
-	cpAContents(r.work+"/ftp", ldir)
-	if !conf.IsFile(ldir + "/users.list") {
+	src := r.work + "/ftp/users.list"
+	if !restoreRegular(src) {
 		r.log("No users.list — skipping container step.")
 		return
 	}
@@ -1096,18 +1359,29 @@ func (r *restoreJob) restoreFTP() {
 		r.warn("Cannot get GID for " + r.context + " — FTP container step skipped.")
 		return
 	}
-	if !sh.C("podman", "exec", "openadmin_ftp", "sh", "-c", "getent group '"+gid+"' >/dev/null 2>&1").OK() {
+	if !sh.C("podman", "exec", "openadmin_ftp", "getent", "group", gid).Quiet().OK() {
 		sh.C("podman", "exec", "openadmin_ftp", "addgroup", "-g", gid, r.context).NoErr().Run()
 	}
+	os.MkdirAll(ldir, 0o755)
+	htmlRoot := tenantfs.Volume(r.context, "html_data")
+	var kept []string
 
 	// todo: check if UID already taken and not our username, in which case assign new UID and update in $LDIR/users.list
-	for _, l := range readLines(ldir + "/users.list") {
-		f := strings.SplitN(l, "|", 5)
-		for len(f) < 5 {
+	for _, l := range readLines(src) {
+		f := strings.SplitN(l, "|", 6)
+		for len(f) < 6 {
 			f = append(f, "")
 		}
 		fu, hp, dir := f[0], f[1], f[2]
 		if fu == "" {
+			continue
+		}
+		// same rules as ftp-add, and only for domains this restore added
+		at := strings.LastIndex(fu, "@")
+		if at < 1 || !restoreFTPLocalRe.MatchString(fu[:at]) || !r.domains[fu[at+1:]] || !restoreFTPDirRe.MatchString(dir) ||
+			strings.Contains(dir, "..") || strings.Contains(dir, "//") || !restoreFTPHashRe.MatchString(hp) {
+			r.warn("FTP account '" + fu + "' from the archive is not valid for this account, skipped.")
+			r.ftpSkipped++
 			continue
 		}
 		if sh.C("podman", "exec", "openadmin_ftp", "id", fu).Quiet().OK() {
@@ -1115,25 +1389,35 @@ func (r *restoreJob) restoreFTP() {
 			r.ftpSkipped++
 			continue
 		}
-		rp := "/home/" + r.context + "/docker-data/volumes/" + r.context + "_html_data/_data/"
-		nd := rp + strings.TrimPrefix(dir, "/var/www/html/")
+		nd := htmlRoot + "/" + strings.TrimPrefix(dir, "/var/www/html/")
+		nd = strings.TrimSuffix(nd, "/")
 		// a folder that came back from the archive keeps its modes, only a missing one gets the FTP defaults
 		if _, err := os.Lstat(nd); os.IsNotExist(err) {
-			os.MkdirAll(nd, 0o777)
-			lchownR(nd, text.Atoi(gid), text.Atoi(gid))
-			chmodR(nd, 0o775|fs.ModeSetgid)
+			if tenantfs.Mkdir(htmlRoot, nd) != nil {
+				r.warn("FTP folder " + dir + " is not a real folder inside /var/www/html/, '" + fu + "' skipped.")
+				r.ftpSkipped++
+				continue
+			}
+			tenantfs.ChownR(htmlRoot, nd, gid+":"+gid)
+			tenantfs.ChmodR(htmlRoot, nd, "2775")
+		} else if _, err := tenantfs.Resolve(htmlRoot, nd); err != nil {
+			r.warn("FTP folder " + dir + " is not a real folder inside /var/www/html/, '" + fu + "' skipped.")
+			r.ftpSkipped++
+			continue
 		}
 		sh.C("podman", "exec", "openadmin_ftp", "useradd", "-d", nd, "-s", "/sbin/nologin", "-g", r.context, "-M", fu, "--badname").NoErr().Run()
-		sh.C("podman", "exec", "openadmin_ftp", "sh", "-c", "usermod -p '"+hp+"' '"+fu+"'").Run()
+		sh.C("podman", "exec", "openadmin_ftp", "usermod", "-p", hp, fu).Run()
+		kept = append(kept, l)
 		r.log("FTP user restored: " + fu)
 		r.ftpCreated++
 	}
+	if len(kept) > 0 {
+		appendFile(ldir+"/users.list", linesText(kept))
+		sh.Opencli("ftp-users").Quiet().Run()
+	}
 
 	r.log("Setting +rx permissions for FTP paths")
-	h := "/home/" + r.context
-	for _, p := range []string{h, h + "/docker-data", h + "/docker-data/volumes", h + "/docker-data/volumes/" + r.context + "_html_data", h + "/docker-data/volumes/" + r.context + "_html_data/_data"} {
-		addMode(p, 0o555)
-	}
+	tenantfs.HomeForFTP(r.context)
 }
 
 // 7) Email, existing mailboxes are skipped
@@ -1142,10 +1426,17 @@ func (r *restoreJob) restoreEmail() {
 	dms := "/usr/local/mail/openmail/docker-data/dms/config"
 	postfwdDst := "/usr/local/mail/openmail/postfwd/postfwd.cf"
 
-	// DKIM keys
+	// DKIM keys, only for domains this restore added, and only table lines that are about those domains and their own key
 	if conf.IsDir(ed+"/dkim") && dirHasEntries(ed+"/dkim") {
-		os.MkdirAll(dms+"/opendkim/keys", 0o777)
-		cpAContents(ed+"/dkim", dms+"/opendkim/keys")
+		os.MkdirAll(dms+"/opendkim/keys", 0o755)
+		for d := range r.domains {
+			src, dst := ed+"/dkim/"+d, dms+"/opendkim/keys/"+d
+			if conf.IsDir(src) {
+				if _, err := os.Lstat(dst); os.IsNotExist(err) {
+					restoreCopyFiles(src, dst, 0o600)
+				}
+			}
+		}
 		for _, t := range []string{"KeyTable", "SigningTable", "TrustedHosts"} {
 			if !nonEmptyFile(ed + "/dkim_" + t) {
 				continue
@@ -1153,7 +1444,7 @@ func (r *restoreJob) restoreEmail() {
 			dst := dms + "/opendkim/" + t
 			appendFile(dst, "")
 			for _, l := range readLines(ed + "/dkim_" + t) {
-				if !hasLine(dst, l) {
+				if r.dkimLineOK(t, l) && !hasLine(dst, l) {
 					appendFile(dst, l+"\n")
 				}
 			}
@@ -1192,6 +1483,10 @@ func (r *restoreJob) restoreEmail() {
 				continue
 			}
 			key, _, _ := strings.Cut(l, "|")
+			if !r.mailLineOK(l) {
+				skipped++
+				continue
+			}
 			if strings.Contains(conf.Read(dst), key+"|") {
 				skipped++
 			} else {
@@ -1212,6 +1507,11 @@ func (r *restoreJob) restoreEmail() {
 	for _, l := range readLines(asrc) {
 		addr, hash, _ := strings.Cut(l, "|")
 		if addr == "" {
+			continue
+		}
+		if !r.mailKeyOK(addr) || strings.ContainsAny(hash, "\r\n|") {
+			r.warn("Mailbox '" + addr + "' from the archive is not on a restored domain, skipped.")
+			r.emailsSkipped++
 			continue
 		}
 		re, err := regexp.Compile("^" + addr + `\|`)
@@ -1240,27 +1540,10 @@ func (r *restoreJob) restoreEmail() {
 	mergeCF(ed+"/postfix-virtual.cf", cfg+"/postfix-virtual.cf", "catch-all (postfix-virtual.cf)")
 	sh.Opencli("email-default_sync").Run()
 
-	// postfwd.cf, append non-duplicate rule blocks (two-line id=…/action=… pairs)
+	// postfwd rules are made again from the plan, the archive's rules could exempt anyone from the limits
 	if nonEmptyFile(ed+"/postfwd.cf") && conf.IsFile(postfwdDst) {
-		added := 0
-		lines := strings.Split(conf.Read(ed+"/postfwd.cf"), "\n")
-		// the trailing piece after the last newline isn't a line for read
-		lines = lines[:len(lines)-1]
-		for i := 0; i < len(lines); i += 2 {
-			id := lines[i]
-			action := ""
-			if i+1 < len(lines) {
-				action = lines[i+1]
-			}
-			if id == "" {
-				continue
-			}
-			if !strings.Contains(conf.Read(postfwdDst), id) {
-				appendFile(postfwdDst, id+"\n"+action+"\n")
-				added++
-			}
-		}
-		r.log(fmt.Sprintf("postfwd.cf: %d rule(s) added.", added))
+		sh.Opencli("email-ratelimit", "--username="+r.username).Quiet().Run()
+		r.log("postfwd.cf: rate limit rules recreated for " + r.username + ".")
 	}
 	if r.emailsAdded > 0 {
 		if !sh.C("podman", "exec", restoreMailContainer, "postfix", "reload").Quiet().OK() {

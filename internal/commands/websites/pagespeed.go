@@ -4,7 +4,7 @@
 // Usage: opencli websites-pagespeed <DOMAIN | -all>
 // Author: Stefan Pejcic
 // Created: 27.06.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -34,6 +34,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -43,6 +44,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -122,12 +124,14 @@ func psAPIKey(website string) string {
 	if _, err := os.ReadFile(psGlobalKey); err != nil {
 		fmt.Fprintf(os.Stderr, "cat: %s: No such file or directory\n", psGlobalKey)
 	}
-	userKey := "/home/" + ctx + "/docker-data/volumes/" + ctx + "_html_data/_data/pagespeed_api_key.txt"
-	for _, p := range []string{userKey, psGlobalKey} {
-		if st, err := os.Stat(p); err == nil && st.Size() > 0 {
-			b, _ := os.ReadFile(p)
-			return strings.TrimRight(string(b), "\n")
-		}
+	// the account's own key sits in its volume, read without following a link
+	htmlRoot := tenantfs.Volume(ctx, "html_data")
+	if b, err := tenantfs.Read(htmlRoot, htmlRoot+"/pagespeed_api_key.txt"); err == nil && len(b) > 0 {
+		return strings.TrimSpace(string(b))
+	}
+	if st, err := os.Stat(psGlobalKey); err == nil && st.Size() > 0 {
+		b, _ := os.ReadFile(psGlobalKey)
+		return strings.TrimSpace(string(b))
 	}
 	return ""
 }
@@ -161,7 +165,7 @@ func psGet(v any, keys ...string) any {
 func psSpeed(website, strategy string) string {
 	api := psAPIPrefix + psEncode(website) + "&strategy=" + strategy
 	if key := psAPIKey(website); key != "" {
-		api += "&key=" + key
+		api += "&key=" + url.QueryEscape(key)
 	}
 	client := &http.Client{Timeout: 60 * time.Second, Transport: &http.Transport{
 		Proxy:       http.ProxyFromEnvironment,

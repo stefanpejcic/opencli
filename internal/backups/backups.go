@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 15.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -95,7 +95,7 @@ func MountAdd(ctx, src, dest string) bool {
 				out = append(out, line)
 			}
 		}
-		return conf.WriteInPlace(compose, strings.Join(out, "\n")+"\n") == nil
+		return conf.WriteInPlaceOwned(compose, strings.Join(out, "\n")+"\n") == nil
 	})
 }
 
@@ -122,7 +122,7 @@ func MountRemove(ctx, dest string) bool {
 		if !found {
 			return true
 		}
-		return conf.WriteInPlace(compose, strings.Join(out, "\n")+"\n") == nil
+		return conf.WriteInPlaceOwned(compose, strings.Join(out, "\n")+"\n") == nil
 	})
 }
 

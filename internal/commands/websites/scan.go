@@ -4,7 +4,7 @@
 // Usage: opencli websites-scan <USERNAME|-all>
 // Author: Stefan Pejcic
 // Created: 23.10.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,6 +43,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -131,6 +132,10 @@ func scanFind(base, name string, follow bool, skip func(string) bool) []string {
 				continue
 			}
 			if follow && st.Mode()&os.ModeSymlink != 0 {
+				// find -L, but never out of the folder being scanned
+				if real, err := filepath.EvalSymlinks(p); err != nil || !strings.HasPrefix(real+"/", base+"/") {
+					continue
+				}
 				if s2, err := os.Stat(p); err == nil {
 					st = s2
 				}
@@ -180,8 +185,9 @@ func scanExists(site string) bool {
 	return r == "1"
 }
 
-func scanDomainID(domain string) string {
-	r, _ := db.Plain("SELECT domain_id FROM domains WHERE domain_url = '"+db.Escape(domain)+"';", "-s", "-s").Out()
+// scanDomainID only finds the account's own domains, the siteurl comes from the account's database
+func (s *scanCtx) scanDomainID(domain string) string {
+	r, _ := db.Plain("SELECT d.domain_id FROM domains d JOIN users u ON u.id = d.user_id WHERE d.domain_url = '"+db.Escape(domain)+"' AND u.username = '"+db.Escape(s.user)+"';", "-s", "-s").Out()
 	return r
 }
 
@@ -340,14 +346,16 @@ func (s *scanCtx) run() {
 		inside := scanInside(cfgPath)
 		fmt.Println("- Parsing file: " + inside)
 		subs := scanHostSubs(s.dbHost)
-		conf.SedFile(cfgPath, func(lines []string) []string {
+		// wp-config.php is the account's file, edited without following a link it could have planted
+		tenantfs.Edit(s.base, cfgPath, func(b []byte) ([]byte, error) {
+			lines := strings.Split(string(b), "\n")
 			for i, l := range lines {
 				for _, re := range subs {
 					l = re.ReplaceAllString(l, "${1}'"+s.dbHost+"'")
 				}
 				lines[i] = l
 			}
-			return lines
+			return []byte(strings.Join(lines, "\n")), nil
 		})
 
 		dir := filepath.Dir(inside)
@@ -369,18 +377,18 @@ func (s *scanCtx) run() {
 			fmt.Println("  Site " + siteName + " already exists in the SiteManager - Skipping")
 			// sites added before or by the installer can carry "latest" or an old version, refresh it while we're here
 			if v := s.coreVersion(dir); v != "" {
-				scanMysql("UPDATE sites SET version = '" + db.Escape(v) + "' WHERE site_name = '" + db.Escape(siteName) + "' AND type = 'wordpress' AND (version IS NULL OR version <> '" + db.Escape(v) + "');")
+				scanMysql("UPDATE sites SET version = '" + db.Escape(v) + "' WHERE site_name = '" + db.Escape(siteName) + "' AND type = 'wordpress' AND (version IS NULL OR version <> '" + db.Escape(v) + "') AND domain_id IN (SELECT d.domain_id FROM domains d JOIN users u ON u.id = d.user_id WHERE u.username = '" + db.Escape(s.user) + "');")
 			}
 			existing = append(existing, "- "+siteName+" - domain: "+domainName+", config: "+strings.TrimSuffix(inside, "/wp-config.php"))
 			existingCount++
 			continue
 		}
 
-		domainID := scanDomainID(domainName)
+		domainID := s.scanDomainID(domainName)
 		if !scanNumeric.MatchString(domainID) && strings.HasPrefix(domainName, "www.") {
 			// https://github.com/stefanpejcic/OpenPanel/issues/1124
 			baseDomain := strings.TrimPrefix(domainName, "www.")
-			domainID = scanDomainID(baseDomain)
+			domainID = s.scanDomainID(baseDomain)
 			if scanNumeric.MatchString(domainID) {
 				fmt.Println("  Domain " + domainName + " not added, but " + baseDomain + " is - linking site to " + baseDomain)
 			}

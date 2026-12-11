@@ -4,7 +4,7 @@
 // Usage: internal helper
 // Author: Stefan Pejcic
 // Created: 22.05.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -37,7 +37,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"opencli/internal/cli"
@@ -132,18 +131,6 @@ func checkPassword(pw, pre string) {
 		fail(p + " must contain at least one special character.")
 	}
 	passwd.RequireStrength(pw)
-}
-
-// chmodPlusRX is chmod +rx, which respects the umask
-func chmodPlusRX(path string) {
-	um := syscall.Umask(0)
-	syscall.Umask(um)
-	st, err := os.Stat(path)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "chmod: cannot access '%s': %v\n", path, err)
-		return
-	}
-	os.Chmod(path, st.Mode().Perm()|os.FileMode(0o555&^um))
 }
 
 const b64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

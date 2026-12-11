@@ -4,7 +4,7 @@
 // Usage: opencli ftp-add <NEW_USERNAME> <NEW_PASSWORD> <FOLDER> <OPENPANEL_USERNAME> [--quota=<MB>] [--debug]
 // Author: Stefan Pejcic
 // Created: 22.05.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -201,8 +201,5 @@ func addCreate(ctx, username, password, directory, opUser, quota, usersList stri
 }
 
 func addChmods(ctx string) {
-	base := "/home/" + ctx
-	for _, p := range []string{base, base + "/docker-data", base + "/docker-data/volumes", base + "/docker-data/volumes/" + ctx + "_html_data", base + "/docker-data/volumes/" + ctx + "_html_data/_data"} {
-		chmodPlusRX(p)
-	}
+	tenantfs.HomeForFTP(ctx)
 }

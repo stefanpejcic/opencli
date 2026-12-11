@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 20.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -32,6 +32,7 @@ package conf
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 )
@@ -138,6 +139,23 @@ func WriteInPlace(path, content string) error {
 	return f.Close()
 }
 
+// WriteInPlaceOwned is WriteInPlace for files in an account's home, a symlink or fifo there is refused instead of followed
+func WriteInPlaceOwned(path, content string) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if err := f.Truncate(0); err != nil {
+		return err
+	}
+	_, err = f.WriteString(content)
+	return err
+}
+
 // Exists reports whether a path exists
 func Exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
@@ -174,15 +192,31 @@ func WriteFileKeep(path, content string, lazy bool) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".opencli-tmp"
-	if err := os.WriteFile(tmp, []byte(content), st.Mode().Perm()); err != nil {
+	// random name made with O_EXCL, a fixed name next to the file could be a planted symlink
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".opencli-")
+	if err != nil {
 		return err
 	}
-	os.Chmod(tmp, st.Mode().Perm())
-	if s, ok := st.Sys().(*syscall.Stat_t); ok {
-		os.Chown(tmp, int(s.Uid), int(s.Gid))
+	tmp := f.Name()
+	_, werr := f.WriteString(content)
+	if werr == nil {
+		werr = f.Chmod(st.Mode().Perm())
 	}
-	return os.Rename(tmp, path)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(tmp)
+		return werr
+	}
+	if s, ok := st.Sys().(*syscall.Stat_t); ok {
+		os.Lchown(tmp, int(s.Uid), int(s.Gid))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // SedFile edits a file line by line like sed -i, prints sed's error and returns false when it can't be read

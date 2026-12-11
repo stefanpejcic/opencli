@@ -4,7 +4,7 @@
 // Usage: opencli docker-collect_stats <username|--all>
 // Author: Stefan Pejcic
 // Created: 22.07.2025
-// Last Modified: 04.12.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -47,6 +47,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/notify"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -296,12 +297,11 @@ func (s *statsServer) processUser(user string, delay float64) {
 		bwPct,
 		warn)
 
-	usageFile := "/home/" + user + "/resource_usage.txt"
-	if f, err := os.OpenFile(usageFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666); err == nil {
-		f.WriteString(usage + "\n")
-		f.Close()
-	}
-	b, _ := os.ReadFile(usageFile)
+	// the home belongs to the account, so the file is never opened or replaced through a link it planted
+	home := "/home/" + user
+	usageFile := home + "/resource_usage.txt"
+	tenantfs.Append(home, usageFile, 0o644, []byte(usage+"\n"))
+	b, _ := tenantfs.Read(home, usageFile)
 	total := strings.Count(string(b), "\n")
 	if s.retention > 0 && total > s.retention {
 		lines := strings.SplitAfter(string(b), "\n")
@@ -309,9 +309,7 @@ func (s *statsServer) processUser(user string, delay float64) {
 			lines = lines[:len(lines)-1]
 		}
 		keep := lines[len(lines)-s.retention:]
-		if os.WriteFile(usageFile+".tmp", []byte(strings.Join(keep, "")), 0o666) == nil {
-			os.Rename(usageFile+".tmp", usageFile)
-		}
+		tenantfs.Write(home, usageFile, 0o644, []byte(strings.Join(keep, "")))
 	}
 	fmt.Println(usage)
 }

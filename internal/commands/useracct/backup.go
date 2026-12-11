@@ -4,7 +4,7 @@
 // Usage: opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -280,8 +280,9 @@ func backup(args []string) int {
 	ok := false
 	defer func() {
 		if !ok {
-			if d, err := tenantfs.Resolve(destRoot, destDir); err == nil {
-				os.Remove(d + "/" + archiveName)
+			if d, err := tenantfs.OpenDir(destRoot, destDir); err == nil {
+				d.Remove(archiveName)
+				d.Close()
 			}
 		}
 		os.RemoveAll(stage)
@@ -767,14 +768,14 @@ func captureSystemUser(ctx, dir string) {
 
 // writeArchive streams tar through the compressor into a new file in the checked destination, exit codes match the old subshell
 func (b *backupJob) writeArchive(root, dir, name string, tarArgs []string, compress, uid, gid string) int {
-	real, err := tenantfs.Resolve(root, dir)
+	// one handle on the folder for the whole write, a _backups swapped for a symlink can't send the archive elsewhere
+	r, err := tenantfs.OpenDir(root, dir)
 	if err != nil {
 		return 90
 	}
-	tmp := real + "/." + name + "." + strconv.Itoa(os.Getpid()) + ".partial"
-	old := syscall.Umask(0o027)
-	out, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o666)
-	syscall.Umask(old)
+	defer r.Close()
+	tmp := "." + name + "." + strconv.Itoa(os.Getpid()) + ".partial"
+	out, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o640)
 	if err != nil {
 		return 91
 	}
@@ -784,10 +785,10 @@ func (b *backupJob) writeArchive(root, dir, name string, tarArgs []string, compr
 	tc := b.lowprio("tar", tarArgs...)
 	cc := b.lowprio(compress)
 	tarCmd := exec.Command(tc[0], tc[1:]...)
-	tarCmd.Dir = real
+	tarCmd.Dir = "/"
 	tarCmd.Stderr = lf
 	zipCmd := exec.Command(cc[0], cc[1:]...)
-	zipCmd.Dir = real
+	zipCmd.Dir = "/"
 	zipCmd.Stderr = os.Stderr
 	pr, pw, _ := os.Pipe()
 	tarCmd.Stdout = pw
@@ -802,30 +803,30 @@ func (b *backupJob) writeArchive(root, dir, name string, tarArgs []string, compr
 	tarRC := sh.Code(tarCmd.Wait())
 	zipRC := sh.Code(zipCmd.Wait())
 	if zipRC != 0 || werr != nil || cerr != nil || tarRC > 1 {
-		os.Remove(tmp)
+		r.Remove(tmp)
 		if tarRC > 1 {
 			return tarRC
 		}
 		return 91
 	}
 	gz := b.lowprio("gzip", "-t")
-	f, err := os.OpenFile(tmp, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := r.OpenFile(tmp, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil || sh.C(gz[0], gz[1:]...).StdinReader(f).NoOut().Stderr(lf).Run() != nil {
 		if f != nil {
 			f.Close()
 		}
-		os.Remove(tmp)
+		r.Remove(tmp)
 		return 92
 	}
 	f.Close()
 	chownRC := 0
 	if uid != "" && gid != "" {
-		if os.Lchown(tmp, text.Atoi(uid), text.Atoi(gid)) != nil {
+		if r.Lchown(tmp, text.Atoi(uid), text.Atoi(gid)) != nil {
 			chownRC = 1
 		}
 	}
-	if os.Rename(tmp, real+"/"+name) != nil {
-		os.Remove(tmp)
+	if r.Rename(tmp, name) != nil {
+		r.Remove(tmp)
 		return 95
 	}
 	if tarRC == 1 {

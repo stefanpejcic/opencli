@@ -4,7 +4,7 @@
 // Usage: opencli domains-ssl <DOMAIN_NAME> [status|info|logs|auto|selfsigned|custom] [path/to/fullchain.pem path/to/key.pem] | opencli domains-ssl --notify
 // Author: Stefan Pejcic
 // Created: 22.03.2025
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -44,6 +44,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"opencli/internal/cli"
@@ -170,6 +171,9 @@ func ssl(args []string) int {
 		return 0
 	case action == "custom" && cli.Arg(args, 2) != "" && cli.Arg(args, 3) != "":
 		return s.useTLS(args[2], args[3])
+	case action == "custom-restored":
+		// internal, user-restore puts checked files in place and the vhost it generated gets the tls line
+		return s.useInstalled()
 	case action == "logs":
 		sslShowLogs(domain, cli.Arg(args, 2))
 		return 0
@@ -194,7 +198,7 @@ func (s *sslJob) getUser() {
 }
 
 func (s *sslJob) getUserContext() {
-	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+s.user+"';", "-s").Out()
+	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+db.Escape(s.user)+"';", "-s").Out()
 	s.userID = awkField(info, 1)
 	s.context = awkField(info, 2)
 	if s.userID == "" {
@@ -226,7 +230,17 @@ func (s *sslJob) status() string {
 }
 
 func sslCat(path string) {
-	b, err := os.ReadFile(path)
+	// info is shown to the domain's owner, never print what a symlink in a cert folder points at
+	var b []byte
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err == nil {
+		if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
+			err = os.ErrNotExist
+		} else {
+			b, err = io.ReadAll(f)
+		}
+		f.Close()
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cat: %s: No such file or directory\n", path)
 		return
@@ -348,13 +362,17 @@ func (s *sslJob) useTLS(fullCert, fullKey string) int {
 	htmlRoot := tenantfs.Volume(s.context, "html_data")
 	os.MkdirAll(s.hostfsTLSDir, 0o755)
 	newCert, newKey := s.hostfsTLSDir+"/fullchain.pem.new", s.hostfsTLSDir+"/key.pem.new"
+	os.Remove(newCert)
+	os.Remove(newKey)
 	certData, err1 := tenantfs.Read(htmlRoot, realCert)
 	os.WriteFile(newCert, certData, 0o644)
 	var keyData []byte
 	var err2 error
 	if err1 == nil {
 		keyData, err2 = tenantfs.Read(htmlRoot, realKey)
-		os.WriteFile(newKey, keyData, 0o644)
+		// only caddy (root) reads the key
+		os.WriteFile(newKey, keyData, 0o600)
+		os.Chmod(newKey, 0o600)
 	}
 	if err1 != nil || err2 != nil {
 		os.Remove(newCert)
@@ -376,9 +394,40 @@ func (s *sslJob) useTLS(fullCert, fullKey string) int {
 		fmt.Printf("Error: %s is not a valid private key!\n", keyPath)
 		return 1
 	}
+	// the key has to belong to the certificate, otherwise any private key the command could read would pass as this domain's
+	certPub, _ := sh.C("openssl", "x509", "-noout", "-pubkey", "-in", newCert).NoErr().Out()
+	keyPub, _ := sh.C("openssl", "pkey", "-pubout", "-in", newKey).NoErr().Out()
+	if certPub == "" || certPub != keyPub {
+		os.Remove(newCert)
+		os.Remove(newKey)
+		fmt.Printf("Error: %s does not match the certificate %s!\n", keyPath, certPath)
+		return 1
+	}
 	os.Rename(newCert, s.hostfsTLSDir+"/fullchain.pem")
 	os.Rename(newKey, s.hostfsTLSDir+"/key.pem")
+	return s.applyCustom()
+}
 
+// useInstalled switches to the files already in the custom ssl folder, after the same checks as custom
+func (s *sslJob) useInstalled() int {
+	cert, key := s.hostfsTLSDir+"/fullchain.pem", s.hostfsTLSDir+"/key.pem"
+	for _, f := range []string{cert, key} {
+		if st, err := os.Lstat(f); err != nil || !st.Mode().IsRegular() {
+			fmt.Printf("Error: %s is missing.\n", f)
+			return 1
+		}
+	}
+	os.Chmod(key, 0o600)
+	certPub, _ := sh.C("openssl", "x509", "-noout", "-pubkey", "-in", cert).NoErr().Out()
+	keyPub, _ := sh.C("openssl", "pkey", "-pubout", "-in", key).NoErr().Out()
+	if certPub == "" || certPub != keyPub {
+		fmt.Println("Error: the certificate and key in " + s.hostfsTLSDir + " don't match.")
+		return 1
+	}
+	return s.applyCustom()
+}
+
+func (s *sslJob) applyCustom() int {
 	// 4. update caddyfile
 	already := false
 	for _, l := range conf.Lines(s.configFile) {

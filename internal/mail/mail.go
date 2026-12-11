@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 25.09.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -160,7 +160,7 @@ func UserAddress(username string) string {
 	if !safeUser.MatchString(username) {
 		return ""
 	}
-	return db.Value("SELECT email FROM users WHERE username = '" + username + "' LIMIT 1")
+	return db.Value("SELECT email FROM users WHERE username = '" + db.Escape(username) + "' LIMIT 1")
 }
 
 // WantsNotification is true unless the user has key=0 in notifications.yaml

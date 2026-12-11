@@ -4,7 +4,7 @@
 // Usage: opencli files-fix_permissions <USERNAME|--all> [PATH] [--debug]
 // Author: Stefan Pejcic
 // Created: 15.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -215,15 +215,8 @@ func fixMappedGid(container, uid string) string {
 
 // fixChmodWalk is find . -type f|d -execdir chmod -h <mode> inside the checked dir, true when nothing failed
 func fixChmodWalk(root, dir string, dirs bool, mode fs.FileMode, verbose bool) bool {
-	real, err := tenantfs.Resolve(root, dir)
-	if err != nil {
-		return false
-	}
-	// --debug wants chmod's own -v lines
-	if verbose && dirs {
-		return sh.C("find", ".", "-type", "d", "-execdir", "chmod", "-h", "-v", strconv.FormatInt(int64(mode), 8), "{}", "+").Dir(real).Run() == nil
-	}
-	r, err := os.OpenRoot(real)
+	// the handle is pinned inside the volume, so a folder swapped for a symlink mid-walk can't take chmod elsewhere
+	r, err := tenantfs.OpenDir(root, dir)
 	if err != nil {
 		return false
 	}
@@ -248,10 +241,28 @@ func fixChmodWalk(root, dir string, dirs bool, mode fs.FileMode, verbose bool) b
 		}
 		if r.Chmod(p, m) != nil {
 			ok = false
+		} else if verbose && dirs && st.Mode() != m {
+			// --debug printed chmod -v lines
+			fmt.Printf("mode of './%s' changed from %04o (%s) to %04o (%s)\n", p, uint32(st.Mode().Perm())|specialBits(st.Mode()), st.Mode().Perm().String()[1:], uint32(m.Perm())|specialBits(m), m.Perm().String()[1:])
 		}
 		return nil
 	})
 	return ok
+}
+
+// specialBits turns setuid/setgid/sticky into their octal digit
+func specialBits(m fs.FileMode) uint32 {
+	var b uint32
+	if m&fs.ModeSetuid != 0 {
+		b |= 0o4000
+	}
+	if m&fs.ModeSetgid != 0 {
+		b |= 0o2000
+	}
+	if m&fs.ModeSticky != 0 {
+		b |= 0o1000
+	}
+	return b
 }
 
 // fixFTP returns the status of the last command like the function did
@@ -288,21 +299,5 @@ func fixFTP(user, uid string) bool {
 	if !found {
 		return true
 	}
-	ok := true
-	m := syscall.Umask(0)
-	syscall.Umask(m)
-	home := "/home/" + user
-	for _, p := range []string{home, home + "/docker-data", home + "/docker-data/volumes", home + "/docker-data/volumes/" + user + "_html_data", base} {
-		st, err := os.Stat(p)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "chmod: cannot access '%s': No such file or directory\n", p)
-			ok = false
-			continue
-		}
-		if err := os.Chmod(p, st.Mode()|fs.FileMode(0o555&^m)); err != nil {
-			fmt.Fprintf(os.Stderr, "chmod: changing permissions of '%s': %v\n", p, err)
-			ok = false
-		}
-	}
-	return ok
+	return tenantfs.HomeForFTP(user)
 }

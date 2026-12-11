@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 21.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -72,17 +72,35 @@ func Resolve(root, dir string) (string, error) {
 	return real, nil
 }
 
-// open pins root and returns dir relative to it, the os.Root refuses anything that escapes
+// open pins root and walks to dir through it, a folder swapped for a symlink after the check still can't lead outside root
 func open(root, dir string) (*os.Root, string, error) {
 	real, err := Resolve(root, dir)
 	if err != nil {
 		return nil, "", err
 	}
-	r, err := os.OpenRoot(real)
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, "", err
+	}
+	top, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, "", err
+	}
+	if real == realRoot {
+		return top, ".", nil
+	}
+	defer top.Close()
+	r, err := top.OpenRoot(strings.TrimPrefix(real, realRoot+"/"))
 	if err != nil {
 		return nil, "", err
 	}
 	return r, ".", nil
+}
+
+// OpenDir returns a handle on dir that can't leave root, use it instead of Resolve when acting on the folder
+func OpenDir(root, dir string) (*os.Root, error) {
+	r, _, err := open(root, dir)
+	return r, err
 }
 
 func owner(spec string) (int, int, error) {
@@ -500,4 +518,38 @@ func Append(root, file string, mode fs.FileMode, content []byte) error {
 	}
 	_, err = f.Write(content)
 	return err
+}
+
+// HomeForFTP lets the account's FTP users (their group is the account's uid) reach html_data, and keeps everyone else out of the home
+func HomeForFTP(ctx string) bool {
+	home := "/home/" + ctx
+	st, err := os.Lstat(home)
+	if err != nil || !st.IsDir() {
+		return false
+	}
+	s, _ := st.Sys().(*syscall.Stat_t)
+	// a home whose group isn't the account's own can't go private, the FTP group wouldn't get in anymore
+	private := s != nil && s.Gid == s.Uid
+	ok := true
+	paths := []string{home, home + "/docker-data", home + "/docker-data/volumes", home + "/docker-data/volumes/" + ctx + "_html_data", Volume(ctx, "html_data")}
+	for i, p := range paths {
+		f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			ok = false
+			continue
+		}
+		if st, err := f.Stat(); err == nil {
+			m := st.Mode() | 0o050
+			if !private {
+				m |= 0o005
+			} else if i == 0 {
+				m &^= 0o007
+			}
+			if f.Chmod(m&(fs.ModePerm|fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)) != nil {
+				ok = false
+			}
+		}
+		f.Close()
+	}
+	return ok
 }

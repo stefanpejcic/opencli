@@ -4,7 +4,7 @@
 // Usage: imported by the useracct commands
 // Author: Stefan Pejcic
 // Created: 20.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -521,7 +521,8 @@ func awkInsert(tsv, header, format string, n int) string {
 		args := make([]any, n)
 		for i := range args {
 			if i < len(f) {
-				args[i] = f[i]
+				// mariadb -s already escapes \\, tabs and newlines the way a SQL string wants, only quotes are left
+				args[i] = strings.ReplaceAll(f[i], "'", `\'`)
 			} else {
 				args[i] = ""
 			}

@@ -4,7 +4,7 @@
 // Usage: opencli user-add <USERNAME> <PASSWORD|generate> <EMAIL> "<PLAN_NAME>" [--send-email] [--debug] [--webserver="<nginx|apache|openresty|openlitespeed|litespeed|varnish+nginx|varnish+apache|varnish+openresty|varnish+openlitespeed>"] [--sql=<mysql|mariadb>] [--reseller=<RESELLER_USERNAME>] [--private-note="this user.."] [--no-sentinel]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 05.12.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -524,6 +524,12 @@ mount_program = "/usr/bin/fuse-overlayfs"
 
 	chmodR(home, 0o755)
 	chownName(home, j.username)
+	// other accounts' FTP users run with their own group, so they can't get into this home
+	if st, err := os.Stat(home); err == nil {
+		if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Gid == s.Uid {
+			os.Chmod(home, 0o750)
+		}
+	}
 
 	j.fixPastaSelinux()
 

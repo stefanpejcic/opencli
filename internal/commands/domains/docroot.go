@@ -4,7 +4,7 @@
 // Usage: opencli domains-docroot <DOMAIN_NAME> [update <DOCROOT>] [--debug]
 // Author: Stefan Pejcic
 // Created: 10.02.2025
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -103,7 +103,7 @@ func docroot(rawArgs []string) int {
 
 	switch {
 	case domain != "" && action == "":
-		out, _ := db.Plain("SELECT docroot FROM domains WHERE domain_url = '"+domain+"';", "-N", "-B").Out()
+		out, _ := db.Plain("SELECT docroot FROM domains WHERE domain_url = '"+db.Escape(domain)+"';", "-N", "-B").Out()
 		if out == "" {
 			fmt.Printf("Docroot not found for domain: %s - does the domain exist? run: opencli domains-whoowns %s\n", domain, domain)
 		} else {
@@ -135,7 +135,7 @@ func docrootUpdate(domain, newDocroot string, log func(string)) int {
 	}
 	log("User " + user + " owns domain " + domain)
 
-	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+user+"';", "-s").Out()
+	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+db.Escape(user)+"';", "-s").Out()
 	userID := awkField(info, 1)
 	context := awkField(info, 2)
 	if userID == "" {

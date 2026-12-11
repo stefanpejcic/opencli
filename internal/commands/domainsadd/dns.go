@@ -4,7 +4,7 @@
 // Usage: opencli domains-dns <reconfig|check|reload|show|list|create|delete|default|count|config|start|restart|hard-restart|stop> [DOMAIN] [-y]
 // Author: Stefan Pejcic
 // Created: 31.08.2024
-// Last Modified: 20.11.2026
+// Last Modified: 11.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -370,7 +370,7 @@ func (d *dnsJob) addSubdomains(apex string) {
 		fmt.Println("Zone file not found: " + zone)
 		return
 	}
-	out, _ := db.Plain("SELECT domain_url FROM domains WHERE domain_url LIKE '%."+apex+"';", "-N", "-s").Out()
+	out, _ := db.Plain("SELECT domain_url FROM domains WHERE domain_url LIKE '%."+db.Escape(apex)+"';", "-N", "-s").Out()
 	subs := strings.Fields(out)
 	if len(subs) == 0 {
 		fmt.Println("No subdomains found for " + apex)
