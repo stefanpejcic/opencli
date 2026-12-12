@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 30.11.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -75,10 +75,13 @@ const (
 	lockFileForRatelimit      = "/tmp/sentinel.ratelimit"
 	lockFileForMailReport     = "/var/lib/openpanel/sentinel.mail_report"
 	lockFileForRBL            = "/var/lib/openpanel/sentinel.rbl"
+	lockFileForRBLDomains     = "/var/lib/openpanel/sentinel.rbl_domains"
 	// one blocklist zone per line, admins can add or drop lists here
 	rblListFile = "/etc/openpanel/openadmin/config/rbl.txt"
 	// one JSON per day with the result, OpenAdmin's daily summary reads these
-	rblDataDir        = "/var/lib/openpanel/rbl"
+	rblDataDir = "/var/lib/openpanel/rbl"
+	// same per day JSON for the domain blocklist check
+	rblDomainsDataDir = "/var/lib/openpanel/rbl-domains"
 	ratelimitCheckHrs = 6
 	startupStagger    = 2    // seconds between user starts on boot
 	mysqlIdleGrace    = 7200 // mysql of an account this old with no databases gets stopped
@@ -399,6 +402,7 @@ func sentinel(args []string) int {
 		{"check_mail_queue", (*run).checkMailQueue},
 		{"check_mail_report", (*run).checkMailReport},
 		{"check_rbl", (*run).checkRBL},
+		{"check_domain_blocklists", (*run).checkDomainBlocklists},
 		{"check_smtp_block", (*run).checkSMTPBlock},
 		{"check_license_expiry", (*run).checkLicenseExpiry},
 	}
