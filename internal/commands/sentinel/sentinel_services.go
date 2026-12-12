@@ -257,10 +257,10 @@ func composeUp(svc string, secs int) error {
 	return tmo(secs, "podman-compose", "up", "-d", svc).Dir("/root").Quiet().Run()
 }
 
-// recreating openpanel needs clamav and phpmyadmin removed, only the ones that were running come back
+// recreating openpanel needs clamav and the database client (phpmyadmin or gavran) removed, only the ones that were running come back
 func openpanelRecreate() {
 	var running []string
-	for _, svc := range []string{"clamav", "phpmyadmin"} {
+	for _, svc := range []string{"clamav", "phpmyadmin", "gavran"} {
 		if sh.C("podman", "inspect", "--format", "{{.State.Running}}", svc).NoErr().Str() == "true" {
 			running = append(running, svc)
 		}
@@ -413,20 +413,21 @@ func (r *run) dockerContainersStatus(svc, title string) {
 			r.println("  - DNS module not enabled; bind9 not starting.")
 			r.resolveNotification(title, false)
 		}
-	case "phpmyadmin":
+	case "phpmyadmin", "gavran":
+		// gavran runs in phpmyadmin's place when the admin picked it, under the same module
 		if strings.Contains(modules, "phpmyadmin") {
 			if globAny("/home/*/sockets/mysqld/mysqld.sock") {
-				rmContainer("phpmyadmin")
-				composeUp("phpmyadmin", 120)
+				rmContainer(svc)
+				composeUp(svc, 120)
 				r.dockerCheckAfterRestart(svc, title, "")
 			} else {
 				r.warn--
-				r.println("  - No mysql/mariadb services yet; phpmyadmin not needed.")
+				r.println("  - No mysql/mariadb services yet; " + svc + " not needed.")
 				r.resolveNotification(title, false)
 			}
 		} else {
 			r.warn--
-			r.println("  - phpmyadmin module not enabled; phpmyadmin not starting.")
+			r.println("  - phpmyadmin module not enabled; " + svc + " not starting.")
 			r.resolveNotification(title, false)
 		}
 	case "caddy":
@@ -605,7 +606,7 @@ func (r *run) redisDockerContainerStatus() {
 
 func (r *run) checkServices() {
 	// "docker" kept as an accepted alias for "podman" so existing services= ini entries from before the podman migration keep working
-	for _, svc := range []string{"caddy", "csf", "admin", "docker", "podman", "mysql", "panel", "phpmyadmin", "named"} {
+	for _, svc := range []string{"caddy", "csf", "admin", "docker", "podman", "mysql", "panel", "phpmyadmin", "gavran", "named"} {
 		if !strings.Contains(","+services+",", ","+svc+",") {
 			continue
 		}
@@ -614,6 +615,8 @@ func (r *run) checkServices() {
 			r.dockerContainersStatus("caddy", "Caddy not active — websites down!")
 		case "phpmyadmin":
 			r.dockerContainersStatus("phpmyadmin", "phpmyadmin not active — users can not access databases!")
+		case "gavran":
+			r.dockerContainersStatus("gavran", "Gavran not active — users can not access databases!")
 		case "csf":
 			r.checkServiceStatus("csf", "CSF Firewall not active — server unprotected!")
 		case "admin":
