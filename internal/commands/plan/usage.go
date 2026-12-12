@@ -43,7 +43,7 @@ func init() {
 		Name:  "plan-usage",
 		Desc:  "Display all users that are currently using the plan.",
 		Usage: "opencli plan-usage <PLAN_NAME> [--json]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/plan/",
 		Run:   usage,
 	})
 }

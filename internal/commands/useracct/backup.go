@@ -56,7 +56,7 @@ func init() {
 		Name:  "user-backup",
 		Desc:  "Creates a full account .tar.gz backup of a single OpenPanel user account.",
 		Usage: "opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/user/",
 		Run:   backup,
 	})
 }

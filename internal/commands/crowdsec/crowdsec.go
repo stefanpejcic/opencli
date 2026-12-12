@@ -51,7 +51,7 @@ func init() {
 		Name:  "crowdsec",
 		Desc:  "Install and manage CrowdSec (IP reputation and blocking).",
 		Usage: "opencli crowdsec [status|install|uninstall|start|stop|sharing|refresh] [--json]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/crowdsec/",
 		Run:   crowdsec,
 	})
 }

@@ -59,7 +59,7 @@ func init() {
 		Name:  "user-restore",
 		Desc:  "Restores a single OpenPanel user account from a full account .tar.gz backup.",
 		Usage: "opencli user-restore --file <ARCHIVE> [--force] [--new-username=NAME] [--reseller=NAME] [--quiet] [--temp-dir=<PATH> ]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/user/",
 		Run:   restore,
 	})
 }

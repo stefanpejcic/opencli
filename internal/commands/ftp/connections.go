@@ -43,7 +43,7 @@ func init() {
 		Name:  "ftp-connections",
 		Desc:  "Display all active FTP connections, or only those for domains owned by an OpenPanel user.",
 		Usage: "opencli ftp-connections [OPENPANEL_USERNAME]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   connections,
 	})
 }

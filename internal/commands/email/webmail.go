@@ -48,7 +48,7 @@ func init() {
 		Name:  "email-webmail",
 		Desc:  "Display or update the domain used for accessing webmail, or switch the webmail client.",
 		Usage: "opencli email-webmail [--debug] [domain <domain>] [client [roundcube|golub]]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/email/",
 		Run:   webmail,
 	})
 }

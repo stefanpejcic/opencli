@@ -47,7 +47,7 @@ func init() {
 		Name:  "imunify",
 		Desc:  "Install and manage ImunifyAV service.",
 		Usage: "opencli imunify [status|start|stop|install|update|uninstall|hook]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/imunify/",
 		Run:   imunify,
 	})
 }

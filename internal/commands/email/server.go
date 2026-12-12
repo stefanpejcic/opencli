@@ -56,7 +56,7 @@ func init() {
 		Name:  "email-server",
 		Desc:  "Manage mailserver",
 		Usage: "opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/email/",
 		Run:   server,
 	})
 }

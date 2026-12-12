@@ -43,7 +43,7 @@ func init() {
 		Name:  "user-email",
 		Desc:  "Change email for user",
 		Usage: "opencli user-email <USERNAME> <NEW_EMAIL>",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/user/",
 		Run:   email,
 	})
 }

@@ -44,7 +44,7 @@ func init() {
 		Name:  "email-default_sync",
 		Desc:  "Writes the default (catch-all) email addresses to docker-mailserver's postfix-regexp.cf.",
 		Usage: "opencli email-default_sync",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/email/",
 		Run:   defaultSync,
 	})
 }

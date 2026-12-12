@@ -41,7 +41,7 @@ func init() {
 		Name:  "ftp-logs",
 		Desc:  "View the FTP server log",
 		Usage: "opencli ftp-logs",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   logs,
 	})
 }

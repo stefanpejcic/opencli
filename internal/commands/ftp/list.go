@@ -46,7 +46,7 @@ func init() {
 		Name:  "ftp-list",
 		Desc:  "List FTP sub-users for openpanel user.",
 		Usage: "opencli ftp-list [OPENPANEL_USERNAME] [--json]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   list,
 	})
 }

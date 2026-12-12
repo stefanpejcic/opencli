@@ -46,7 +46,7 @@ func init() {
 		Name:  "ftp-quota",
 		Desc:  "Show or set the disk quota for an FTP sub-user.",
 		Usage: "opencli ftp-quota <username> [<quota>] <openpanel_username> [--debug]",
-		Docs:  "https://docs.openpanel.com/",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   quota,
 	})
 }

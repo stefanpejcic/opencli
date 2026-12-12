@@ -42,7 +42,7 @@ func init() {
 		Name:  "ftp-password",
 		Desc:  "Change password for FTP sub-user of openpanel user.",
 		Usage: "opencli ftp-password <username> <new_password> <openpanel_username> [--debug]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   password,
 	})
 }

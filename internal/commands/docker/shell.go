@@ -47,7 +47,7 @@ func init() {
 		Name:  "docker",
 		Desc:  "Open an interactive shell inside a system or user container, picking the user and container via fzf if not given.",
 		Usage: "opencli docker [<user> [<container>]]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/docker/",
 		Run:   shell,
 	})
 }

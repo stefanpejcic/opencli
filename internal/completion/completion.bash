@@ -1,6 +1,6 @@
 # Description: Bash tab-completion for the opencli command
 # Usage: source this file (completion.bash), or install it to /etc/bash_completion.d/opencli
-# Docs: https://docs.openpanel.com
+# Docs: https://openpanel.com/docs/opencli/
 
 _opencli_scripts_dir="/usr/local/opencli"
 _opencli_mysql_defaults="/etc/my.cnf"

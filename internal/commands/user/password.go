@@ -48,7 +48,7 @@ func init() {
 		Name:  "user-password",
 		Desc:  "Reset password for a user.",
 		Usage: "opencli user-password <USERNAME> <NEW_PASSWORD | random>",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/user/",
 		Run:   password,
 	})
 }

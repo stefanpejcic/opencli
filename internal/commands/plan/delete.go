@@ -44,7 +44,7 @@ func init() {
 		Name:  "plan-delete",
 		Desc:  "Delete hosting plan",
 		Usage: "opencli plan-delete <PLAN_NAME> [--json]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/plan/",
 		Run:   del,
 	})
 }

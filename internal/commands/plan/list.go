@@ -44,7 +44,7 @@ func init() {
 		Name:  "plan-list",
 		Desc:  "Display all plans: id, name, description, limits..",
 		Usage: "opencli plan-list [--json]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/plan/",
 		Run:   list,
 	})
 }

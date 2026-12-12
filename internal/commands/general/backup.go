@@ -46,7 +46,7 @@ func init() {
 		Name:  "backup",
 		Desc:  "Backs up (and restores) OpenPanel/OpenAdmin SYSTEM AND USER",
 		Usage: "opencli backup [--restore <ARCHIVE>] [--quiet]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/backup/",
 		Run:   backup,
 	})
 }

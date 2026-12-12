@@ -53,7 +53,7 @@ func init() {
 		Name:  "user-list",
 		Desc:  "Display all users: id, username, email, plan, registered date,",
 		Usage: "opencli user-list [--json] [--total] [--quota]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/user/",
 		Run:   list,
 	})
 }

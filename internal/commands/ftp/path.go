@@ -44,7 +44,7 @@ func init() {
 		Name:  "ftp-path",
 		Desc:  "Change FTP path for a user.",
 		Usage: "opencli ftp-path <username> <path> <openpanel_username> [--debug]",
-		Docs:  "https://docs.openpanel.com/",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   path,
 	})
 }

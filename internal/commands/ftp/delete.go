@@ -44,7 +44,7 @@ func init() {
 		Name:  "ftp-delete",
 		Desc:  "Delete FTP sub-user for openpanel user.",
 		Usage: "opencli ftp-delete <username> <openpanel_username> [--debug]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   del,
 	})
 }

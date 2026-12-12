@@ -48,7 +48,7 @@ func init() {
 		Name:  "ftp-add",
 		Desc:  "Create FTP sub-user for openpanel user.",
 		Usage: "opencli ftp-add <NEW_USERNAME> <NEW_PASSWORD> <FOLDER> <OPENPANEL_USERNAME> [--quota=<MB>] [--debug]",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/ftp/",
 		Run:   add,
 	})
 }

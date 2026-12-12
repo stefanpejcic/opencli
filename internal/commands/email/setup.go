@@ -51,7 +51,7 @@ func init() {
 		Name:  "email-setup",
 		Desc:  "Setup email addresses, forwarders, filters..",
 		Usage: "opencli email-setup <COMMAND> <ATTRIBUTES>",
-		Docs:  "https://docs.openpanel.com",
+		Docs:  "https://openpanel.com/docs/opencli/email/",
 		Run:   setup,
 	})
 	cli.Register(&cli.Command{
