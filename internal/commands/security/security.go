@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/commands/security/security.go
-// Description: One status report for every security layer on the server, read by the OpenAdmin Security center.
+// Description: One status report for every security layer on the server.
 // Usage: opencli security status [--json]
 // Author: Stefan Pejcic
 // Created: 04.12.2026
