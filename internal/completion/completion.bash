@@ -233,7 +233,7 @@ _opencli_completions() {
                 return 0
                 ;;
             email-server)
-                COMPREPLY=( $(compgen -W "status config install start stop restart queue flush view unhold delete fail2ban ports logs login supervisor postfwd pflogsumm update-check update-packages versions" -- "$cur") )
+                COMPREPLY=( $(compgen -W "status config install start stop restart queue flush view unhold delete fail2ban fail2ban-ignore ports logs login supervisor postfwd pflogsumm update-check update-packages versions" -- "$cur") )
                 return 0
                 ;;
             update)

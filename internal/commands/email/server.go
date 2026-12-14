@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/email/server.go
 // Description: Manage mailserver
-// Usage: opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]
+// Usage: opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|fail2ban-ignore|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]
 // Author: Stefan Pejcic
 // Created: 18.08.2024
 // Last Modified: 10.12.2026
@@ -55,7 +55,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "email-server",
 		Desc:  "Manage mailserver",
-		Usage: "opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]",
+		Usage: "opencli email-server <status|config|install|uninstall|start|stop|restart|queue|flush|view|unhold|delete|fail2ban|fail2ban-ignore|ports|postconf|logs|login|supervisor|postfwd|pflogsumm|dkim|update-check|update-packages|versions> [args] [--debug]",
 		Docs:  "https://openpanel.com/docs/opencli/email/",
 		Run:   server,
 	})
@@ -243,6 +243,10 @@ func server(args []string) int {
 			fmt.Println("Error: Queue ID missing.")
 		} else {
 			srvExec(append([]string{"postsuper"}, flagEach("-d", rest)...)...).Run()
+		}
+	case a1 == "fail2ban-ignore":
+		if !srvFail2banIgnore(true) {
+			return 1
 		}
 	case strings.HasPrefix(a1, "fail"):
 		srvExec(append([]string{"fail2ban"}, rest...)...).Run()
@@ -849,6 +853,7 @@ func srvStart() bool {
 		return false
 	}
 	fmt.Println("MailServer started successfully.")
+	srvFail2banIgnore(false)
 	return true
 }
 
@@ -1221,6 +1226,7 @@ opencli email-server delete <queue id> [<queue id>]   Delete mail from queue
 opencli email-server delete ALL                       Delete all mails from queue
 opencli email-server fail2ban [<ban|unban> <IP>]      Interact with fail2ban
 opencli email-server fail2ban log                     Show fail2ban log
+opencli email-server fail2ban-ignore                  Never ban the mailserver's podman network, webmail logins come from its gateway
 opencli email-server ports                            Show published ports
 opencli email-server postconf                         Show postfix configuration
 opencli email-server logs [-f]                        Show logs. Use -f to 'follow' the logs
