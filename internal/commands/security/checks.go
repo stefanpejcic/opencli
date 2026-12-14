@@ -611,6 +611,7 @@ func rblServer() Layer {
 
 func osUpdates() Layer {
 	l := Layer{ID: "os_updates", Facts: map[string]any{}}
+	var pkgs, kernel []string
 	switch {
 	case sh.Has("dnf"):
 		// cached metadata first, the dnf-makecache timer keeps it fresh and a refresh on every check goes to the network
@@ -618,23 +619,27 @@ func osUpdates() Layer {
 		if err != nil {
 			out = sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Str()
 		}
-		l.Facts["security_updates"] = countAdvisories(out)
+		pkgs, kernel = splitDnfSecurity(out)
 		l.Facts["reboot_needed"] = sh.Has("needs-restarting") && sh.C("needs-restarting", "-r").Timeout(quick).Quiet().Code() == 1
 	case sh.Has("apt-get"):
-		out := sh.LowPrio("apt-get", "-s", "upgrade").Timeout(90 * time.Second).NoErr().Str()
-		n := 0
-		for _, line := range strings.Split(out, "\n") {
-			if strings.HasPrefix(line, "Inst ") && strings.Contains(line, "-security") {
-				n++
-			}
-		}
-		l.Facts["security_updates"] = n
+		// full-upgrade and not upgrade, a new kernel is a new package and plain upgrade never installs those
+		out := sh.LowPrio("apt-get", "-s", "full-upgrade").Timeout(90 * time.Second).NoErr().Str()
+		pkgs, kernel = splitAptSecurity(out)
 		l.Facts["reboot_needed"] = conf.Exists("/var/run/reboot-required")
 	default:
 		l.State = stMissing
 		return l
 	}
-	if l.Facts["security_updates"].(int) > 0 {
+	l.Facts["security_updates"] = len(pkgs)
+	l.Facts["kernel_updates"] = len(kernel)
+	if len(pkgs) > 5 {
+		pkgs = pkgs[:5]
+	}
+	l.Facts["packages"] = pkgs
+	if len(kernel) > 0 {
+		l.Facts["kernel_packages"] = kernel
+	}
+	if len(pkgs) > 0 {
 		l.State = stWarn
 	} else {
 		l.State = stOn
@@ -642,18 +647,62 @@ func osUpdates() Layer {
 	return l
 }
 
-// advisory ids like ALSA-2025:1234 or FEDORA-2025-1a2b, so dnf5's table header and notices don't count
-var advisoryRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]{4}[-:][0-9A-Za-z]+\s`)
+// kernelPkgRe matches kernel packages on Debian, Ubuntu and RHEL-likes, headers and tools are only needed for building so they don't count
+var kernelPkgRe = regexp.MustCompile(`^(linux-image-|linux-modules-|linux-generic|linux-virtual|linux-kvm|linux-aws|linux-azure|linux-gcp|linux-oracle|kernel$|kernel-core$|kernel-modules)`)
 
-func countAdvisories(s string) int {
-	n := 0
-	for _, line := range strings.Split(s, "\n") {
-		if advisoryRe.MatchString(strings.TrimSpace(line) + " ") {
-			n++
+// splitAptSecurity reads apt-get -s output, Inst lines from a -security pocket, kernel packages apart
+func splitAptSecurity(out string) (pkgs, kernel []string) {
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.HasPrefix(line, "Inst ") || !strings.Contains(line, "-security") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		if kernelPkgRe.MatchString(f[1]) {
+			kernel = append(kernel, f[1])
+		} else {
+			pkgs = append(pkgs, f[1])
 		}
 	}
-	return n
+	return pkgs, kernel
 }
+
+var dateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+
+// rpmNameRe takes the name off kernel-core-6.12.0-55.el10.x86_64
+var rpmNameRe = regexp.MustCompile(`^(.+?)-[0-9][^-]*-[^-]+$`)
+
+// splitDnfSecurity reads dnf updateinfo list --security, one advisory and package per line
+func splitDnfSecurity(out string) (pkgs, kernel []string) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if !advisoryRe.MatchString(line + " ") {
+			continue
+		}
+		// dnf4 ends with the package, dnf5 adds an issued date after it
+		f := strings.Fields(line)
+		pkg := f[len(f)-1]
+		if dateRe.MatchString(pkg) && len(f) > 2 {
+			pkg = f[len(f)-2]
+		}
+		name := strings.TrimSuffix(strings.TrimSuffix(pkg, ".x86_64"), ".aarch64")
+		name = strings.TrimSuffix(name, ".noarch")
+		if m := rpmNameRe.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		}
+		if kernelPkgRe.MatchString(name) {
+			kernel = append(kernel, pkg)
+		} else {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	return pkgs, kernel
+}
+
+// advisory ids like ALSA-2025:1234 or FEDORA-2025-1a2b, so dnf5's table header and notices don't count
+var advisoryRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]{4}[-:][0-9A-Za-z]+\s`)
 
 // sshEffective is what sshd really uses, a var so tests can make it fail
 var sshEffective = func() map[string]string {

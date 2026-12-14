@@ -254,10 +254,24 @@ func TestOSLayerEndOfSupport(t *testing.T) {
 	}
 }
 
-func TestCountAdvisoriesSkipsHeaders(t *testing.T) {
-	out := "Name           Type     Severity  Package   Issued\nALSA-2025:1234 security Important openssl-3 2025-01-01\nFEDORA-2025-1a2b3c Moderate/Sec. curl-8\nLast metadata expiration check: 0:01:00 ago\n"
-	if n := countAdvisories(out); n != 2 {
-		t.Fatalf("counted %d", n)
+func TestSplitDnfSecurity(t *testing.T) {
+	out := "Name           Type     Severity  Package   Issued\nALSA-2025:1234 security Important openssl-3.2.2-6.el10.x86_64 2025-01-01\nALSA-2025:2000 Important/Sec. kernel-core-6.12.0-55.el10.x86_64\nFEDORA-2025-1a2b3c Moderate/Sec. curl-8.9.1-2.fc41.x86_64\nLast metadata expiration check: 0:01:00 ago\n"
+	pkgs, kernel := splitDnfSecurity(out)
+	if strings.Join(pkgs, ",") != "openssl-3.2.2-6.el10.x86_64,curl-8.9.1-2.fc41.x86_64" || strings.Join(kernel, ",") != "kernel-core-6.12.0-55.el10.x86_64" {
+		t.Fatalf("pkgs %v kernel %v", pkgs, kernel)
+	}
+}
+
+func TestSplitAptSecurity(t *testing.T) {
+	out := "Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])\n" +
+		"Inst linux-image-6.8.0-60-generic (6.8.0-60.63 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])\n" +
+		"Inst linux-headers-6.8.0-60 (6.8.0-60.63 Ubuntu:24.04/noble-security [all])\n" +
+		"Inst vim [2:9.1.0016-1ubuntu7.7] (2:9.1.0016-1ubuntu7.8 Ubuntu:24.04/noble-updates [amd64])\n" +
+		"Conf libssl3t64 (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-security [amd64])\n"
+	pkgs, kernel := splitAptSecurity(out)
+	// headers are only for building modules, vim isn't a security update
+	if strings.Join(pkgs, ",") != "libssl3t64,linux-headers-6.8.0-60" || strings.Join(kernel, ",") != "linux-image-6.8.0-60-generic" {
+		t.Fatalf("pkgs %v kernel %v", pkgs, kernel)
 	}
 }
 
