@@ -252,11 +252,29 @@ func copyTree(src, dst string) error {
 			l, _ := os.Readlink(p)
 			os.Remove(target)
 			os.Symlink(l, target)
+		case sameFile(p, target):
+			// unchanged, a rewrite would only bump the mtime
+		case strings.HasSuffix(target, ".so"):
+			// php-fpm has the loaders (ionCube, Snuffleupagus) mapped, truncating one under it crashes PHP, so swap in a new inode
+			if copyFile(p, target+".new", false) == nil {
+				os.Rename(target+".new", target)
+			}
 		default:
 			copyFile(p, target, false)
 		}
 		return nil
 	})
+}
+
+func sameFile(a, b string) bool {
+	sa, err1 := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	if err1 != nil || err2 != nil || sa.Size() != sb.Size() {
+		return false
+	}
+	x, err1 := os.ReadFile(a)
+	y, err2 := os.ReadFile(b)
+	return err1 == nil && err2 == nil && string(x) == string(y)
 }
 
 func isDir(p string) bool  { st, err := os.Stat(p); return err == nil && st.IsDir() }
