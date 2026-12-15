@@ -1378,6 +1378,8 @@ func (u *updater) updateCaddy() bool {
 	out, err := sh.C("podman", "run", "--rm", "--network", "none",
 		"-v", "/etc/openpanel/caddy/Caddyfile:/etc/caddy/Caddyfile:ro",
 		"-v", "/etc/openpanel/caddy/:/etc/openpanel/caddy:ro",
+		// custom SSL certificates the Caddyfile loads, without them validate fails on every server that has one
+		"-v", "/etc/openpanel/caddy/ssl:/data/caddy/certificates:ro",
 		"-v", "/var/log/caddy/:/var/log/caddy/",
 		image, "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile").Timeout(120 * time.Second).Combined()
 	if err != nil {
