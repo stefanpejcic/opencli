@@ -298,8 +298,7 @@ func transfer(args []string) int {
 			t.finalSync = true
 			t.rsyncFiles()
 		}()
-		// suspend replaced the vhosts with its own page, visitors still arriving here go to the new server until dns catches up
-		// https://github.com/stefanpejcic/OpenPanel/issues/897
+		// suspend replaced the vhosts with its page, visitors still arriving go to the new server until DNS catches up (OpenPanel#897)
 		rp := regexp.MustCompile(`reverse_proxy (https?://)[^ ]+`)
 		for _, d := range liveDomains {
 			cfile := "/etc/openpanel/caddy/domains/" + d + ".conf"

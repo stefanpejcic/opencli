@@ -295,8 +295,7 @@ func (d *digest) mailUser(name string) {
 	if u == nil || u.New == 0 {
 		return
 	}
-	// notify_user=no: the admin still gets the digest, the account's counters are cleared as if it was mailed
-	// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+	// notify_user=no still sends the admin digest and clears the account's counters as if mailed, opencli#284
 	if !notifyUserOn() {
 		u.New, u.NewQ, u.NewR, u.Files = 0, 0, 0, nil
 		return

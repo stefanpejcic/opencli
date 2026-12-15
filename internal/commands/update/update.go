@@ -186,8 +186,7 @@ Multiple options can be combined and run in the order given.
 	cli.Exit(1)
 }
 
-// ---------------------- DOCKER IMAGE ---------------------- #
-// added in 1.7.42 to detect if custom image is used, read the first time it's needed
+// docker image, added in 1.7.42 to detect a custom image, read the first time it's needed
 func (u *updater) imageName() string {
 	if u.imageDone {
 		return u.image
@@ -501,8 +500,7 @@ func (u *updater) runVersionSpecificScript(version string) {
 func (u *updater) runUpdateImmediately(version string) int {
 	logDir := updatelog.Dir
 
-	// ---------------------- 1. PREPARATION
-	// older updates logged podman run lines with the db password, readable by everyone
+	// 1. preparation, older updates logged podman run lines with the db password readable by everyone
 	updatelog.Secure()
 	u.logFile = logDir + "/" + version + ".log"
 	if isFile(u.logFile) {
@@ -589,8 +587,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	// ---------------------- 8. RUN VERSION-SPECIFIC FILES IF EXIST
 	u.runVersionSpecificScriptsInRange(u.localVer, version)
 
-	// ---------------------- 9. REGENERATE LOGROTATE CONFIGS
-	// logrotate.d files are only written by server-logrotate, so its fixes never reach existing servers otherwise
+	// 9. regenerate logrotate configs, only server-logrotate writes them so fixes never reach existing servers otherwise
 	u.log("Regenerating logrotate configs")
 	if lf := u.logWriter(); lf != nil {
 		err := sh.Opencli("server-logrotate").Stdout(lf).Stderr(lf).Run()
@@ -644,9 +641,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	return 0
 }
 
-// waits up to a minute for the openpanel container to be running on the new image
-// pullImage pulls img into the store, printing podman's output and copying it to the update log when that can be opened.
-// Two tries, 10 minutes each: a slow mirror shouldn't fail the update, a pull that never succeeds must.
+// pullImage pulls img, prints podman's output and copies it to the update log, two tries of 10 minutes so a slow mirror doesn't fail the update
 func (u *updater) pullImage(img string) error {
 	var err error
 	for try := 1; try <= 2; try++ {
@@ -672,6 +667,7 @@ func (u *updater) pullImage(img string) error {
 	return fmt.Errorf("exit code %d", sh.Code(err))
 }
 
+// waits up to a minute for the openpanel container to run on the new image
 func (u *updater) verifyOpenpanelRunning(version string) {
 	state := ""
 	for i := 0; i < 30; i++ {
@@ -721,8 +717,7 @@ func (u *updater) verifyOpenadminRunning() {
 	}
 }
 
-// ---------------------- HELPER: RUNS AFTER DOWNLOADING NEW IMAGE ---------------------- #
-// keep is the image just pulled: with --no-restart (OpenAdmin's Update now) no container runs it yet, so it would look unused and be removed
+// runs after the new image is downloaded, keep is that image since with --no-restart nothing runs it yet and it'd look unused
 func (u *updater) purgePreviousImages(keep string) {
 	u.info("Cleaning up old Podman images")
 	var all []string
@@ -1250,8 +1245,7 @@ func (u *updater) checkUpdate(force bool) {
 	}
 }
 
-// ---------------------- CONFIGURATION FILES FROM GITHUB ---------------------- #
-// downloads openpanel-configuration once per run and sets configSrc to the extracted repo
+// configuration files from GitHub, downloads openpanel-configuration once per run and sets configSrc to it
 func (u *updater) fetchConfigurationRepo() bool {
 	if u.configSrc != "" && isDir(u.configSrc) {
 		return true
@@ -1348,8 +1342,7 @@ func (u *updater) updatePhpmyadmin() bool {
 	return u.refreshRunningContainer("phpmyadmin")
 }
 
-// pulls a new image for the running caddy (same tag, e.g. caddy-coraza:latest), validates the current Caddyfile with it and only then recreates caddy,
-// so a failed pull or a config the new caddy rejects leaves the old one running
+// pulls the same caddy tag, validates the Caddyfile with it and only then recreates, so a failed pull or rejected config keeps the old caddy running
 func (u *updater) updateCaddy() bool {
 	running := strings.Split(sh.C("podman", "ps", "--format", "{{.Names}}").Stderr(u.errw).Str(), "\n")
 	if !contains(running, "caddy") {

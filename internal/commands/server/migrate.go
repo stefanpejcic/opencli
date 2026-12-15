@@ -468,7 +468,7 @@ func (m *migration) restoreRunningContainersForAllUsers() {
 }
 
 func (m *migration) setupRemotePodmanForAllUsers() {
-	// context resolution is dynamic per user uid under podman -- nothing to register, no per-user AppArmor (that was rootlesskit, podman doesn't use it), no /run/user/* to rsync (ephemeral, recreated by systemd), and ~/.config/containers/*.conf already rides along with the home dir rsync elsewhere in this script
+	// podman resolves contexts per uid, nothing to register, no AppArmor or /run/user to copy, ~/.config/containers rides along with the home rsync
 	var b strings.Builder
 	for _, l := range conf.Lines("/etc/passwd") {
 		if migrateUIDRange(l) {
@@ -520,8 +520,7 @@ func (m *migration) restartServicesOnTarget() {
 	if rootServices == "" {
 		rootServices = "openpanel_mysql openpanel_redis openpanel bind9 caddy openadmin_ftp"
 	}
-	// the synced compose file changes the config hash, podman-compose then downs the whole stack itself and
-	// openpanel's removal can leave a storage-only container behind that blocks the name, so down + clean up first
+	// the synced compose changes the config hash and podman-compose then downs the stack and may leave a storage-only openpanel behind, so down and clean up first
 	script := `cd /root && podman-compose down >/dev/null 2>&1
 for d in /var/lib/containers/storage/overlay/*/merged; do
     mountpoint -q "$d" || [ -z "$(ls -A "$d" 2>/dev/null)" ] || rm -rf "$d"

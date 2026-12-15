@@ -564,8 +564,7 @@ func (j *addJob) mailTask(t addTask) {
 		os.Symlink(dir, mailData+"/_data/"+j.domain)
 		volume = "      - " + dir + ":/var/mail/" + j.domain + "/"
 	}
-	// volume dir must belong to the user, else rootless podman can't create the mail_data volume (backup container fails)
-	// chown the symlinks themselves, never the mail store they point to
+	// rootless podman can't create mail_data unless the volume dir is the user's, chown the symlinks only, never the mail store they point to
 	if uid, ok := statUID("/home/" + j.ctx); ok {
 		filepath.WalkDir(mailData, func(p string, _ fs.DirEntry, err error) error {
 			if err == nil {

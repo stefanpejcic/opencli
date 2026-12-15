@@ -260,7 +260,7 @@ func backup(args []string) int {
 		diskFree = free / 1024
 		b.log(fmt.Sprintf("  Source size  (~%d MB via %s)", diskEstimate, diskSource))
 		b.log(fmt.Sprintf("  Free at dest (~%d MB at %s)", diskFree, destDir))
-		// abort if free < 1/3 of source -- compressed archives typically reach 30-70% of source, so even a heavily compressed one would fill the disk
+		// abort below 1/3 of source free, archives usually end up 30-70% of the source
 		if free < usedKB/3 {
 			b.die(fmt.Sprintf("Not enough disk space. Source ~%d MB, free ~%d MB at %s. Aborting to avoid a partial archive.", diskEstimate, diskFree, filepath.Dir(archive)), 1)
 		}
@@ -360,8 +360,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		domainListStr = strings.Join(domains, " ")
 	}
 
-	// --- system user ---
-	// todo: fails in container, do we need it for restore?
+	// system user, TODO fails in the container, is it needed for restore?
 	b.log("Capturing system user (" + ctx + ") ...")
 	captureSystemUser(ctx, stage+"/system")
 

@@ -104,7 +104,7 @@ func (l *sqlLexer) space() {
 			l.i++
 			continue
 		}
-		// -- comment lines, like the sites.sql header
+		// -- comment lines like the sites.sql header
 		if strings.HasPrefix(l.s[l.i:], "--") {
 			if j := strings.IndexByte(l.s[l.i:], '\n'); j >= 0 {
 				l.i += j + 1

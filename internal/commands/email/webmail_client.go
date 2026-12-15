@@ -122,8 +122,7 @@ func setWebmailClient(name string) {
 	srvAppend(srvEnv, "WEBMAIL_CLIENT="+name)
 }
 
-// golubSyncRoundcube gives golub the hostname and TLS that roundcube uses, with its public IP pin
-// golub left on mailserver without TLS can't log in once dovecot has a certificate (#1421); only the factory values are changed
+// golubSyncRoundcube copies roundcube's hostname, TLS and IP pin to golub, left on mailserver without TLS it can't log in once dovecot has a cert (#1421), only factory values are changed
 func golubSyncRoundcube(file string) {
 	text := conf.Read(file)
 	val := func(key string) string {

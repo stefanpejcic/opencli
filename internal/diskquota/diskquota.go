@@ -60,8 +60,7 @@ var (
 	projectEnforced bool
 )
 
-// Mount is the filesystem the homes are on, / unless /home is a filesystem of its own,
-// the limits are set and read there
+// Mount is where the homes are, / unless /home is its own filesystem
 func Mount() string {
 	mountOnce.Do(func() {
 		out, _ := sh.C("findmnt", "-no", "TARGET", "-T", "/home").NoErr().Out()
@@ -93,9 +92,7 @@ func projectState() {
 // ProjectOn reports whether project quotas are counted on Mount()
 func ProjectOn() bool { projectState(); return projectOn }
 
-// Enforce turns enforcement of the counted project quotas on: with the ext4 quota feature
-// they are only counted unless the filesystem is mounted with prjquota, and that option is left out of
-// fstab because a filesystem without the project feature then fails to mount at all
+// Enforce turns on project quota enforcement, ext4 only counts them without prjquota, which isn't in fstab since a filesystem without the project feature then won't mount
 func Enforce() error {
 	projectState()
 	if !projectOn || projectEnforced {
@@ -195,10 +192,7 @@ func Tagged(dir string, id uint32) bool {
 	return err == nil && p == id && inherit
 }
 
-// Tag sets project id on dir and everything under it on the same filesystem,
-// directories also get the inherit flag so whatever is created later gets it too.
-// Symlinks and sockets can't be opened, they stay on project 0 (an inode each, no blocks worth counting).
-// Other mounts under it (overlay of a running container) are skipped, their files live in docker-data/ anyway.
+// Tag sets project id on dir and below on the same fs with inherit on dirs, symlinks and sockets stay on project 0, other mounts like a running container's overlay are skipped
 func Tag(dir string, id uint32) (tagged int, failed int, err error) {
 	var root syscall.Stat_t
 	if err := syscall.Lstat(dir, &root); err != nil {
@@ -248,10 +242,7 @@ func Tag(dir string, id uint32) (tagged int, failed int, err error) {
 	return tagged, failed, walkErr
 }
 
-// Set applies the limits (1K blocks, inodes, 0 is unlimited) to the account:
-// always as a user quota like before, and with project quotas on also on the
-// project of its home, which is tagged first when it isn't yet (new account,
-// restored or recreated home). The returned string says what was done.
+// Set applies the limits (1K blocks, inodes, 0 unlimited) as a user quota and with project quotas also on the home's project, tagging it first if needed, returns what it did
 func Set(username, blocks, inodes string) (string, error) {
 	if out, err := sh.C("setquota", "-u", username, blocks, blocks, inodes, inodes, Mount()).Combined(); err != nil {
 		return "", fmt.Errorf("setquota -u %s: %v %s", username, err, strings.TrimSpace(out))

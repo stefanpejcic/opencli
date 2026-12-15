@@ -298,10 +298,10 @@ var mcpFeatureOnlyModules = map[string]bool{
 // mcpSensitiveFeatures can take over the account or hand out a database login, a token only gets them when they're named
 var mcpSensitiveFeatures = map[string]bool{"account": true, "passkeys": true, "phpmyadmin": true, "twofa": true}
 
-// mcpLiveFeatures is what the panel itself allows the account: the feature file, the baseline, minus switched-off modules
-// mcpModuleEnabled is swapped in tests, which can't depend on the openpanel.config of the machine running them
+// mcpModuleEnabled is swapped in tests, they can't depend on this machine's openpanel.config
 var mcpModuleEnabled = conf.ModuleEnabled
 
+// mcpLiveFeatures is what the panel allows the account, the feature file and baseline minus switched-off modules
 func mcpLiveFeatures(fileFeatures []string) []string {
 	var out []string
 	for _, f := range append(append([]string{}, fileFeatures...), mcpBaselineFeatures...) {

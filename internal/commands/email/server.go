@@ -657,8 +657,7 @@ func srvOpenCSF(port string) {
 	srvDbg("Port " + port + " opened in CSF.")
 }
 
-// the mail server is named local.host when the panel has no hostname, and receivers score that HELO as spam, so a real
-// FQDN of this server takes its place in the compose file (OpenPanel#1456). A panel hostname set later still wins.
+// the mail server is local.host without a panel hostname and receivers score that HELO as spam, so put a real FQDN in compose (OpenPanel#1456), a later panel hostname still wins
 func srvHostnameFallback() {
 	h := srvServerFQDN()
 	if h == "" {
@@ -1022,8 +1021,7 @@ func srvCFSet(file, key, val string) {
 	}
 }
 
-// srvPostfwdComposeEnv puts our env vars in the postfwd service and drops the mailserver's depends_on postfwd, that one blocks recreating postfwd and postfix is fine without it (DUNNO)
-// returns the new compose and true when the postfwd env changed
+// srvPostfwdComposeEnv sets our env on postfwd and drops mailserver's depends_on postfwd since it blocks recreating postfwd and postfix is fine without it, true when the env changed
 func srvPostfwdComposeEnv(c string) (string, bool) {
 	lines := recLines(c)
 	var out []string

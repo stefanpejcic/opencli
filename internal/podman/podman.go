@@ -411,8 +411,7 @@ func UnlimitedSliceCeiling() (int, int, int) {
 	return cpu, ramMB * 80 / 100, ramMB * 90 / 100
 }
 
-// SwapProps lets the account swap only into zswap when the server runs it and systemd knows MemoryZSwapWriteback (256+), otherwise no swap at all so a full account can't saturate the disk
-// swap slots are shared and zero-filled pages take a slot without using RAM, so one account gets at most its own RAM limit and a quarter of the swap
+// SwapProps allows only zswap when the server has it and systemd knows MemoryZSwapWriteback (256+), else no swap, disk swap slots are shared so an account gets at most its RAM limit plus a quarter of swap
 func SwapProps(limitMB int) []string {
 	if !ZswapForAccounts() {
 		return []string{"MemorySwapMax=0"}

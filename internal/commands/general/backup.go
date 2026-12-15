@@ -58,7 +58,7 @@ const (
 	backupPrefix = "system-backup_"
 )
 
-// hand-picked config paths relative to /, so tar -C / restores with a plain tar -xzf -C / -- a path missing on this install is just skipped
+// config paths relative to / so tar -xzf -C / restores them, missing ones are skipped
 var backupPaths = []string{
 	"root/docker-compose.yml",
 	"root/.env",
@@ -67,7 +67,7 @@ var backupPaths = []string{
 	"usr/local/mail/openmail/.env",
 	"usr/local/mail/openmail/mailserver.env",
 	"etc/cron.d/openpanel",
-	// /etc/bind has the live named config and zone files -- etc/openpanel/bind9 below is just install-time templates
+	// live named config and zones, etc/openpanel/bind9 below is only install templates
 	"etc/bind",
 	"etc/openpanel/openadmin/config",
 	// openadmin/cluster is left out on purpose, it holds this server's cluster identity and restoring it elsewhere would clone it
@@ -133,7 +133,7 @@ func (b *backupRun) die(msg string) {
 	cli.Exit(1)
 }
 
-// writes one json-line summary to RUNS_FILE for OpenAdmin's Runs tab -- LOG_FILE above has the full detail
+// one JSON line per run in RUNS_FILE for OpenAdmin's Runs tab, LOG_FILE has the details
 func recordRun(action, status, archive, size string, duration int64, detail string) {
 	if size == "" {
 		size = "0"
@@ -245,7 +245,7 @@ func backupOld(dest string, days int) []string {
 	return out
 }
 
-// basename -- name, without the "." Go gives for an empty string
+// basename, without Go's "." for an empty string
 func shBasename(s string) string {
 	t := strings.TrimRight(s, "/")
 	if t == "" {

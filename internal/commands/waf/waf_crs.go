@@ -55,8 +55,7 @@ const pluginsDir = "/etc/openpanel/caddy/coreruleset-plugins"
 // official CRS rule exclusion plugins users can turn on per domain as app profiles in OpenPanel
 var crsPlugins = []string{"wordpress", "drupal", "nextcloud", "dokuwiki", "phpbb", "xenforo", "phpmyadmin"}
 
-// response leak rule sets for stacks we don't run (IIS) or only rarely host (Java, Ruby)
-// REQUEST-944 stays on, it is the only set that catches Log4Shell style payloads sent in a header
+// response leak sets for stacks we don't run (IIS) or rarely host (Java, Ruby), 944 stays since it's the only one catching Log4Shell style headers
 var unusedRulesets = []string{
 	"RESPONSE-952-DATA-LEAKAGES-JAVA",
 	"RESPONSE-954-DATA-LEAKAGES-IIS",

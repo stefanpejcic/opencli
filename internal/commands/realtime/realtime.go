@@ -79,8 +79,7 @@ type config struct {
 	ext      extSet
 	delay    time.Duration
 	excludes []string
-	// accounts get their own email about detections unless notify_user=no, both admin and user are notified by default
-	// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+	// accounts get their own detection email unless notify_user=no, opencli#284
 	notifyUser bool
 }
 
@@ -112,8 +111,7 @@ func loadConfig() config {
 	return c
 }
 
-// notifyUserOn reads notify_user on every call, the ImunifyAV hook sends digest emails from its own process
-// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+// read every call since the ImunifyAV hook sends digests from its own process
 func notifyUserOn() bool { return conf.Get(cfgFile, "notify_user") != "no" }
 
 func saveKey(key, value string) error {
@@ -203,8 +201,7 @@ func setAction(name string) int {
 	return 0
 }
 
-// setNotifyUser turns the account's own detection emails on or off, the admin notification is the realtime_scan switch in notifications.ini
-// https://github.com/stefanpejcic/opencli/pull/284#issuecomment-7379522117
+// setNotifyUser turns the account's own detection emails on or off, the admin one is realtime_scan in notifications.ini
 func setNotifyUser(v string) int {
 	if v != "yes" && v != "no" {
 		fmt.Println("Usage: opencli malware-realtime notify-user <yes|no>")

@@ -134,8 +134,7 @@ func hostsPublicIP() string {
 	return ip.String()
 }
 
-// hostsSampleNetns gives the network namespace of a few running user containers, that's where php connects from.
-// /proc/PID/ns/net works for podman 5 (pasta) and podman 4 (slirp4netns), whose netns files only exist in the user's mount namespace.
+// hostsSampleNetns is the netns of a few running user containers, where php connects from, /proc/PID/ns/net works for pasta and slirp4netns since their netns files only exist in the user's mount ns
 func hostsSampleNetns(max int) []string {
 	dirs, _ := filepath.Glob("/home/*")
 	sort.Strings(dirs)
@@ -183,8 +182,7 @@ func hostsPinnedNetns() bool {
 	return false
 }
 
-// hostsAddr picks the address the hostnames point at: 169.254.1.2 when it works from the users' netns, else the public ip.
-// With no running netns to test from it goes by the pasta config.
+// hostsAddr is 169.254.1.2 when it works from the users' netns, else the public ip, with nothing running to test from it goes by the pasta config
 func hostsAddr() string {
 	pub := hostsPublicIP()
 	candidates := []string{hostsHostAddr}
@@ -338,8 +336,7 @@ func hostsLiveContent(cur, addr string, names []string) string {
 	return strings.Join(out, "\n") + "\n"
 }
 
-// hostsLive rewrites /etc/hosts inside the user's running containers, podman bind mounts it read-write so no restart is needed.
-// It's written with cat > since sed -i would replace the bind mounted file. The next start builds it from base_hosts_file anyway.
+// hostsLive rewrites /etc/hosts in running containers, it's bind mounted rw so no restart, cat > since sed -i would replace the mounted file, next start rebuilds it anyway
 func hostsLive(user, addr string, names []string) {
 	if len(names) == 0 {
 		return

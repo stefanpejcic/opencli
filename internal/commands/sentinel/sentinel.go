@@ -359,8 +359,7 @@ func sentinel(args []string) int {
 	r.println("  Sentinel - OpenPanel server health monitor")
 	hr(r.out)
 
-	// an update restarts containers on purpose, so don't alert on it or recreate them mid-update
-	// locks older than 30min are stale, update.sh deletes those too
+	// an update restarts containers on purpose so don't alert or recreate mid-update, locks older than 30min are stale and update.sh deletes those too
 	if updateInProgress() {
 		r.printf("%s OpenPanel update in progress, skipping checks until it finishes.\n", cWarn)
 		hr(r.out)

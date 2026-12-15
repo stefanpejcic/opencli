@@ -126,8 +126,7 @@ func logrotate(args []string) int {
 		return 0
 	}
 
-	// maxsize not size, size next to daily/weekly is overridden by whichever comes last so the limit never applied
-	// ---------- CADDY ----------
+	// caddy, maxsize not size since size next to daily/weekly gets overridden and the limit never applied
 	caddyExisted := conf.IsFile("/etc/logrotate.d/caddy-logs")
 	conf.WriteInPlace("/etc/logrotate.d/caddy-logs", `/var/log/caddy/coraza_waf/*.log
 /var/log/caddy/domlogs/*/access.log {
@@ -151,8 +150,7 @@ func logrotate(args []string) int {
 	}
 	fmt.Println("Caddy log rotation configured.")
 
-	// ---------- SYSLOG ----------
-	// our own file from an older run is rewritten too, it had size instead of maxsize
+	// syslog, our own file from older runs gets rewritten too since it had size instead of maxsize
 	ownSyslog := conf.IsFile("/etc/logrotate.d/syslog") && strings.Contains(conf.Read("/etc/logrotate.d/syslog"), syslogMarker)
 	if ownSyslog || !grepR(regexp.MustCompile("/var/log/syslog"), false, "/etc/logrotate.conf", "/etc/logrotate.d/") {
 		conf.WriteInPlace("/etc/logrotate.d/syslog", `/var/log/syslog {
@@ -194,8 +192,7 @@ func logrotate(args []string) int {
 		os.Chmod("/etc/logrotate.d/lfd", 0o644)
 	}
 
-	// ---------- JOURNALD ----------
-	// container output goes to the journal as well, cap it unless the admin already set a limit
+	// journald, container output lands there too so cap it unless the admin already set a limit
 	if !grepR(regexp.MustCompile(`(?m)^SystemMaxUse=`), true, "/etc/systemd/journald.conf", "/etc/systemd/journald.conf.d/") {
 		os.MkdirAll("/etc/systemd/journald.conf.d", 0o755)
 		conf.WriteInPlace("/etc/systemd/journald.conf.d/openpanel.conf", "[Journal]\nSystemMaxUse=1G\n")

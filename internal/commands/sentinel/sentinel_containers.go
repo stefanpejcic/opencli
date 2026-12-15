@@ -245,8 +245,7 @@ func planConditionalContainers(u string) (needed, unneeded []string) {
 	if exists("/etc/openpanel/openpanel/core/users/" + u + "/admin.backups") {
 		backup = false
 	}
-	// https://github.com/stefanpejcic/OpenPanel/issues/1132
-	// docker-proxy goes first when starting and last when stopping, cron and backup talk to podman through it
+	// docker-proxy starts first and stops last, cron and backup talk to podman through it (OpenPanel#1132)
 	if cron || backup {
 		needed = append(needed, "docker-proxy")
 	}
@@ -660,8 +659,7 @@ var (
 	privateRe = regexp.MustCompile(`^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)`)
 )
 
-// FTP passive mode hands clients FTP_PASV_ADDRESS from /root/.env, so after a reboot on a new IP it's
-// rewritten and openadmin_ftp recreated (env is fixed at container create, a restart keeps the old one)
+// passive FTP hands out FTP_PASV_ADDRESS from /root/.env, after a reboot on a new IP rewrite it and recreate openadmin_ftp since env is fixed at create
 func (r *run) updateFTPPasvAddress() {
 	envFile := "/root/.env"
 	if !isFile(envFile) {

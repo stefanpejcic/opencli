@@ -61,8 +61,7 @@ _opencli_plan_ids() {
     _opencli_query "SELECT id FROM plans;"
 }
 
-# opencli user-backup writes to /home/<user>/docker-data/volumes/<user>_html_data/_data/_backups
-# by default (unless --output overrides it), as <user>_<timestamp>.tar.gz
+# user-backup writes <user>_<timestamp>.tar.gz to /home/<user>/docker-data/volumes/<user>_html_data/_data/_backups unless --output says otherwise
 _opencli_backup_archives() {
     local f
     for f in /home/*/docker-data/volumes/*_html_data/_data/_backups/*.tar.gz; do
@@ -76,8 +75,7 @@ _opencli_wp_secure_rules() {
     grep -oP '^\(\K[a-z0-9_]+' "$rules_file" | grep '^wp_manager_'
 }
 
-# mirrors what `opencli locale` (with no args) lists itself: the directory
-# names in the openpanel-translations repo, fetched live via the GitHub API
+# same list opencli locale prints, dir names in openpanel-translations from the GitHub API
 _opencli_available_locales() {
     command -v jq &>/dev/null || return
     curl -s --max-time 3 "https://api.github.com/repos/stefanpejcic/openpanel-translations/contents" 2>/dev/null \
@@ -115,8 +113,7 @@ _opencli_mysql_escape() {
     printf '%s' "$s"
 }
 
-# PHP versions are per-user: each user's docker-compose.yml only defines
-# php-fpm-N.N services for the versions actually available to them
+# PHP versions are per user, their docker-compose.yml only has php-fpm-N.N for the ones they get
 _opencli_php_versions_for_user() {
     local username="$1" compose="/home/${1}/docker-compose.yml"
     [[ -n "$username" && -f "$compose" ]] || return
@@ -131,8 +128,7 @@ _opencli_php_versions_for_domain() {
     [[ -n "$username" ]] && _opencli_php_versions_for_user "$username"
 }
 
-# plan names may contain spaces, so they can't go through compgen -W (which
-# word-splits its argument); match and quote them manually instead
+# plan names can have spaces and compgen -W word-splits, so match and quote them by hand
 _opencli_complete_plan_names() {
     local cur="$1" name
     while IFS= read -r name; do

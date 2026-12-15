@@ -60,8 +60,7 @@ func (v *varnishCtx) toggle(args ...string) {
 }
 
 func (v *varnishCtx) check(action string) {
-	// podman-compose ps takes no service name, so it always failed and enable reported a failure, status disabled;
-	// a varnish in a restart loop (VCL that doesn't compile, #1403) also has to count as not running
+	// podman-compose ps takes no service name so enable always reported failure, and a varnish in a restart loop (#1403) isn't running either
 	running := false
 	if action == "stop" {
 		running = podman.CtxIsRunning(v.ctx, "varnish")

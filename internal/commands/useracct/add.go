@@ -225,8 +225,7 @@ func add(args []string) int {
 			os.Chmod(home+"/"+f, 0o600)
 		}
 	}
-	// pma.php runs as www-data (uid/gid 33) in the shared phpmyadmin container and reads MYSQL_ROOT_PASSWORD from .env for autologin,
-	// with 600 it gets an empty password and loops between pma.php and index.php, so .env is 640 with group 33, still not readable by other accounts
+	// pma.php runs as uid/gid 33 and reads MYSQL_ROOT_PASSWORD from .env for autologin, 600 gave it nothing and it looped, so 640 with group 33, other accounts still can't read it
 	if conf.IsFile(home+"/.env") && os.Chown(home+"/.env", -1, 33) == nil {
 		os.Chmod(home+"/.env", 0o640)
 	}
@@ -252,8 +251,7 @@ func add(args []string) int {
 	j.notifySentinel()
 	j.updateResellerCount() // must run after saving user to db
 
-	// backup.env holds remote backup credentials, compose reads it as root so it stays root:root 0600 after the chown
-	// the chown -R also resets .env back to the user's group, so give it group 33 again or phpmyadmin autologin loops
+	// backup.env has remote backup credentials and compose reads it as root so it stays 0600 root, chown -R also resets .env's group so give it 33 again or pma autologin loops
 	chownName(home+"/", j.username)
 	if conf.IsFile(home+"/backup.env") && os.Lchown(home+"/backup.env", 0, 0) == nil {
 		os.Chmod(home+"/backup.env", 0o600)
@@ -578,8 +576,7 @@ func (j *addJob) testPodman() {
 				break
 			}
 		}
-		// a podman that couldn't read the shared store exits 125 and its socket gives up (trigger-limit-hit), so all this sees is
-		// "connection refused": every 5s fix the store again (a pull may still be running and rewrite it) and start the socket again
+		// a podman that can't read the shared store exits 125 and its socket hits trigger-limit, we only see connection refused, so every 5s fix the store again and restart the socket
 		if elapsed%5 == 4 {
 			j.log("Podman not answering yet, fixing shared store permissions and starting the socket again..")
 			podman.FixSharedPerms()

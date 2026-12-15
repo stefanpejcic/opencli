@@ -57,9 +57,7 @@ func varnishComposeUserRoot(text string) (string, bool) {
 	return text, false
 }
 
-// fixInPlace rewrites a file in an account's home through one fd opened with O_NOFOLLOW, so a symlink the account
-// puts in its place can't make root read or write another file; anything but a regular file with a single link is left alone.
-// Written in place: owner, mode and inode stay, default.vcl is bind mounted into varnish
+// fixInPlace edits a home file through one O_NOFOLLOW fd so an account symlink can't redirect root, only regular single-link files, in place so default.vcl stays bind mounted
 func fixInPlace(path string, fix func(string) (string, bool)) bool {
 	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -85,9 +83,7 @@ func fixInPlace(path string, fix func(string) (string, bool)) bool {
 	return f.Truncate(int64(len(out))) == nil
 }
 
-// RepairVarnish brings an account's varnish files up to what the current varnish image needs (#1403):
-// newer images run as user varnish, which can't write /etc/varnish/default.vcl, and reject return (miss) in vcl_hit
-// returns true when a file was changed, the varnish container then has to be recreated
+// RepairVarnish fixes files for the current varnish image (#1403), it runs as user varnish and rejects return (miss) in vcl_hit, true means recreate the container
 func RepairVarnish(ctx string) bool {
 	if isRoot(ctx) {
 		return false
@@ -102,8 +98,7 @@ func RepairVarnish(ctx string) bool {
 	return compose || vcl
 }
 
-// VarnishStable is true when varnish is running and didn't restart within a few seconds,
-// a container in a restart loop shows up in podman ps and inspects as running between attempts
+// VarnishStable is true when varnish runs and didn't restart within a few seconds, a restart loop looks running between attempts
 func VarnishStable(ctx string) bool {
 	sample := func() string {
 		return Ctx(ctx, "inspect", "-f", "{{.State.Running}} {{.RestartCount}}", "varnish").NoErr().Str()

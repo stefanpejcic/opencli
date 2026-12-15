@@ -172,8 +172,7 @@ func dockerLog(name string) string {
 	return s
 }
 
-// removes a storage-only leftover that still holds the container name, so podman-compose up can't create it
-// rm --storage refuses when the unmounted merged/ dir isn't empty, so clear the 0-byte bind mount stubs and empty dirs there and retry, never real files, never a mounted dir
+// removes a storage-only leftover holding the name, rm --storage refuses a non-empty merged/ so clear 0-byte bind stubs and empty dirs and retry, never real files or a mounted dir
 func (r *run) rmStorageLeftover(name string) bool {
 	id := ""
 	// --filter name is ignored for storage-only rows, so match the name ourselves

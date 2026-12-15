@@ -866,8 +866,7 @@ func (s *speed) timings() int {
 		s.addFinding("0", "2", "OPcache is turned off for this site (.user.ini).", fix)
 	}
 
-	// dns, severity 4 so it always comes first: nothing else matters if visitors don't reach the server
-	// lead sentence depends on whether the site answers locally
+	// dns has severity 4 so it comes first, nothing matters if visitors can't reach the server, the lead depends on whether the site answers locally
 	dnsLead := "DNS is the issue"
 	if caddyMs != "" && s.code["caddy"] == "200" {
 		dnsLead = fmt.Sprintf("The site itself loads fine on this server (%s ms through Caddy), but DNS is the issue", caddyMs)

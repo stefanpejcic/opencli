@@ -433,8 +433,7 @@ func (r *restoreJob) checkDiskExtract() {
 	}
 }
 
-// sanitizeWork drops what an archive made by hand could use against the server: device nodes, fifos and sockets anywhere,
-// and symlinks outside homedir/, every other file restore copies into /etc, /var or the mailserver
+// sanitizeWork drops device nodes, fifos, sockets and symlinks outside homedir/ from a hand-made archive, restore copies everything else into /etc, /var or the mailserver
 func (r *restoreJob) sanitizeWork() {
 	removed := 0
 	filepath.WalkDir(r.work, func(p string, d fs.DirEntry, err error) error {

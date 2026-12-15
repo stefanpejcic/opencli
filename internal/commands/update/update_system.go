@@ -54,8 +54,7 @@ func ctxTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 
 func deadline(ctx context.Context) time.Time { t, _ := ctx.Deadline(); return t }
 
-// ---------------------- HELPERS USED IN MAJOR UPDATES ONLY ---------------------- #
-// the bash version ran this in $(), so an unsupported distro only printed the error and went on with ""
+// helpers for major updates only, the bash version ran this in $() so an unsupported distro only printed the error and went on with ""
 func (u *updater) detectSystem() string {
 	switch {
 	case sh.Has("apt"):

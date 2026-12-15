@@ -306,8 +306,7 @@ func (l *lic) manageVolumes(enable bool) bool {
 	return changed
 }
 
-// restartServices recreates the openpanel container and restarts OpenAdmin. --no-restart (OpenAdmin saving the key, which can't
-// restart itself mid-request) skips only OpenAdmin: new mounts exist only in a recreated container, podman restart keeps the old ones
+// recreates openpanel and restarts OpenAdmin, --no-restart skips OpenAdmin since it can't restart mid-request, new mounts need a recreate since podman restart keeps the old ones
 func (l *lic) restartServices(volumesChanged bool) {
 	recreate := func() {
 		if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {

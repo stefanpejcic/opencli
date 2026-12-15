@@ -252,8 +252,7 @@ func status() {
 	}
 }
 
-// https://github.com/stefanpejcic/OpenPanel/issues/993
-// TODO: remove after 1.8+
+// TODO remove after 1.8+, OpenPanel#993
 func ensureTOTP() {
 	if !conf.IsFile(dbFile) {
 		return

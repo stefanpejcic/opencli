@@ -207,8 +207,7 @@ func (s *sslJob) getUserContext() {
 	}
 }
 
-// removeCustomFiles drops the pasted cert once the domain is back on Caddy's own certs, anything that
-// looks up a hostname's cert (OpenPanel, OpenAdmin, mailserver) prefers a custom one when its files exist
+// removeCustomFiles drops the pasted cert once the domain is back on Caddy's certs, OpenPanel, OpenAdmin and the mailserver prefer a custom one while its files exist
 func (s *sslJob) removeCustomFiles() {
 	os.Remove(s.hostfsTLSDir + "/fullchain.pem")
 	os.Remove(s.hostfsTLSDir + "/key.pem")

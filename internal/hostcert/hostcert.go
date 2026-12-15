@@ -18,9 +18,7 @@ type Cert struct {
 	Kind     string // "custom" or "letsencrypt"
 }
 
-// Candidates lists the cert/key pairs for host in lookup order: a custom cert
-// (opencli domains-ssl custom and OpenAdmin write fullchain.pem/key.pem, older
-// guides used <host>.crt/<host>.key) wins over the one Let's Encrypt issued
+// Candidates lists cert/key pairs for host in lookup order, custom fullchain.pem/key.pem or older <host>.crt/.key beats Let's Encrypt
 func Candidates(host string) []Cert {
 	custom := filepath.Join(Dir, "custom", host)
 	return []Cert{

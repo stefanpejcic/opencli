@@ -141,8 +141,7 @@ func (d *daily) user(username string) int {
 		fmt.Printf("  Could not build the summary for %s.\n", username)
 		return 1
 	}
-	// every account's summary is saved for OpenAdmin, allowed is whether the user sees it (Summary in the plan), so only those get the email
-	// an older panel leaves out generated and only builds for allowed users
+	// every summary is saved for OpenAdmin, allowed is whether the plan includes Summary so only those get mail, an older panel leaves generated out and builds only allowed ones
 	allowed := jqStr(o, "allowed") == "true"
 	if jqStr(o, "generated") != "true" && !allowed {
 		fmt.Printf("  %s doesn't have the Summary module.\n", username)

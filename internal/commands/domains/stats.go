@@ -148,9 +148,7 @@ const (
 	statsMaxBytes = 1 << 30
 )
 
-// statsLogFiles is access.log plus up to days-1 rotated ones (access.log.1, access.log.2.gz, ...), oldest first,
-// it stops going back once the logs add up to more than maxBytes uncompressed but always keeps the current one,
-// the total is what the files hold uncompressed
+// statsLogFiles is access.log plus up to days-1 rotated ones oldest first, stops going back past maxBytes uncompressed but always keeps the current one, total is uncompressed size
 func statsLogFiles(logFile string, days int, maxBytes int64) ([]string, int64) {
 	files := []string{logFile}
 	var total int64
@@ -239,8 +237,7 @@ func statsProcess(username string, debug bool) {
 		htmlOutput := outputDir + "/" + domain + ".html"
 
 		os.MkdirAll(outputDir, 0o755)
-		// logrotate moves access.log aside every night, so the current file alone is only today (stefanpejcic/OpenPanel#1412),
-		// feed goaccess the last statsDays logs oldest first through stdin, .gz ones decompressed
+		// logrotate moves access.log nightly so alone it's only today (OpenPanel#1412), feed goaccess the last statsDays logs oldest first on stdin, .gz decompressed
 		logs, size := statsLogFiles(logFile, statsDays, statsMaxBytes)
 		if _, err := os.Stat(logFile); err == nil && size > 0 {
 			tmp := htmlOutput + ".tmp"

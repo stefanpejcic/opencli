@@ -353,8 +353,7 @@ func suSetUID(email, uid string) {
 // the mailserver sees its config dir as /tmp/docker-mailserver
 const suAccountsInContainer = "/tmp/docker-mailserver/postfix-accounts.cf"
 
-// suAccountsOnHost is false in the openpanel container when /usr/local/mail/openmail isn't mounted:
-// opencli license adds that mount to the compose file, but it only exists once the container is recreated
+// false in the openpanel container until it's recreated with the /usr/local/mail/openmail mount opencli license adds
 func suAccountsOnHost() bool { return conf.IsDir(suConfigDir) }
 
 // suAccountSaved looks for the account line on disk, or inside the mailserver when the panel container has no mount

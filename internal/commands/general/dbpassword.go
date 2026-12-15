@@ -213,8 +213,7 @@ func dbPassword(args []string) int {
 		return 0
 	}
 
-	// the container env only matters on first init, recreate so podman exec sees the new MYSQL_ROOT_PASSWORD
-	// podman-compose 1.0.x only restarts on --force-recreate and openpanel is created with --requires on it, so both go and come back with openpanel
+	// the env only matters on first init, recreate so exec sees the new MYSQL_ROOT_PASSWORD, podman-compose 1.0.x only recreates with --force-recreate and openpanel --requires it so both go down and up
 	recreate := "podman rm -f --depend " + dbpwContainer + " && cd /root && podman-compose up -d openpanel"
 	if sh.C("podman", "rm", "-f", "--depend", dbpwContainer).Quiet().Run() != nil ||
 		sh.C("podman-compose", "up", "-d", "openpanel").Dir("/root").Quiet().Run() != nil {

@@ -41,9 +41,7 @@ import (
 	"opencli/internal/sh"
 )
 
-// ext4 only turns on the quota and project features while unmounted, for / that's
-// before it's mounted at boot, so the initramfs runs tune2fs once on the next boot
-// (dracut on Ubuntu 25.10+ and EL, initramfs-tools on Debian and older Ubuntu)
+// ext4 only turns on quota and project while unmounted, for / that's before boot mounts it, so the initramfs runs tune2fs once next boot (dracut on Ubuntu 25.10+ and EL, initramfs-tools on Debian and older Ubuntu)
 const prjScript = `
 # OpenPanel: turn on the ext4 quota and project features of the root filesystem before
 # it's mounted, so an account's disk limit counts the files its containers write as subuids.
@@ -143,9 +141,7 @@ case "$1" in prereqs) prereqs; exit 0 ;; esac
 	}
 )
 
-// on the host: project quotas are only counted until quotaon -P turns enforcement on, every boot,
-// and quotaon-root.service (quotaon -ug /) fails with "File exists" once the ext4 quota feature
-// has user and group quotas on by itself
+// project quotas only count until quotaon -P enforces them each boot, and quotaon-root.service fails with File exists once ext4 has user and group quotas on by itself
 func prjHostFiles(mount string) []prjFile {
 	files := []prjFile{
 		{"/etc/systemd/system/openpanel-quota-enforce.service", `[Unit]
@@ -269,9 +265,7 @@ func quotaEnableProject() int {
 	return 0
 }
 
-// XFS only turns quotas on when / is mounted, and the initramfs mounts it with the kernel's rootflags=,
-// a remount can't add them (they are silently dropped) and the later remount to rw keeps them.
-// uquota and gquota too: the usrquota,grpquota in fstab never took effect on an XFS /
+// XFS only turns quotas on at mount and the initramfs uses rootflags=, a remount silently drops them, fstab usrquota,grpquota never applied on an XFS / either
 const prjXFSFlags = "uquota,gquota,pquota"
 
 const prjGrubDefault = "/etc/default/grub"
@@ -397,8 +391,7 @@ func prjHostUnits() bool {
 	return true
 }
 
-// accounts whose home isn't tagged with their project yet, after the features got turned on
-// or a home that was restored or recreated, their limits get set again in the background
+// homes not tagged with their project yet, after turning features on or a restored or recreated home, get their limits set again in the background
 func quotaHealProjects() {
 	if !diskquota.ProjectOn() {
 		return
