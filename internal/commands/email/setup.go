@@ -199,7 +199,10 @@ func (s *suState) lookup(email string) {
 		s.domain = email
 	}
 	who, _ := sh.Opencli("domains-whoowns", s.domain, "--context").Out()
-	s.owner = suOwner(who)
+	// whoowns exits 0 and prints its errors, which suOwner would otherwise read as a username
+	if !strings.Contains(who, "not found in the database") && !strings.HasPrefix(who, "Error") {
+		s.owner = suOwner(who)
+	}
 	if s.owner != "" {
 		var st syscall.Stat_t
 		if err := syscall.Stat("/home/"+s.owner, &st); err != nil {
@@ -252,6 +255,17 @@ func setup(args []string) int {
 	}
 	a1, a2, a3 := sa(a, 0), sa(a, 1), sa(a, 2)
 	pair := a1 + " " + a2
+
+	// only domains of OpenPanel users: their mailboxes get the user's uid, anything else ends up
+	// with a root owned maildir dovecot can't write to (stefanpejcic/OpenPanel#1495)
+	if pair == "email add" && suEmailRe.MatchString(strings.ToLower(a3)) {
+		pre := &suState{}
+		pre.lookup(strings.ToLower(a3))
+		if pre.owner == "" {
+			suEprintf("Error: domain '%s' does not belong to any OpenPanel user, email accounts can only be created for domains added in OpenPanel.\n", pre.domain)
+			return 1
+		}
+	}
 
 	var rc int
 	if pair == "email list" {
