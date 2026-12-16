@@ -4,7 +4,7 @@
 // Usage: opencli user-report <USERNAME|--all> [--section <name,...>] [--json]
 // Author: Stefan Pejcic
 // Created: 02.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,10 +30,10 @@
 package userreport
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -44,6 +44,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
+	"opencli/internal/waflog"
 )
 
 type dnsResult struct{ apex, ns, status, a, spf, dkim, dmarc string }
@@ -425,8 +426,6 @@ func secSSL(s *sec) {
 	s.row("Valid", fmt.Sprintf("%d of %d", nOK, countLines(u.domains)))
 }
 
-const wafLogDir = "/var/log/caddy/coraza_waf"
-
 // wafProfileForType maps a site type to its waf profile key and name, same catalog as the panel's WAF page
 func wafProfileForType(t string) string {
 	switch strings.ToLower(t) {
@@ -547,6 +546,7 @@ func secWAF(s *sec) {
 
 	s.p("  %s%s %s %s %s %s %s%s\n", r.cDim, padR("Domain", 36), padR("WAF", 10), padR("Level", 14), padR("Profiles", 22), padR("Matched", 10), "Blocked (24h)", r.cReset)
 	var off, monitor, allLogs []string
+	wafLines := waflog.ByDomain(hereLines(u.domains))
 	for _, d := range hereLines(u.domains) {
 		confFile := "/etc/openpanel/caddy/domains/" + d + ".conf"
 		if !conf.IsFile(confFile) {
@@ -599,10 +599,10 @@ func secWAF(s *sec) {
 		profiles := strings.Join(uniq(profs), ",")
 
 		checks, blocks := "0", "0"
-		logf := wafLogDir + "/" + d + ".log"
-		if st, err := os.Stat(logf); err == nil && st.Size() > 0 {
-			allLogs = append(allLogs, logf)
-			if vals, ok := jsonStreamOK(readFile(logf)); ok {
+		if lines := wafLines[d]; len(lines) > 0 {
+			logText := string(bytes.Join(lines, []byte("\n")))
+			allLogs = append(allLogs, logText)
+			if vals, ok := jsonStreamOK(logText); ok {
 				n, b := 0, 0
 				for _, v := range vals {
 					if wafRecent(v, since) {
@@ -652,8 +652,8 @@ func secWAF(s *sec) {
 		return
 	}
 	var blocked []any
-	for _, f := range allLogs {
-		for _, v := range jsonStream(readFile(f)) {
+	for _, text := range allLogs {
+		for _, v := range jsonStream(text) {
 			if wafRecent(v, since) && jqTruthy(jqPath(v, "transaction", "is_interrupted")) {
 				blocked = append(blocked, v)
 			}

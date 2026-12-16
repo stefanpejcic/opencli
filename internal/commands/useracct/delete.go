@@ -4,7 +4,7 @@
 // Usage: opencli user-delete <username> [-y]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 04.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -49,6 +49,7 @@ import (
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 func init() {
@@ -201,6 +202,7 @@ func (j *delJob) deleteFromDB() {
 	storage, _ := conf.Raw(conf.AdminINI, "email_storage_location")
 	storage = text.Xargs(storage)
 	var paths []string
+	waflog.Purge(strings.Split(urls, ",")...)
 	for _, d := range strings.Split(urls, ",") {
 		if strings.HasPrefix(storage, "/") && storage != "user_dir" {
 			paths = append(paths, storage+"/"+d)
@@ -209,7 +211,6 @@ func (j *delJob) deleteFromDB() {
 			"/etc/openpanel/caddy/domains/"+d+".conf",
 			"/etc/openpanel/caddy/suspended_domains/"+d+".conf",
 			"/var/log/caddy/domlogs/"+d,
-			"/var/log/caddy/coraza_waf/"+d+".log",
 			"/etc/openpanel/caddy/ssl/custom/"+d,
 			"/etc/bind/zones/"+d+".zone",
 		)

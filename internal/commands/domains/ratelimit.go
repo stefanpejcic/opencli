@@ -4,7 +4,7 @@
 // Usage: opencli domains-ratelimit [status|stats|default|trusted|<targets>] [--json]
 // Author: Stefan Pejcic
 // Created: 15.10.2026
-// Last Modified: 23.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -160,6 +160,8 @@ func rlWriteConf(ip, site string) {
 	w("# zone names carry the domain because caddy-ratelimit shares a zone's state by name across all sites, so a per-domain override would change everyone's limit")
 	w("# and the limit, because raising a limit on a live zone keeps blocking until its oldest hit leaves the window (SetMaxEvents resets the cursor)")
 	w("")
+	w("# disable_metrics: the plugin keeps a metric series for every key (every visitor IP) until caddy restarts, it grew to GBs on busy servers")
+	w("")
 	w("# IPs in ratelimit_trusted.conf (csf.allow, csf.ignore and 'opencli domains-ratelimit trusted add') skip both limits")
 	w("(ratelimit_ip) {")
 	w("    @ratelimit_ip_counted {")
@@ -173,6 +175,7 @@ func rlWriteConf(ip, site string) {
 	w("            events {args[0]}")
 	w("            window 1m")
 	w("        }")
+	w("        disable_metrics")
 	w("    }")
 	w("}")
 	w("")
@@ -188,6 +191,7 @@ func rlWriteConf(ip, site string) {
 	w("            events {args[0]}")
 	w("            window 1m")
 	w("        }")
+	w("        disable_metrics")
 	w("    }")
 	w("}")
 	w("")

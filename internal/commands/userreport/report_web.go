@@ -4,7 +4,7 @@
 // Usage: opencli user-report <USERNAME|--all> [--section <name,...>] [--json]
 // Author: Stefan Pejcic
 // Created: 02.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -46,6 +46,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 // sedFirst is sed s/re/repl/ without g, only the first match per line
@@ -766,7 +767,10 @@ func probe(site string, https bool) string {
 // wafBlockReason names the rules when a 403 right after our request is in the domain's waf log
 func (s *sec) wafBlockReason(site string) {
 	d := strings.SplitN(site, "/", 2)[0]
-	lines := strings.Split(strings.TrimSuffix(readFile(wafLogDir+"/"+d+".log"), "\n"), "\n")
+	var lines []string
+	for _, l := range waflog.Lines(d) {
+		lines = append(lines, string(l))
+	}
 	lines = lines[max(0, len(lines)-5):]
 	since := time.Now().Unix() - 60
 	var last any

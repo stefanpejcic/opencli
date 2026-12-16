@@ -4,7 +4,7 @@
 // Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle]
 // Author: Stefan Pejcic
 // Created: 28.06.2025
-// Last Modified: 25.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -48,6 +48,7 @@ import (
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 func init() {
@@ -689,8 +690,12 @@ func (t *transferJob) rsyncFiles() {
 			if c := "/var/log/caddy/domlogs/" + domain; conf.IsFile(c) {
 				t.rsync(c, t.remote("/var/log/caddy/domlogs/")).Run()
 			}
-			if c := "/var/log/caddy/coraza_waf/" + domain + ".log"; conf.IsFile(c) {
-				t.rsync(c, t.remote("/var/log/caddy/coraza_waf/")).Run()
+			// the domain's entries go over as its own log, the other server reads that whatever version it runs
+			if tmp, err := os.MkdirTemp("", "waf"); err == nil {
+				if ok, _ := waflog.Extract(domain, tmp+"/"+domain+".log"); ok {
+					t.rsync(tmp+"/"+domain+".log", t.remote("/var/log/caddy/coraza_waf/")).Run()
+				}
+				os.RemoveAll(tmp)
 			}
 			if c := "/etc/openpanel/caddy/suspended_domains/" + domain + ".conf"; conf.IsFile(c) {
 				t.ssh("mkdir -p /etc/openpanel/caddy/suspended_domains/").Run()

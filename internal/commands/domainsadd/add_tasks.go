@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 11.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -47,6 +47,7 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 type addTask struct {
@@ -259,7 +260,7 @@ func (j *addJob) caddyTask(t addTask) {
 		touch(logsDir + "/access.log")
 	}
 	if os.MkdirAll(wafDir, 0o777) == nil {
-		touch(wafDir + "/" + j.domain + ".log")
+		touch(waflog.Shared())
 	}
 	envFile := "/home/" + j.ctx + "/.env"
 	if !conf.IsFile(envFile) {

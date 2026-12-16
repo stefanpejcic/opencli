@@ -4,7 +4,7 @@
 // Usage: opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 11.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -49,6 +49,7 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 func init() {
@@ -418,7 +419,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 			if f := "/var/log/caddy/domlogs/" + d + "/access.log"; conf.IsFile(f) && cpA(f, stage+"/caddy/domlogs/"+d+".log") == nil {
 				b.log(sub + "├── Domlog")
 			}
-			if f := "/var/log/caddy/coraza_waf/" + d + ".log"; conf.IsFile(f) && cpA(f, stage+"/caddy/waf/") == nil {
+			if ok, _ := waflog.Extract(d, stage+"/caddy/waf/"+d+".log"); ok {
 				b.log(sub + "├── WAF log")
 			}
 			if f := "/etc/bind/zones/" + d + ".zone"; conf.IsFile(f) && cpA(f, stage+"/bind/zones/") == nil {

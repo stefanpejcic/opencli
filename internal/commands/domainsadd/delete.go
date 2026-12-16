@@ -4,7 +4,7 @@
 // Usage: opencli domains-delete <DOMAIN_NAME> [--debug]
 // Author: Stefan Pejcic
 // Created: 07.11.2024
-// Last Modified: 11.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -47,6 +47,7 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
+	"opencli/internal/waflog"
 )
 
 func init() {
@@ -311,12 +312,7 @@ func (j *delJob) deleteCaddyFiles() {
 	}
 	os.RemoveAll("/var/log/caddy/domlogs/" + j.domain)
 	os.Remove("/var/log/caddy/stats/" + j.user + "/" + j.domain + ".html")
-	ents, _ := os.ReadDir("/var/log/caddy/coraza_waf")
-	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), j.domain+".log") {
-			os.Remove("/var/log/caddy/coraza_waf/" + e.Name())
-		}
-	}
+	waflog.Purge(j.domain)
 	os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + j.domain)
 	// drops mail.<domain> from Caddy, Dovecot and Postfix (OpenPanel#1432)
 	sh.Opencli("email-sni", "remove", j.domain, "--quiet").Quiet().Background()

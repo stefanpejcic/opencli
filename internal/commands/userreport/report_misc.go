@@ -4,7 +4,7 @@
 // Usage: opencli user-report <USERNAME|--all> [--section <name,...>] [--json]
 // Author: Stefan Pejcic
 // Created: 02.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,6 +42,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
+	"opencli/internal/waflog"
 )
 
 var cronAliases = map[string]string{"@yearly": "0 0 0 1 1 *", "@annually": "0 0 0 1 1 *", "@monthly": "0 0 0 1 * *", "@weekly": "0 0 0 * * 0",
@@ -423,9 +424,13 @@ func secStats(s *sec) {
 	s.p("\n  %s%s %s %s %s %s%s\n", r.cDim, padR("Domain", 36), padR("Access log", 11), padR("Last request", 18), padR("WAF log", 11), "Stats page", r.cReset)
 	var total int64
 	var big []string
+	wafLines := waflog.ByDomain(hereLines(u.domains))
 	for _, d := range hereLines(u.domains) {
-		log, waf, html := "/var/log/caddy/domlogs/"+d+"/access.log", "/var/log/caddy/coraza_waf/"+d+".log", "/var/log/caddy/stats/"+u.name+"/"+d+".html"
-		size, wsize := fileSize(log), fileSize(waf)
+		log, html := "/var/log/caddy/domlogs/"+d+"/access.log", "/var/log/caddy/stats/"+u.name+"/"+d+".html"
+		size, wsize := fileSize(log), int64(0)
+		for _, l := range wafLines[d] {
+			wsize += int64(len(l)) + 1
+		}
 		total += size + wsize
 		last := "-"
 		if size > 0 {

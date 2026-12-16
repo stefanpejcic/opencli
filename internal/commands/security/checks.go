@@ -4,7 +4,7 @@
 // Usage: opencli security status [--json]
 // Author: Stefan Pejcic
 // Created: 04.12.2026
-// Last Modified: 07.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/sh"
+	"opencli/internal/waflog"
 )
 
 // paths are vars so tests can point them at fixtures
@@ -304,6 +305,10 @@ func wafBlocks24h() (blocked, logged int, capped bool) {
 			return blocked, logged, true
 		}
 		limit := int64(wafLogTailBytes)
+		// every domain writes to all.log, so it gets what the per-domain tails used to add up to
+		if filepath.Base(f) == waflog.SharedName {
+			limit = budget
+		}
 		if budget < limit {
 			limit = budget
 		}
