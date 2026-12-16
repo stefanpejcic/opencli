@@ -4,7 +4,7 @@
 // Usage: opencli user-varnish <USERNAME> [enable|disable|status]
 // Author: Stefan Pejcic
 // Created: 20.03.2025
-// Last Modified: 30.11.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -99,7 +99,8 @@ func varnishSedRange(file, ws, from, to string) {
 		cli.Errf("sed: can't read %s: No such file or directory", file)
 		return
 	}
-	start := regexp.MustCompile("container_name: " + ws + "$")
+	// compose files saved from a browser have \r\n line ends
+	start := regexp.MustCompile("container_name: " + ws + `\s*$`)
 	end := regexp.MustCompile("HTTPS_PORT")
 	lines := strings.Split(string(b), "\n")
 	in := false

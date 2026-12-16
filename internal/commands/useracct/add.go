@@ -4,7 +4,7 @@
 // Usage: opencli user-add <USERNAME> <PASSWORD|generate> <EMAIL> "<PLAN_NAME>" [--send-email] [--debug] [--webserver="<nginx|apache|openresty|openlitespeed|litespeed|varnish+nginx|varnish+apache|varnish+openresty|varnish+openlitespeed>"] [--sql=<mysql|mariadb>] [--reseller=<RESELLER_USERNAME>] [--private-note="this user.."] [--no-sentinel]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 11.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -766,7 +766,7 @@ func (j *addJob) configureEnvironment() {
 
 	// podman-compose can't resolve a ${VAR} nested inside another ${VAR:-default} (docker-compose can), so flatten the webserver port mapping to HTTP_PORT here, swapped to PROXY_HTTP_PORT below when the webserver sits behind Varnish
 	sedFile(home+"/docker-compose.yml", func(l string) string {
-		return strings.ReplaceAll(l, "${PROXY_HTTP_PORT:-${HTTP_PORT}}", "${HTTP_PORT}")
+		return strings.ReplaceAll(strings.TrimSuffix(l, "\r"), "${PROXY_HTTP_PORT:-${HTTP_PORT}}", "${HTTP_PORT}")
 	})
 
 	sedFile("/etc/openpanel/docker/compose/2.0/.env", func(l string) string { return strings.TrimSuffix(l, "\r") })
