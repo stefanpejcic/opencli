@@ -111,6 +111,19 @@ func recentInfo(o *ojson.Object, title, since string) bool {
 	return o.Str("severity") == "info" && o.Str("title") == title && o.Str("time") >= since
 }
 
+// anyLine parses only the lines that contain needle, a status or severity value has to be in the line for match to be true, so a full read is only needed when this finds something
+func anyLine(raw, needle string, match func(*ojson.Object) bool) bool {
+	for _, l := range strings.Split(raw, "\n") {
+		if !strings.Contains(l, needle) {
+			continue
+		}
+		if o, err := ojson.ParseObject(l); err == nil && match(o) {
+			return true
+		}
+	}
+	return false
+}
+
 func count(lines []line, match func(*ojson.Object) bool) int {
 	n := 0
 	for _, l := range lines {
@@ -135,7 +148,7 @@ func bump(o *ojson.Object) {
 func IsUnread(title string) bool {
 	initLog()
 	s := since()
-	return count(read(), func(o *ojson.Object) bool { return recentUnread(o, title, s) }) > 0
+	return anyLine(conf.Read(Log), `"unread"`, func(o *ojson.Object) bool { return recentUnread(o, title, s) })
 }
 
 // Add writes an entry, dedup "yes" bumps a recent unread one with the same title, "info" bumps recent info ones and swaps the message
@@ -154,9 +167,16 @@ func Add(dedup, status, severity, category, source, title, message, details stri
 	added := false
 	s := since()
 	withLock(func() {
-		lines := read()
+		// a new entry is only appended, the whole log is parsed and rewritten only when there is one to bump
+		raw := conf.Read(Log)
+		bumpUnread := dedup == "yes" && anyLine(raw, `"unread"`, func(o *ojson.Object) bool { return recentUnread(o, title, s) })
+		bumpInfo := dedup == "info" && anyLine(raw, `"info"`, func(o *ojson.Object) bool { return recentInfo(o, title, s) })
+		var lines []line
+		if bumpUnread || bumpInfo {
+			lines = read()
+		}
 		switch {
-		case dedup == "yes" && count(lines, func(o *ojson.Object) bool { return recentUnread(o, title, s) }) > 0:
+		case bumpUnread:
 			for _, l := range lines {
 				if l.obj != nil && recentUnread(l.obj, title, s) {
 					bump(l.obj)
@@ -164,7 +184,7 @@ func Add(dedup, status, severity, category, source, title, message, details stri
 				}
 			}
 			write(lines)
-		case dedup == "info" && count(lines, func(o *ojson.Object) bool { return recentInfo(o, title, s) }) > 0:
+		case bumpInfo:
 			for _, l := range lines {
 				if l.obj != nil && recentInfo(l.obj, title, s) {
 					bump(l.obj)
@@ -249,7 +269,8 @@ func Resolve(title string, prefix bool) (string, bool) {
 		return o.Str("title") == title
 	}
 	initLog()
-	if !strings.Contains(conf.Read(Log), `"unread"`) {
+	// most runs have nothing to resolve, don't parse the whole log for that
+	if !anyLine(conf.Read(Log), `"unread"`, match) {
 		return "", false
 	}
 	now := time.Now().Format(stamp)

@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"opencli/internal/cli"
@@ -615,7 +616,13 @@ func applyLAPI(port int, sharing bool) error {
 
 // active bans by where they came from: this server's own detections, or lists pulled from crowdsec
 func blocked() (local, community int) {
-	raw, err := cscli("metrics", "show", "decisions", "-o", "json").NoErr().Out()
+	// both cscli calls take about 0.2s, so they run side by side
+	var raw, list string
+	var err, listErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { raw, err = cscli("metrics", "show", "decisions", "-o", "json").NoErr().Out() })
+	wg.Go(func() { list, listErr = cscli("decisions", "list", "-o", "json").NoErr().Out() })
+	wg.Wait()
 	if err != nil {
 		return
 	}
@@ -639,8 +646,8 @@ func blocked() (local, community int) {
 			Duration string `json:"duration"`
 		} `json:"decisions"`
 	}
-	if raw, err := cscli("decisions", "list", "-o", "json").NoErr().Out(); err == nil {
-		json.Unmarshal([]byte(raw), &alerts)
+	if listErr == nil {
+		json.Unmarshal([]byte(list), &alerts)
 	}
 	seen := map[string]bool{}
 	for _, a := range alerts {
@@ -656,20 +663,26 @@ func blocked() (local, community int) {
 func status(asJSON bool) int {
 	inst := installed()
 	run := inst && active("crowdsec")
-	bnc := inst && active(bouncerUnit)
 	reg := inst && strings.Contains(conf.Read(csOnline), "login:")
 	share := inst && sharingOn()
 	local, community := 0, 0
 	version := ""
-	if run {
-		local, community = blocked()
-	}
+	bnc := false
+	// each check is its own systemctl or cscli process, run them at once
+	var wg sync.WaitGroup
 	if inst {
-		// first line is "version: v1.8.2-rpm-..."
-		if f := strings.Fields(cscli("version").ErrToOut().Str()); len(f) > 1 {
-			version = strings.SplitN(strings.TrimPrefix(f[1], "v"), "-", 2)[0]
-		}
+		wg.Go(func() { bnc = active(bouncerUnit) })
+		wg.Go(func() {
+			// first line is "version: v1.8.2-rpm-..."
+			if f := strings.Fields(cscli("version").ErrToOut().Str()); len(f) > 1 {
+				version = strings.SplitN(strings.TrimPrefix(f[1], "v"), "-", 2)[0]
+			}
+		})
 	}
+	if run {
+		wg.Go(func() { local, community = blocked() })
+	}
+	wg.Wait()
 	if asJSON {
 		fmt.Println(ojson.Compact(ojson.New().
 			Set("installed", inst).

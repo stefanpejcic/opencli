@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -448,5 +449,39 @@ func TestSSHSessionsActiveAndHistory(t *testing.T) {
 	recent, _ := l.Facts["recent"].([]sshLoginEntry)
 	if l.State != stWarn || l.Facts["logins_7d"] != 2 || l.Facts["ips_7d"] != 2 || l.Facts["root_password_logins_7d"] != 1 || l.Facts["failed_24h"] != 1 || len(recent) != 2 || recent[0].IP != "198.51.100.7" {
 		t.Fatalf("%s %+v", l.State, l.Facts)
+	}
+}
+
+func TestAptSimulateCachedUntilInputsChange(t *testing.T) {
+	dir := t.TempDir()
+	status := filepath.Join(dir, "status")
+	os.WriteFile(status, []byte("a"), 0o644)
+	origCache, origInputs, origRun := eolCache, aptInputs, aptSimRun
+	t.Cleanup(func() { eolCache, aptInputs, aptSimRun = origCache, origInputs, origRun })
+	eolCache, aptInputs = filepath.Join(dir, "cache"), []string{status}
+	runs := 0
+	aptSimRun = func() (string, error) { runs++; return "Inst x [1] (2 Ubuntu:26.04/resolute-security)\n", nil }
+
+	first, second := aptSimulate(), aptSimulate()
+	if runs != 1 || first != second {
+		t.Fatalf("second call should come from the cache, runs=%d %q %q", runs, first, second)
+	}
+	os.WriteFile(status, []byte("ab"), 0o644)
+	if aptSimulate(); runs != 2 {
+		t.Fatalf("a changed dpkg status should run apt again, runs=%d", runs)
+	}
+}
+
+func TestAptSimulateFailureNotCached(t *testing.T) {
+	dir := t.TempDir()
+	origCache, origInputs, origRun := eolCache, aptInputs, aptSimRun
+	t.Cleanup(func() { eolCache, aptInputs, aptSimRun = origCache, origInputs, origRun })
+	eolCache, aptInputs = filepath.Join(dir, "cache"), []string{filepath.Join(dir, "status")}
+	runs := 0
+	aptSimRun = func() (string, error) { runs++; return "", errors.New("locked") }
+	aptSimulate()
+	aptSimulate()
+	if runs != 2 {
+		t.Fatalf("a failed run must not be cached, runs=%d", runs)
 	}
 }

@@ -32,6 +32,7 @@ package security
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -623,7 +624,7 @@ func osUpdates() Layer {
 		l.Facts["reboot_needed"] = sh.Has("needs-restarting") && sh.C("needs-restarting", "-r").Timeout(quick).Quiet().Code() == 1
 	case sh.Has("apt-get"):
 		// full-upgrade and not upgrade, a new kernel is a new package and plain upgrade never installs those
-		out := sh.LowPrio("apt-get", "-s", "full-upgrade").Timeout(90 * time.Second).NoErr().Str()
+		out := aptSimulate()
 		pkgs, kernel = splitAptSecurity(out)
 		l.Facts["reboot_needed"] = conf.Exists("/var/run/reboot-required")
 	default:
@@ -645,6 +646,51 @@ func osUpdates() Layer {
 		l.State = stOn
 	}
 	return l
+}
+
+// what apt-get -s full-upgrade reads, it only answers differently once one of these changes
+var aptInputs = []string{
+	"/var/lib/dpkg/status",
+	"/var/lib/apt/lists",
+	"/var/lib/apt/extended_states",
+	"/etc/apt",
+	"/etc/apt/sources.list",
+	"/etc/apt/sources.list.d",
+	"/etc/apt/preferences.d",
+	"/etc/apt/apt.conf.d",
+}
+
+// a var so tests don't run apt
+var aptSimRun = func() (string, error) {
+	return sh.LowPrio("apt-get", "-s", "full-upgrade").Timeout(90 * time.Second).NoErr().Out()
+}
+
+func aptStamp() string {
+	var b strings.Builder
+	for _, p := range aptInputs {
+		if fi, err := os.Stat(p); err == nil {
+			fmt.Fprintf(&b, "%s %d %d\n", p, fi.ModTime().UnixNano(), fi.Size())
+		} else {
+			fmt.Fprintf(&b, "%s -\n", p)
+		}
+	}
+	return b.String()
+}
+
+// aptSimulate is apt-get -s full-upgrade, which spends about 5s of CPU solving dependencies, so its output is kept until the package lists, dpkg status or apt config change
+func aptSimulate() string {
+	path := filepath.Join(eolCache, "apt-full-upgrade.txt")
+	stamp := aptStamp()
+	if cached := conf.Read(path); strings.HasPrefix(cached, stamp+"\n") {
+		return strings.TrimPrefix(cached, stamp+"\n")
+	}
+	out, err := aptSimRun()
+	if err != nil {
+		return out
+	}
+	os.MkdirAll(eolCache, 0o755)
+	os.WriteFile(path, []byte(stamp+"\n"+out), 0o644)
+	return out
 }
 
 // kernelPkgRe matches kernel packages on Debian, Ubuntu and RHEL-likes, headers and tools are only needed for building so they don't count
