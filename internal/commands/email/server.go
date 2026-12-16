@@ -621,8 +621,7 @@ func readChar() (string, bool) {
 
 func srvConfirmClean() {
 	const target = mailDir
-	os.Remove(target) // rmdir, only works when empty
-	if conf.IsDir(target) {
+	if entries, _ := os.ReadDir(target); len(entries) > 0 {
 		fmt.Printf("Warning: %s already exists (leftover from a previous install attempt).\n", target)
 		fmt.Println("It must be removed before continuing. Remove it now? (y/n)")
 		in, ok := readChar()
@@ -636,7 +635,16 @@ func srvConfirmClean() {
 			fmt.Println("Installation aborted.")
 			cli.Exit(1)
 		}
-		os.RemoveAll(target)
+		srvEmptyDir(target)
+	}
+}
+
+// srvEmptyDir removes what's in dir but keeps dir itself, openpanel bind mounts it and
+// a recreated dir leaves the running panel on the deleted one until it restarts (#1495)
+func srvEmptyDir(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		os.RemoveAll(filepath.Join(dir, e.Name()))
 	}
 }
 
@@ -937,7 +945,7 @@ func srvUninstall() {
 	srvService("remove", "Roundcube (Webmail)", "", "")
 
 	srvRun(sh.C("podman-compose", "down").Dir(mailDir).Timeout(30 * time.Second))
-	os.RemoveAll(mailDir)
+	srvEmptyDir(mailDir)
 	if !srvDebug {
 		fmt.Println("MailServer uninstalled successfully.")
 	}

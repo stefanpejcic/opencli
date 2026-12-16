@@ -656,7 +656,7 @@ func (m *migration) run() {
 			}
 		}
 		if strings.Join(keys, "\n") != "" {
-			if conf.IsDir("/usr/local/mail/openmail") {
+			if conf.IsFile("/usr/local/mail/openmail/compose.yml") {
 				fmt.Println("Syncing /usr/local/mail/openmail ...")
 				m.rsyncCmd("/usr/local/mail/openmail/", m.dest()+":/usr/local/mail/openmail/").Run()
 				m.composeStartMail = true

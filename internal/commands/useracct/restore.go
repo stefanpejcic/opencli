@@ -1464,7 +1464,7 @@ func (r *restoreJob) restoreEmail() {
 			sh.Quiet("podman", "rm", "-f", restoreMailContainer)
 			sh.Quiet("podman", "rm", "-f", "--storage", restoreMailContainer)
 		}
-		if conf.IsDir("/usr/local/mail/openmail") {
+		if conf.IsFile("/usr/local/mail/openmail/compose.yml") {
 			sh.C("podman-compose", "up", "-d", "mailserver", wm.Service()).Dir("/usr/local/mail/openmail").Timeout(30 * time.Second).Quiet().Run()
 		}
 		time.Sleep(2 * time.Second)
