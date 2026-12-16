@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf_crs.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|ruleset|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 09.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -384,6 +384,10 @@ func enable() int {
 			fmt.Fprintln(os.Stderr, "Error: failed to restart the caddy container.")
 			return 1
 		}
+	}
+	fmt.Println("Downloading OpenPanel Rule Set for WordPress plugins..")
+	if err := updatePatches(); err != nil {
+		fmt.Fprintln(os.Stderr, "OpenPanel Rule Set is not updated, the daily cron tries again:", err)
 	}
 	sentinel("waf_status", "WAF configured", "CorazaWAF has been configured on the server and WAF will be auto-enabled for new domains.")
 	// 6. check status

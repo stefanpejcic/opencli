@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf_reload.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|ruleset|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 30.11.2026
 // Last Modified: 09.12.2026

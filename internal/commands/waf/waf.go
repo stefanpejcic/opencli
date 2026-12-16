@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/waf/waf.go
 // Description: Manage CorazaWAF
-// Usage: opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]
+// Usage: opencli waf <status|enable|disable|domain|user|plugins|ruleset|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 09.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -51,7 +51,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "waf",
 		Desc:  "Manage CorazaWAF",
-		Usage: "opencli waf <status|enable|disable|domain|user|plugins|tags|ids|update|reload|stats|count> [options]",
+		Usage: "opencli waf <status|enable|disable|domain|user|plugins|ruleset|tags|ids|update|reload|stats|count> [options]",
 		Run:   waf,
 	})
 }
@@ -81,6 +81,10 @@ Commands:
   user USERNAME disable                        Disable CorazaWAF for all current and new domains of a user.
   plugins                                      List installed CRS plugins and how many domains use each.
   plugins install                              Download missing CRS plugins.
+  ruleset                                      Show the OpenPanel Rule Set for WordPress plugins.
+  ruleset update                               Download new rules, runs every day.
+  ruleset enable                               Use the rules on domains with the WordPress profile.
+  ruleset disable                              Stop using the rules on the server.
   tags                                         Display all tags from enabled sets.
   ids                                          Display all rule IDs from enabled sets.
   update                                       Update OWASP CRS and CRS plugins.
@@ -438,6 +442,8 @@ func waf(args []string) int {
 			fmt.Println("Invalid action, available: opencli waf plugins and opencli waf plugins install")
 			return 1
 		}
+	case "ruleset":
+		return patchesCmd(a2)
 	case "stats":
 		stats(a2)
 	case "count":
