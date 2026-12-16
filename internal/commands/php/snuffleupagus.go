@@ -4,7 +4,7 @@
 // Usage: opencli php-snuffleupagus <USERNAME> [<PHP_VERSION> off|log|block] | --check [FILE] | --reload
 // Author: Stefan Pejcic
 // Created: 15.12.2026
-// Last Modified: 15.12.2026
+// Last Modified: 16.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -37,6 +37,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -380,9 +381,11 @@ func spUserRules(context, version string) error {
 	return tenantfs.ChownR(home, home+"/snuffleupagus", owner)
 }
 
-// spCheck loads rules.d and enforce.rules the way enforce.ini does, in a throwaway php-fpm container, without allow_broken so a mistake is printed; file checks a draft on its own
+// spCheck loads rules.d and enforce.rules the way enforce.ini does, without allow_broken so a mistake is printed; file checks a draft on its own
 func spCheck(file string) bool {
 	rules := spShared + "/rules.d/*.rules," + spShared + "/enforce.rules"
+	paths, _ := filepath.Glob(spShared + "/rules.d/*.rules")
+	paths = append(paths, spShared+"/enforce.rules")
 	mounts := []string{"-v", spShared + ":" + spShared + ":ro"}
 	if file != "" {
 		if !conf.IsFile(file) {
@@ -390,7 +393,7 @@ func spCheck(file string) bool {
 			return false
 		}
 		mounts = append(mounts, "-v", file+":/tmp/draft.rules:ro")
-		rules = "/tmp/draft.rules"
+		rules, paths = "/tmp/draft.rules", []string{file}
 	}
 	var versions []string
 	sos, _ := filepath.Glob(spShared + "/snuffleupagus_lin_*.so")
@@ -404,26 +407,172 @@ func spCheck(file string) bool {
 		return false
 	}
 	sort.Slice(versions, func(i, j int) bool { return spLess(versions[j], versions[i]) })
-	v := versions[0]
-	args := append([]string{"run", "--rm", "--network", "none"}, mounts...)
-	args = append(args,
-		"-v", spShared+"/snuffleupagus_lin_"+v+".so:/usr/local/lib/php/extensions/snuffleupagus.so:ro",
-		"docker.io/openpanel/php-fpm:"+v, "php", "-n",
-		"-d", "extension=/usr/local/lib/php/extensions/snuffleupagus.so",
-		"-d", "sp.configuration_file="+rules,
-		"-r", `echo "RULES_OK";`)
-	out, _ := sh.C("podman", args...).Combined()
-	if strings.Contains(out, "RULES_OK") && !strings.Contains(out, "[snuffleupagus]") {
-		fmt.Printf("Rules are valid (checked with PHP %s).\n", v)
-		return true
+
+	var text strings.Builder
+	for _, p := range paths {
+		text.WriteString(conf.Read(p) + "\n")
 	}
-	fmt.Println("ERROR: the rules have a mistake, Snuffleupagus would turn itself off for every user in block mode:")
-	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
-		if strings.Contains(l, "[snuffleupagus]") || strings.Contains(l, "Error") {
-			fmt.Println("  " + strings.ReplaceAll(strings.TrimSpace(l), "/tmp/draft.rules", file))
+	names, regex := spRuleFunctions(text.String())
+
+	// every version that has its image here, side by side, a missing image is skipped instead of pulling ~260 MB for each
+	outs, codes := spCheckRun(versions, mounts, rules, names, "never")
+	var checked []string
+	for i, v := range versions {
+		if codes[i] != 0 && strings.Contains(outs[i], "image not known") {
+			continue
+		}
+		checked = append(checked, v)
+		outs[len(checked)-1], codes[len(checked)-1] = outs[i], codes[i]
+	}
+	if len(checked) == 0 {
+		checked = versions[:1]
+		outs, codes = spCheckRun(checked, mounts, rules, names, "missing")
+	}
+
+	// the same mistake shows up in every version, print it once
+	var order []string
+	errVersions := map[string][]string{}
+	slow := map[string][]string{}
+	for i, v := range checked {
+		if msg := spCheckError(outs[i], codes[i], file); msg != "" {
+			if _, ok := errVersions[msg]; !ok {
+				order = append(order, msg)
+			}
+			errVersions[msg] = append(errVersions[msg], v)
+		}
+		for _, l := range strings.Split(outs[i], "\n") {
+			if n, ok := strings.CutPrefix(l, "SP_SLOW:"); ok {
+				slow[n] = append(slow[n], v)
+			}
 		}
 	}
-	return false
+	for _, msg := range order {
+		fmt.Printf(msg, strings.Join(errVersions[msg], ", "))
+	}
+	if len(order) > 0 {
+		return false
+	}
+	fmt.Printf("Rules are valid (checked with PHP %s).\n", strings.Join(checked, ", "))
+	spSlowWarning(regex, names, slow, len(checked))
+	return true
+}
+
+func spCheckRun(versions, mounts []string, rules string, names []string, pull string) ([]string, []int) {
+	outs := make([]string, len(versions))
+	codes := make([]int, len(versions))
+	var wg sync.WaitGroup
+	for i, v := range versions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := sh.C("podman", spCheckArgs(v, mounts, rules, names, pull)...).Combined()
+			outs[i], codes[i] = out, sh.Code(err)
+		}()
+	}
+	wg.Wait()
+	return outs, codes
+}
+
+// spCheckArgs loads what php-fpm loads, the image's conf.d plus ionCube from the compose template, ionCube with a .ret() rule crashes PHP 8.5
+func spCheckArgs(v string, mounts []string, rules string, names []string, pull string) []string {
+	args := append([]string{"run", "--rm", "--network", "none", "--pull", pull}, mounts...)
+	ioncube := "/etc/openpanel/php/ioncube/ioncube_loader_lin_" + v + ".so"
+	if conf.IsFile(ioncube) && conf.IsFile("/etc/openpanel/php/ioncube_extension.ini") {
+		args = append(args,
+			"-v", ioncube+":/usr/local/lib/php/extensions/ioncube_loader.so:ro",
+			"-v", "/etc/openpanel/php/ioncube_extension.ini:/usr/local/etc/php/conf.d/docker-php-ext-ioncube.ini:ro")
+	}
+	args = append(args,
+		"-v", spShared+"/snuffleupagus_lin_"+v+".so:/usr/local/lib/php/extensions/snuffleupagus.so:ro",
+		"docker.io/openpanel/php-fpm:"+v, "php",
+		"-d", "extension=/usr/local/lib/php/extensions/snuffleupagus.so",
+		"-d", "sp.configuration_file="+rules,
+		"-r", `echo "RULES_OK\n"; foreach (array_slice($argv, 1) as $f) if ($f !== strtolower($f) || !function_exists($f)) echo "SP_SLOW:$f\n";`, "--")
+	return append(args, names...)
+}
+
+// spCheckError is a Printf format with %s for the versions, "" when the rules loaded
+func spCheckError(out string, code int, file string) string {
+	if code == 0 && strings.Contains(out, "RULES_OK") && !strings.Contains(out, "[snuffleupagus]") {
+		return ""
+	}
+	if code >= 128 {
+		return fmt.Sprintf("ERROR: PHP %%s crashed with these rules (exit code %d), php-fpm would not start for any user in block mode.\n", code)
+	}
+	var b strings.Builder
+	b.WriteString("ERROR: the rules have a mistake in PHP %s, Snuffleupagus would turn itself off for every user in block mode:\n")
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		if strings.Contains(l, "[snuffleupagus]") || strings.Contains(l, "Error") {
+			l = strings.ReplaceAll(strings.TrimSpace(l), "/tmp/draft.rules", file)
+			b.WriteString("  " + strings.ReplaceAll(l, "%", "%%") + "\n")
+		}
+	}
+	return b.String()
+}
+
+var (
+	spFunctionRe  = regexp.MustCompile(`\.function\("((?:[^"\\]|\\.)*)"\)`)
+	spFunctionRRe = regexp.MustCompile(`\.function_r\(`)
+)
+
+// spRuleFunctions is the name each .function() rule hooks, the last one of an a>b chain, include/require/echo are hooked in other ways
+func spRuleFunctions(text string) (names []string, regex bool) {
+	seen := map[string]bool{}
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "#") {
+			continue
+		}
+		if spFunctionRRe.MatchString(l) {
+			regex = true
+		}
+		for _, m := range spFunctionRe.FindAllStringSubmatch(l, -1) {
+			n := m[1]
+			if i := strings.LastIndex(n, ">"); i >= 0 {
+				n = n[i+1:]
+			}
+			switch n {
+			case "", "include", "include_once", "require", "require_once", "echo":
+				continue
+			}
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+	return names, regex
+}
+
+// spSlowWarning names rules Snuffleupagus can't hook directly, one is enough to make it check every function call
+func spSlowWarning(regex bool, names []string, slow map[string][]string, checked int) {
+	var lines []string
+	if regex {
+		lines = append(lines, "function_r(): a regex on the function name, use one .function() rule per function")
+	}
+	for _, n := range names {
+		vs, ok := slow[n]
+		if !ok {
+			continue
+		}
+		why := "not a built-in PHP function"
+		switch {
+		case strings.Contains(n, "::"):
+			why = "a class method"
+		case n != strings.ToLower(n):
+			why = "PHP function names are matched in lowercase"
+		}
+		if len(vs) < checked {
+			why += " in PHP " + strings.Join(vs, ", ")
+		}
+		lines = append(lines, n+": "+why)
+	}
+	if len(lines) == 0 {
+		return
+	}
+	fmt.Println("WARNING: because of these rules Snuffleupagus checks every PHP function call, which made WordPress about 2x slower in our tests:")
+	for _, l := range lines {
+		fmt.Println("  " + l)
+	}
 }
 
 // spReloadAll sends USR2 to every running php-fpm in block mode, the rules folder is mounted so a reload is enough

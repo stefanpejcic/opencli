@@ -64,3 +64,19 @@ func TestSnuffleupagusCompose(t *testing.T) {
 		t.Errorf("8.4 changed along with 8.5: %q", m)
 	}
 }
+
+func TestSnuffleupagusRuleFunctions(t *testing.T) {
+	text := `# sp.disable_function.function("commented").drop();
+sp.disable_function.function("system").filename_r("/uploads/").drop();
+sp.disable_function.function("system").param("command").value("x").drop();
+sp.disable_function.function("PDO::query").drop(); sp.disable_function.function("main>base64_decode").drop();
+sp.disable_function.function("include").filename_r("/uploads/").drop();
+sp.eval_blacklist.list("system,exec");`
+	names, regex := spRuleFunctions(text)
+	if regex || strings.Join(names, ",") != "system,PDO::query,base64_decode" {
+		t.Fatalf("got %v %v", names, regex)
+	}
+	if _, regex := spRuleFunctions(`sp.disable_function.function_r("^(a|b)$").drop();`); !regex {
+		t.Fatal("function_r not found")
+	}
+}
