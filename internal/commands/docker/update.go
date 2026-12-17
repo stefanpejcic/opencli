@@ -730,6 +730,44 @@ func updDependents(ctx, id string) string {
 	return strings.Join(names, " ") + " "
 }
 
+// name and compose service of every container in the context, podman ps also lists the ones podman inspect fails on
+func updServices(ctx string) map[string]string {
+	out := podman.Ctx(ctx, "ps", "-a", "--format", `{{.Names}} {{index .Labels "com.docker.compose.service"}}`).NoErr().Str()
+	return updParseServices(out)
+}
+
+func updParseServices(out string) map[string]string {
+	m := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.Fields(l); len(f) > 1 {
+			m[f[0]] = f[1]
+		}
+	}
+	return m
+}
+
+// adds the services of containers that are gone after the rm to the dependents found before it. One container with a damaged layer makes
+// podman inspect of all of them fail, then no dependents are found but rm --depend still removes the webserver and nothing started it again
+func updAddRemoved(dependents, svc, cname string, before, after map[string]string) string {
+	have := map[string]bool{svc: true}
+	names := strings.Fields(dependents)
+	for _, n := range names {
+		have[n] = true
+	}
+	for c, s := range before {
+		if _, ok := after[c]; ok || c == cname || have[s] {
+			continue
+		}
+		have[s] = true
+		names = append(names, s)
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Strings(names)
+	return strings.Join(names, " ") + " "
+}
+
 func updShort(s string) string {
 	if len(s) > 12 {
 		return s[:12]
@@ -855,7 +893,15 @@ func (u *updState) apply() int {
 			u.log(fmt.Sprintf("  also recreating %s for %s, created depending on %s", strings.TrimSuffix(dependents, " "), label, svc))
 		}
 		// podman-compose 1.0.6 --force-recreate can fail to remove the old container, then just starts it again on the old image and still exits 0, so it's removed here first (named volumes are kept)
+		before := updServices(ctx)
 		podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", cname).Quiet().Run()
+		// an empty list after the rm is a failed podman ps, not an account without containers
+		if after := updServices(ctx); len(after) > 0 || len(before) <= 2 {
+			if all := updAddRemoved(dependents, svc, cname, before, after); all != dependents {
+				u.log(fmt.Sprintf("  also starting %s for %s, removed together with %s", strings.TrimSuffix(all, " "), label, svc))
+				dependents = all
+			}
+		}
 		up := append([]string{"up", "-d", "--no-deps", svc}, strings.Fields(dependents)...)
 		if !podman.ComposeCtx(ctx, up...).Dir(composeDir).Quiet().OK() {
 			u.log(fmt.Sprintf("  ERROR: failed to recreate %s for %s - check manually", svc, label))
