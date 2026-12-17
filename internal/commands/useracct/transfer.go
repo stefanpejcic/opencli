@@ -39,6 +39,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/cli"
@@ -214,7 +215,7 @@ func transfer(args []string) int {
 
 	timestamp := time.Now().Format("2006-01-02_15-04-05")
 	logDir := "/var/log/openpanel/admin/transfers"
-	os.MkdirAll(logDir, 0o777)
+	os.MkdirAll(logDir, 0o755)
 	t.logFile = logDir + "/" + filepath.Base(t.username) + "_" + t.host + "_" + timestamp + ".log"
 	fmt.Println("Import started, log file: " + t.logFile)
 
@@ -465,7 +466,7 @@ func (t *transferJob) usernameExists() string {
 
 func (t *transferJob) exportMySQL() {
 	tmp := fmt.Sprintf("/tmp/export_%s_%d", t.username, rand.Intn(32768))
-	os.MkdirAll(tmp, 0o777)
+	os.MkdirAll(tmp, 0o755)
 	defer os.RemoveAll(tmp)
 
 	userID := t.q("SELECT id FROM users WHERE username = '" + t.username + "';")
@@ -561,7 +562,7 @@ func (t *transferJob) copyUserAccount() {
 	t.ssh().Stdin(bashHeredoc(trCopyUser, map[string]string{"CONTEXT": ctx})).Run()
 
 	// Fetch the UID map file locally and remove it from the remote side
-	if f, err := os.Create("/tmp/" + ctx + "_uid_map.txt"); err == nil {
+	if f, err := os.OpenFile("/tmp/"+ctx+"_uid_map.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600); err == nil {
 		t.ssh("cat /root/" + ctx + "_uid_map.txt").Stdout(f).Run()
 		f.Close()
 	}

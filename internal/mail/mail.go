@@ -31,7 +31,6 @@ package mail
 
 import (
 	"crypto/rand"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"math"
@@ -141,8 +140,7 @@ func Send(recipient, subject, body string, extra ...string) bool {
 		req.SetBasicAuth(u, p)
 	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		Proxy:           http.ProxyFromEnvironment,
+		Proxy: http.ProxyFromEnvironment,
 	}}
 	resp, err := client.Do(req)
 	if err != nil {

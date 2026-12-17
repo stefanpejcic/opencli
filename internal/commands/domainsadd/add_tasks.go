@@ -256,10 +256,10 @@ func (j *addJob) caddyTask(t addTask) {
 	}
 	logsDir := "/var/log/caddy/domlogs/" + j.domain
 	wafDir := "/var/log/caddy/coraza_waf"
-	if os.MkdirAll(logsDir, 0o777) == nil {
+	if os.MkdirAll(logsDir, 0o755) == nil {
 		touch(logsDir + "/access.log")
 	}
-	if os.MkdirAll(wafDir, 0o777) == nil {
+	if os.MkdirAll(wafDir, 0o755) == nil {
 		touch(waflog.Shared())
 	}
 	envFile := "/home/" + j.ctx + "/.env"
@@ -272,7 +272,7 @@ func (j *addJob) caddyTask(t addTask) {
 	nonSSL := cutField2(conf.Unquote(httpPort), ":")
 	ssl := cutField2(conf.Unquote(httpsPort), ":")
 
-	os.MkdirAll("/etc/openpanel/caddy/domains/", 0o777)
+	os.MkdirAll("/etc/openpanel/caddy/domains/", 0o755)
 	domainsFile := "/etc/openpanel/caddy/domains/" + j.domain + ".conf"
 	tpl, _ := os.ReadFile("/etc/openpanel/caddy/templates/domain.conf")
 	host := "127.0.0.1:"
@@ -367,7 +367,7 @@ func (j *addJob) dnsTask(t addTask) {
 }
 
 func (j *addJob) createZoneFile(t addTask) {
-	os.MkdirAll(addZoneDir, 0o777)
+	os.MkdirAll(addZoneDir, 0o755)
 	if j.useParent {
 		t.log("Appending records to apex zone: " + addZoneDir + j.apex + ".zone")
 		spf := "ip4"
@@ -551,17 +551,17 @@ func (j *addJob) mailTask(t addTask) {
 	storeIn = text.Xargs(strings.Join(vals, "\n"))
 
 	mailData := "/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_mail_data"
-	os.MkdirAll(mailData+"/_data/", 0o777)
+	os.MkdirAll(mailData+"/_data/", 0o755)
 	var volume string
 	if strings.HasPrefix(storeIn, "/") {
 		t.log("Using " + storeIn + " for email storage")
-		os.MkdirAll(storeIn, 0o777)
+		os.MkdirAll(storeIn, 0o755)
 		os.Symlink(storeIn+"/"+j.domain, mailData+"/_data/"+j.domain)
 		volume = "      - " + storeIn + ":/var/mail/"
 	} else {
 		dir := "/home/" + j.ctx + "/mail/" + j.domain + "/"
 		t.log("Creating " + dir + " for emails")
-		os.MkdirAll(dir, 0o777)
+		os.MkdirAll(dir, 0o755)
 		os.Symlink(dir, mailData+"/_data/"+j.domain)
 		volume = "      - " + dir + ":/var/mail/" + j.domain + "/"
 	}
@@ -631,7 +631,7 @@ func (j *addJob) torSetup(t addTask) {
 		folder = "hidden_service/" + strconv.Itoa(highest+1)
 	}
 	// tor_dir is mounted into the user's tor container, so dirs and files there go through the tenant helpers too
-	os.MkdirAll(torDir, 0o777)
+	os.MkdirAll(torDir, 0o755)
 	if tenantfs.Mkdir(torDir, torDir+"/"+folder+"/authorized_clients") != nil {
 		t.log("FATAL ERROR: Failed to create " + torDir + "/" + folder)
 		return

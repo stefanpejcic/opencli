@@ -199,7 +199,7 @@ func backup(args []string) int {
 
 	baseName := filepath.Base(b.username)
 	logDir := "/var/log/openpanel/admin/backups"
-	os.MkdirAll(logDir, 0o777)
+	os.MkdirAll(logDir, 0o755)
 	b.logFile = logDir + "/" + baseName + "_backup_" + timestamp + ".log"
 
 	diskEstimate, diskFree, diskSource := int64(0), int64(0), "unknown"
@@ -222,7 +222,7 @@ func backup(args []string) int {
 		if tenantfs.Chown(destRoot, destDir, statUID(destRoot)+":"+statGID(destRoot)) != nil {
 			b.warn("Could not chown " + destDir + " to the account (non-fatal).")
 		}
-	} else if err := os.MkdirAll(destDir, 0o777); err != nil {
+	} else if err := os.MkdirAll(destDir, 0o755); err != nil {
 		fmt.Fprintf(os.Stderr, "mkdir: cannot create directory '%s': %s\n", destDir, strings.TrimPrefix(err.Error(), "mkdir "+destDir+": "))
 		b.die("Cannot create backup folder "+destDir, 1)
 	}
@@ -289,7 +289,7 @@ func backup(args []string) int {
 		os.RemoveAll(stage)
 	}()
 	for _, d := range []string{"db", "system", "features", "core", "ftp", "caddy/domains", "caddy/ssl/acme", "caddy/ssl/custom", "caddy/domlogs", "caddy/waf", "caddy/stats", "caddy/suspended", "bind/zones", "docker", "emails/dkim"} {
-		os.MkdirAll(stage+"/"+d, 0o777)
+		os.MkdirAll(stage+"/"+d, 0o755)
 	}
 
 	// --- manifest ---
@@ -489,7 +489,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		}
 		if len(dirs) > 0 {
 			b.log(fmt.Sprintf("Archiving mailboxes from %s for %d domain(s) ...", store, len(dirs)))
-			os.MkdirAll(stage+"/mail_external", 0o777)
+			os.MkdirAll(stage+"/mail_external", 0o755)
 			lf, _ := os.OpenFile(b.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
 			targs := append([]string{"-C", filepath.Dir(store), "--numeric-owner", "--acls", "--xattrs", "-cf", stage + "/mail_external/mail.tar"}, dirs...)
 			c := b.lowprio("tar", targs...)
@@ -518,7 +518,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		alt := mailDomainAlt(domains)
 		dp := regexp.MustCompile("@(" + alt + ")([|: ]|$)")
 		rp := regexp.MustCompile("@(" + alt + ")/")
-		os.MkdirAll(stage+"/emails", 0o777)
+		os.MkdirAll(stage+"/emails", 0o755)
 		grepFile(dms+"/postfix-accounts.cf", stage+"/emails/postfix-accounts.cf", dp)
 		grepFile(dms+"/postfix-regex.cf", stage+"/emails/postfix-regex.cf", rp)
 		grepFile(dms+"/dovecot-quotas.cf", stage+"/emails/dovecot-quotas.cf", dp)

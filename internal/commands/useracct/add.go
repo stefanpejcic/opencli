@@ -33,7 +33,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -474,7 +473,7 @@ func (j *addJob) fixPastaSelinux() {
 	ok := os.WriteFile(tmp+"/pasta_local.te", []byte(addPastaTE), 0o666) == nil &&
 		sh.C("checkmodule", "-M", "-m", "-o", "pasta_local.mod", "pasta_local.te").Dir(tmp).Quiet().OK() &&
 		sh.C("semodule_package", "-o", "pasta_local.pp", "-m", "pasta_local.mod").Dir(tmp).Quiet().OK() &&
-		os.MkdirAll("/etc/openpanel/docker/selinux", 0o777) == nil &&
+		os.MkdirAll("/etc/openpanel/docker/selinux", 0o755) == nil &&
 		cpFile(tmp+"/pasta_local.pp", addPastaModule) == nil &&
 		sh.C("semodule", "-i", "pasta_local.pp").Dir(tmp).Quiet().OK()
 	if !ok {
@@ -492,8 +491,8 @@ func (j *addJob) setupPodman() {
 	cfg := home + "/.config/containers"
 
 	// graphroot stays under docker-data/ so the rest of opencli (backups, quota, restore) keeps the same layout as rootless docker; additionalimagestores points at the shared read-only store from PODMAN_INSTALL.sh so containers reuse pulled images instead of duplicating them
-	os.MkdirAll(home+"/docker-data", 0o777)
-	os.MkdirAll(cfg, 0o777)
+	os.MkdirAll(home+"/docker-data", 0o755)
+	os.MkdirAll(cfg, 0o755)
 	os.WriteFile(cfg+"/storage.conf", []byte(`[storage]
 driver = "overlay"
 graphroot = "`+home+`/docker-data"
@@ -530,7 +529,7 @@ mount_program = "/usr/bin/fuse-overlayfs"
 	// write the slice override before user@ starts, otherwise plan-apply restarts user@ later and kills the fresh podman socket and containers
 	slice := "/etc/systemd/system/user-" + j.userID + ".slice.d"
 	if !conf.IsFile(slice + "/override.conf") {
-		os.MkdirAll(slice+"/", 0o777)
+		os.MkdirAll(slice+"/", 0o755)
 		os.WriteFile(slice+"/override.conf", []byte("[Slice]\nDelegate=yes\n"), 0o666)
 		sh.C("systemctl", "daemon-reload").Quiet().Run()
 	}
@@ -862,7 +861,7 @@ func (j *addJob) configureEnvironment() {
 
 	// Socket dirs and config files
 	for _, d := range []string{"mysqld", "postgres", "redis", "valkey", "memcached", "mongodb", "php"} {
-		os.MkdirAll(home+"/sockets/"+d, 0o777)
+		os.MkdirAll(home+"/sockets/"+d, 0o755)
 	}
 	cp("/etc/openpanel/mysql/user.cnf", home+"/custom.cnf")
 	cp("/etc/openpanel/postgres/postgresql.conf", home+"/postgre_custom.conf")
@@ -987,8 +986,7 @@ func (j *addJob) sendWelcomeEmail() {
 		req.Header.Set("Content-Type", w.FormDataContentType())
 		dialer := &net.Dialer{}
 		client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-			Proxy:           http.ProxyFromEnvironment,
+			Proxy: http.ProxyFromEnvironment,
 			DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 				return dialer.DialContext(ctx, "tcp4", addr)
 			},
@@ -1018,7 +1016,7 @@ func (j *addJob) generatePasswordHash() {
 
 func (j *addJob) createUserVolume() {
 	vol := "/home/" + j.username + "/docker-data/volumes/" + j.username + "_html_data/_data/"
-	os.MkdirAll(vol, 0o777)
+	os.MkdirAll(vol, 0o755)
 	addModeR(vol, 0o020)
 	link := "/home/" + j.username + "/files"
 	if st, err := os.Lstat(link); err == nil {
@@ -1133,7 +1131,7 @@ func (j *addJob) autostartServices() {
 	sock := "unix:///hostfs/run/user/" + j.userID + "/podman/podman.sock"
 	u := j.username
 	script := `e=0; ok=0; while [[ $e -lt 60 ]]; do if CONTAINER_HOST=` + sock + ` podman --remote info >/dev/null 2>&1; then ((ok++)); [[ $ok -ge 3 ]] && break; else ok=0; fi; sleep 3; ((e+=3)); done; cd /home/` + u + `/; for svc in ` + list + `; do for try in 1 2 3; do CONTAINER_HOST=` + sock + ` podman-compose -f /home/` + u + `/docker-compose.yml up -d $svc && break; (( try < 3 )) && sleep $(( try * 2 )); done; done`
-	logf, err := os.Create("/tmp/autostart_" + u + ".log")
+	logf, err := os.OpenFile("/tmp/autostart_"+u+".log", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return
 	}

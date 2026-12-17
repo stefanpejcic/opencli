@@ -45,6 +45,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"opencli/internal/bandwidth"
@@ -906,10 +907,8 @@ var dnsPortRe = regexp.MustCompile(`^( *- *")([0-9.]+:)?(53:53/(tcp|udp)")`)
 
 func (r *run) performStartupActions() {
 	cause := detectRebootCause()
-	os.MkdirAll("/tmp/redis", 0o777)
-	os.Chmod("/tmp/redis", 0o777) // for redis
-	os.MkdirAll("/tmp/ssh_cm", 0o700)
-	os.Chmod("/tmp/ssh_cm", 0o700) // for ssh connections to slave servers
+	rootTmpDir("/tmp/redis", 0o777)  // for redis
+	rootTmpDir("/tmp/ssh_cm", 0o700) // for ssh connections to slave servers
 	ip := field(sh.C("hostname", "-I").Str(), 1)
 	if b, err := os.ReadFile("/root/docker-compose.yml"); err == nil {
 		ls := strings.Split(string(b), "\n")
@@ -1161,4 +1160,17 @@ func (r *run) emailDailyReport() {
 		return
 	}
 	r.emailNotification("Daily Usage Report", "Daily Usage Report", "")
+}
+
+// rootTmpDir makes the dir in /tmp without following a planted symlink, a private dir someone else made first is replaced too
+func rootTmpDir(p string, mode os.FileMode) {
+	if fi, err := os.Lstat(p); err == nil {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		notRoot := !ok || st.Uid != 0
+		if !fi.IsDir() || (mode&0o077 == 0 && notRoot) {
+			os.RemoveAll(p)
+		}
+	}
+	os.Mkdir(p, mode)
+	os.Chmod(p, mode)
 }

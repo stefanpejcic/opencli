@@ -276,7 +276,7 @@ func (d *dnsJob) rndc(args ...string) {
 }
 
 func (d *dnsJob) moveToBackup(domain string) {
-	os.MkdirAll(dnsZones+"backups/", 0o777)
+	os.MkdirAll(dnsZones+"backups/", 0o755)
 	src := dnsZones + domain + ".zone"
 	if err := os.Rename(src, dnsZones+"backups/"+domain+".zone."+time.Now().Format("20060102150405")); err != nil {
 		fmt.Fprintf(os.Stderr, "mv: cannot stat '%s': No such file or directory\n", src)
@@ -452,7 +452,7 @@ func (d *dnsJob) create(domain string) {
 	}
 	pairs = append(pairs, "{rpemail}", rp, "{server_ip}", ip, "YYYYMMDD", ts)
 	content := strings.TrimRight(replaceAll(tpl, pairs...), "\n")
-	os.MkdirAll(dnsZones, 0o777)
+	os.MkdirAll(dnsZones, 0o755)
 	os.WriteFile(dnsZones+domain+".zone", []byte(content+"\n"), 0o666&^0o022)
 
 	// delete drops the zone from named.conf.local, without it back bind never loaded the new file

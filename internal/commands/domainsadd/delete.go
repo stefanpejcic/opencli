@@ -183,7 +183,7 @@ func (j *delJob) removeApexDNS() {
 		update = true
 	}
 	if update {
-		os.MkdirAll(filepath.Dir(tldFile), 0o777)
+		os.MkdirAll(filepath.Dir(tldFile), 0o755)
 		// wget -O truncates the file before it even connects
 		if f, err := os.Create(tldFile); err == nil {
 			f.Close()

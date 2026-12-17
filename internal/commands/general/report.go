@@ -384,7 +384,7 @@ func reportUserDetails(s *reportSection, user string) {
 }
 
 func report(args []string) int {
-	lock, err := os.OpenFile("/tmp/opencli_report.lock", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	lock, err := os.OpenFile("/tmp/opencli_report.lock", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
 	if err == nil {
 		defer lock.Close()
 		if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {

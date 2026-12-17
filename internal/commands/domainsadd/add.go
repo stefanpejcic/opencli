@@ -212,7 +212,7 @@ func (j *addJob) isModule(m string) bool {
 }
 
 func (j *addJob) refreshTLD() {
-	os.MkdirAll(filepath.Dir(addTLDFile), 0o777)
+	os.MkdirAll(filepath.Dir(addTLDFile), 0o755)
 	if wgetFile("https://publicsuffix.org/list/public_suffix_list.dat", addTLDFile+".tmp", 3) {
 		os.Rename(addTLDFile+".tmp", addTLDFile)
 	} else {
@@ -599,7 +599,7 @@ func (j *addJob) makeDocrootDirs() {
 		}
 	}
 	for _, d := range dirs {
-		os.MkdirAll(d, 0o777)
+		os.MkdirAll(d, 0o755)
 	}
 	// the docroot is picked by the user and may already exist, so it's created from a checked cwd inside the volume
 	if tenantfs.Mkdir(htmlRoot, siteDir) != nil {

@@ -52,7 +52,7 @@ func MailDir(ctx, domain string) string {
 
 // withLock serializes compose edits, domains-add runs the mail and dns steps in parallel
 func withLock(ctx string, fn func() bool) bool {
-	f, err := os.OpenFile("/tmp/.backup-mounts-"+ctx+".lock", os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile("/tmp/.backup-mounts-"+ctx+".lock", os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return false
 	}

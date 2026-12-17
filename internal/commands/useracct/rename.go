@@ -165,7 +165,7 @@ func renameMoveData(oldName, newName, context string) {
 		if _, err := os.Lstat(src); err != nil {
 			continue
 		}
-		os.MkdirAll(core+"/"+context, 0o777)
+		os.MkdirAll(core+"/"+context, 0o755)
 		dst := core + "/" + context + "/" + f
 		if _, err := os.Lstat(dst); err != nil {
 			os.Rename(src, dst)

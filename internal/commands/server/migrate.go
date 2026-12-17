@@ -707,7 +707,7 @@ func (m *migration) run() {
 		dumpFile := "/root/openpanel_migrate_dump.sql"
 		dumped := false
 		if f, err := os.Create(dumpFile); err == nil {
-			ef, _ := os.Create("/tmp/migrate_dump.err")
+			ef, _ := os.OpenFile("/tmp/migrate_dump.err", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
 			c := sh.C("podman", "exec", "openpanel_mysql", "sh", "-c", `mariadb-dump -uroot -p"$MYSQL_ROOT_PASSWORD" --all-databases --single-transaction --routines --events --triggers --flush-privileges`).Stdout(f)
 			if ef != nil {
 				c.Stderr(ef)

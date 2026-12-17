@@ -170,7 +170,7 @@ func restore(args []string) int {
 		}
 		r.work = w
 	} else {
-		if os.MkdirAll(r.work, 0o777) != nil {
+		if os.MkdirAll(r.work, 0o755) != nil {
 			cli.Fail("[ERROR] Cannot create WORK dir: %s", r.work)
 		}
 		if dirHasEntries(r.work) {
@@ -182,7 +182,7 @@ func restore(args []string) int {
 	defer os.RemoveAll(r.work)
 
 	timestamp := time.Now().Format("2006-01-02_15-04-05")
-	os.MkdirAll("/var/log/openpanel/admin/imports", 0o777)
+	os.MkdirAll("/var/log/openpanel/admin/imports", 0o755)
 	r.logFile = "/var/log/openpanel/admin/imports/openpanel-import_" + timestamp + ".log"
 
 	fmt.Println("Import started, log file: " + r.logFile)
@@ -334,7 +334,7 @@ func restore(args []string) int {
 
 	// 9) Reload services + quotas
 	if d := r.work + "/caddy/stats/" + r.origUsername; conf.IsDir(d) {
-		os.MkdirAll("/var/log/caddy/stats/", 0o777)
+		os.MkdirAll("/var/log/caddy/stats/", 0o755)
 		cpA(d, "/var/log/caddy/stats/")
 	}
 	r.log("Reloading services ...")
@@ -744,7 +744,7 @@ func (r *restoreJob) restoreHome() {
 	}
 	r.log("Checking disk space for home directory restore ...")
 	used, err := strconv.ParseInt(duField("-sk", r.work+"/homedir"), 10, 64)
-	os.MkdirAll("/home", 0o777)
+	os.MkdirAll("/home", 0o755)
 	if err == nil && used > 0 {
 		if free, ok := freeKB("/home"); ok {
 			r.log(fmt.Sprintf("  Home directory size (~%d MB)", used/1024))
@@ -829,7 +829,7 @@ func (r *restoreJob) restoreHome() {
 	if conf.IsFile(r.work+"/mail_external/path.txt") && conf.IsFile(r.work+"/mail_external/mail.tar") {
 		mp := strings.TrimRight(conf.Read(r.work+"/mail_external/path.txt"), "\n")
 		r.log("Restoring external mail → " + mp + " ...")
-		os.MkdirAll(mp, 0o777)
+		os.MkdirAll(mp, 0o755)
 		list := r.work + "/mail_external/.extracted.list"
 		lst, _ := os.Create(list)
 		lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
@@ -1036,7 +1036,7 @@ func readLinesAll(path string) []string {
 func (r *restoreJob) restoreStaticConfig() {
 	fdir := "/etc/openpanel/openpanel/features"
 	if fs, _ := filepath.Glob(r.work + "/features/*.txt"); len(fs) > 0 {
-		os.MkdirAll(fdir, 0o777)
+		os.MkdirAll(fdir, 0o755)
 		for _, f := range fs {
 			bn := filepath.Base(f)
 			if !restoreRegular(f) || !regexp.MustCompile(`^[A-Za-z0-9_.-]+\.txt$`).MatchString(bn) {
@@ -1055,7 +1055,7 @@ func (r *restoreJob) restoreStaticConfig() {
 		for _, n := range []string{"logintoken.txt", "custom_message.html"} {
 			os.RemoveAll(r.work + "/core/" + n)
 		}
-		os.MkdirAll(conf.UsersDir+"/"+r.username, 0o777)
+		os.MkdirAll(conf.UsersDir+"/"+r.username, 0o755)
 		cpAContents(r.work+"/core", conf.UsersDir+"/"+r.username)
 		r.log("Core config restored.")
 	}
@@ -1070,7 +1070,7 @@ func (r *restoreJob) restoreDomains() {
 	}
 	r.log("Restoring domains ...")
 	for _, d := range []string{"/etc/openpanel/caddy/domains/", "/var/log/caddy/domlogs/", "/var/log/caddy/coraza_waf/", "/etc/bind/zones/", "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/", "/etc/openpanel/caddy/ssl/custom/", "/var/log/caddy/stats/"} {
-		os.MkdirAll(d, 0o777)
+		os.MkdirAll(d, 0o755)
 	}
 
 	w := r.work
@@ -1110,7 +1110,7 @@ func (r *restoreJob) restoreDomains() {
 		r.domains[domain] = true
 
 		if s := w + "/caddy/domlogs/" + domain + ".log"; restoreRegular(s) {
-			os.MkdirAll("/var/log/caddy/domlogs/"+domain, 0o777)
+			os.MkdirAll("/var/log/caddy/domlogs/"+domain, 0o755)
 			cpA(s, "/var/log/caddy/domlogs/"+domain+"/access.log")
 		}
 		if s := w + "/caddy/waf/" + domain + ".log"; restoreRegular(s) {
