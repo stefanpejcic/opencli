@@ -62,8 +62,8 @@ const (
 	updLogDir = "/var/log/openpanel/admin/docker"
 	// pulls into the shared store use their own runroot, see docker-autostart
 	updRunroot = "/run/containers/shared-storage"
-	// first release on each php branch with the latest php security fixes (CVE-2026-109618, CVE-2026-109619), bump on the next php security release
-	updPHPFixed = "8.2.36 8.3.37 8.4.28 8.5.13 8.6.0"
+	// first release on each php branch with the latest php security fixes (17 December 2026: CVE-2026-151113 and CVE-2026-150630 in mod_php, CVE-2026-150691 in the JIT), bump on the next php security release
+	updPHPFixed = "8.2.37 8.3.38 8.4.29 8.5.14 8.6.1"
 	// php-fpm blocks from the compose template replace the ones still on shinsenter/php
 	updPHPTemplate = "/etc/openpanel/docker/compose/2.0/docker-compose.yml"
 )
