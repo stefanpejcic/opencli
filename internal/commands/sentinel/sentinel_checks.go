@@ -508,6 +508,99 @@ func diskDetails(pct int) string {
 	return ojson.Compact(ojson.New().Set("kind", "disk").Set("percent", pct).Set("partitions", parts))
 }
 
+type storeLayer struct {
+	ID     string `json:"id"`
+	Parent string `json:"parent"`
+	Layer  string `json:"layer"`
+}
+
+// storeJSON reads one of podman's json lists, a missing file is an empty list
+func storeJSON(f string) ([]storeLayer, error) {
+	b, err := os.ReadFile(f)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var l []storeLayer
+	if err := json.Unmarshal(b, &l); err != nil {
+		return nil, fmt.Errorf("%s: %w", f, err)
+	}
+	return l, nil
+}
+
+// sharedLayers knows which layers each shared image holds and which of them images and containers in the other stores are built on
+type sharedLayers struct {
+	chain  map[string][]string
+	needed map[string]bool
+}
+
+func readSharedLayers(store string, others []string) (*sharedLayers, error) {
+	s := &sharedLayers{chain: map[string][]string{}, needed: map[string]bool{}}
+	parent := map[string]string{}
+	for _, f := range []string{"layers.json", "volatile-layers.json"} {
+		ls, err := storeJSON(store + "/overlay-layers/" + f)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range ls {
+			parent[l.ID] = l.Parent
+		}
+		for _, o := range others {
+			ls, err := storeJSON(o + "/overlay-layers/" + f)
+			if err != nil {
+				return nil, err
+			}
+			for _, l := range ls {
+				if l.Parent != "" {
+					s.needed[l.Parent] = true
+				}
+			}
+		}
+	}
+	// an image pulled there with every layer already in the shared store has no layer of its own, only its top one named
+	for _, o := range others {
+		ims, err := storeJSON(o + "/overlay-images/images.json")
+		if err != nil {
+			return nil, err
+		}
+		for _, i := range ims {
+			s.needed[i.Layer] = true
+		}
+	}
+	ims, err := storeJSON(store + "/overlay-images/images.json")
+	if err != nil {
+		return nil, err
+	}
+	for _, i := range ims {
+		s.chain[i.ID] = nil
+		for l := i.Layer; l != "" && len(s.chain[i.ID]) < 1000; l = parent[l] {
+			s.chain[i.ID] = append(s.chain[i.ID], l)
+		}
+	}
+	return s, nil
+}
+
+// lastHolder reports whether deleting the image would take away a layer another store needs, no other shared image has it
+func (s *sharedLayers) lastHolder(id string) bool {
+	held := map[string]bool{}
+	for other, ls := range s.chain {
+		if other == id {
+			continue
+		}
+		for _, l := range ls {
+			held[l] = true
+		}
+	}
+	for _, l := range s.chain[id] {
+		if s.needed[l] && !held[l] {
+			return true
+		}
+	}
+	return false
+}
+
 // the shared store has no containers of its own, so "unused" means no containers.json anywhere points at the image
 func pruneSharedImages() (removed, failed []string, errMsg string) {
 	store := podman.SharedImageStore()
@@ -536,6 +629,12 @@ func pruneSharedImages() (removed, failed []string, errMsg string) {
 			}
 		}
 	}
+	others := []string{"/var/lib/containers/storage"}
+	homes, _ := filepath.Glob("/home/*/docker-data")
+	layers, err := readSharedLayers(store, append(others, homes...))
+	if err != nil {
+		return nil, nil, "could not read " + err.Error()
+	}
 	out := tmo(30, "podman", "--root", store, "images", "--no-trunc", "--format", "{{.ID}} {{.Repository}}:{{.Tag}}").NoErr().Str()
 	ls := lines(out)
 	key := func(l string) string { k, _, _ := strings.Cut(l, " "); return k }
@@ -557,6 +656,10 @@ func pruneSharedImages() (removed, failed []string, errMsg string) {
 		if age, ok := ageSecs(store + "/overlay-images/" + id); ok && age < 1440*60 {
 			continue
 		}
+		// another store's image or container is built on its layers (a common Alpine or Debian base), without them it can't start or be updated
+		if layers.lastHolder(id) {
+			continue
+		}
 		if names == "<none>:<none>" {
 			names = id[:min(12, len(id))]
 		}
@@ -564,6 +667,7 @@ func pruneSharedImages() (removed, failed []string, errMsg string) {
 		if tmo(60, "skopeo", "delete", "containers-storage:[overlay@"+store+"+/run/containers/shared-storage]"+id).Quiet().Run() == nil {
 			sh.C("chmod", "-R", "o+rX", store).Quiet().Run()
 			removed = append(removed, names)
+			delete(layers.chain, id)
 		} else {
 			failed = append(failed, names)
 		}
