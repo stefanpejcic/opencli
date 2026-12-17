@@ -113,6 +113,27 @@ func grepR(re *regexp.Regexp, quiet bool, paths ...string) bool {
 // syslogMarker is the postrotate line only our /etc/logrotate.d/syslog has, it tells our file apart from a distro one
 const syslogMarker = "systemctl reload rsyslog >/dev/null 2>&1 || true"
 
+// syslogInOther reports whether a file in dir other than our own syslog one rotates /var/log/syslog, comments don't count
+func syslogInOther(dir string) bool {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if !e.Type().IsRegular() || e.Name() == "syslog" {
+			continue
+		}
+		for _, l := range conf.Lines(filepath.Join(dir, e.Name())) {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "#") {
+				continue
+			}
+			for _, w := range strings.Fields(strings.ReplaceAll(l, "{", " ")) {
+				if strings.Trim(w, `"'`) == "/var/log/syslog" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func logrotate(args []string) int {
 	requirement.Command("logrotate")
 
@@ -152,6 +173,13 @@ func logrotate(args []string) int {
 
 	// syslog, our own file from older runs gets rewritten too since it had size instead of maxsize
 	ownSyslog := conf.IsFile("/etc/logrotate.d/syslog") && strings.Contains(conf.Read("/etc/logrotate.d/syslog"), syslogMarker)
+	// rsyslog installed after OpenPanel brings its own file, with both logrotate.service fails every night on a duplicate log entry
+	if ownSyslog && syslogInOther("/etc/logrotate.d") {
+		if err := os.Remove("/etc/logrotate.d/syslog"); err == nil {
+			ownSyslog = false
+			fmt.Println("Removed /etc/logrotate.d/syslog, another file there already rotates /var/log/syslog.")
+		}
+	}
 	if ownSyslog || !grepR(regexp.MustCompile("/var/log/syslog"), false, "/etc/logrotate.conf", "/etc/logrotate.d/") {
 		conf.WriteInPlace("/etc/logrotate.d/syslog", `/var/log/syslog {
     su root adm
