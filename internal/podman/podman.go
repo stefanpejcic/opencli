@@ -156,6 +156,11 @@ func EnsureRunning(container, composeDir, service string, timeout int) bool {
 	}
 	// --no-deps: without it podman-compose 1.0.6 can remove other services of the stack and not start them again
 	sh.C("podman-compose", "up", "-d", "--no-deps", service).Dir(composeDir).Timeout(time.Duration(timeout) * time.Second).Quiet().Run()
+	if IsRunning(container) {
+		return true
+	}
+	// the panel's container has no /root/docker-compose.yml, a stopped container can still be started from there
+	sh.C("podman", "start", container).Timeout(time.Duration(timeout) * time.Second).Quiet().Run()
 	return IsRunning(container)
 }
 

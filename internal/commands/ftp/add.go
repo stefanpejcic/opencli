@@ -4,7 +4,7 @@
 // Usage: opencli ftp-add <NEW_USERNAME> <NEW_PASSWORD> <FOLDER> <OPENPANEL_USERNAME> [--quota=<MB>] [--debug]
 // Author: Stefan Pejcic
 // Created: 22.05.2024
-// Last Modified: 11.12.2026
+// Last Modified: 17.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -85,8 +85,8 @@ func add(args []string) int {
 	if hasUser(usersList, username) {
 		cli.Fail("ERROR: FTP User '%s' already exists.", username)
 	}
-	if !podman.IsRunning("openadmin_ftp") {
-		podman.EnsureRunning("openadmin_ftp", "/root", "openadmin_ftp", 0)
+	if !podman.EnsureRunning("openadmin_ftp", "/root", "openadmin_ftp", 0) {
+		cli.Fail("ERROR: The FTP server is not running and could not be started.")
 	}
 	addCreate(ctx, username, password, directory, opUser, quota, usersList, debug)
 	return 0
