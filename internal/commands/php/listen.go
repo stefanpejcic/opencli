@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/php/listen.go
-// Description: View or change how a user's websites reach php-fpm: TCP port 9000, a unix socket, or Caddy talking to the socket directly without a webserver container.
-// Usage: opencli php-listen <USERNAME> [port|socket|caddy] [--webserver nginx|apache|openresty]
+// Description: View or change how a user's websites reach php-fpm: TCP port 9000 or a unix socket.
+// Usage: opencli php-listen <USERNAME> [port|socket]
 // Author: Stefan Pejcic
 // Created: 01.11.2026
 // Last Modified: 18.12.2026
@@ -36,7 +36,6 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -50,20 +49,17 @@ import (
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "php-listen",
-		Desc:  "View or change how a user's websites reach php-fpm: TCP port 9000, a unix socket, or Caddy talking to the socket directly without a webserver container.",
-		Usage: "opencli php-listen <USERNAME> [port|socket|caddy] [--webserver nginx|apache|openresty]",
+		Desc:  "View or change how a user's websites reach php-fpm: TCP port 9000 or a unix socket.",
+		Usage: "opencli php-listen <USERNAME> [port|socket]",
 		Run:   listen,
 	})
 }
 
 func listenUsage() int {
-	fmt.Print(`Usage: opencli php-listen <USERNAME> [port|socket|caddy] [--webserver nginx|apache|openresty]
+	fmt.Print(`Usage: opencli php-listen <USERNAME> [port|socket]
 
   port     webserver reaches php-fpm-X.Y:9000 (default)
   socket   webserver reaches php-fpm over /run/php/php-fpm-X.Y/www.sock
-  caddy    no webserver container, Caddy serves files and talks to the php-fpm socket itself
-
-  --webserver  webserver to start again when leaving caddy mode (default: the one used before caddy, or nginx)
 `)
 	return 1
 }
@@ -130,16 +126,6 @@ func containsLine(text, want string) bool {
 	return false
 }
 
-func caddyMountsHome() bool {
-	out := sh.C("podman", "inspect", "caddy", "--format", "{{range .Mounts}}{{.Destination}} {{end}}").NoErr().Str()
-	for _, d := range strings.Split(out, " ") {
-		if d == "/home" {
-			return true
-		}
-	}
-	return false
-}
-
 func listen(args []string) int {
 	username, target, backWs := "", "", ""
 parse:
@@ -155,7 +141,7 @@ parse:
 			backWs = args[1]
 			args = args[2:]
 			continue
-		case a == "port" || a == "socket" || a == "caddy":
+		case a == "port" || a == "socket":
 			target = a
 		case a == "-h" || a == "--help":
 			return listenUsage()
@@ -216,15 +202,6 @@ parse:
 		fmt.Printf("ERROR: %s runs LSPHP itself, it doesn't use php-fpm.\n", webServer)
 		return 1
 	}
-	if target == "caddy" {
-		for _, l := range conf.Lines(envFile) {
-			if strings.HasPrefix(l, "PROXY_HTTP_PORT=") {
-				fmt.Printf("ERROR: Varnish is enabled for %s, disable it first, caddy mode has no webserver for Varnish to sit in front of.\n", username)
-				return 1
-			}
-		}
-	}
-
 	uid := 0
 	if st, err := os.Stat("/home/" + context); err == nil {
 		uid = int(st.Sys().(*syscall.Stat_t).Uid)
@@ -241,7 +218,6 @@ parse:
 			runningPHP = append(runningPHP, l)
 		}
 	}
-	defaultPHP := phplisten.EnvValue(context, "DEFAULT_PHP_VERSION")
 
 	// domain <tab> docroot <tab> php version
 	domains := db.Plain("SELECT domain_url, docroot, php_version FROM domains WHERE user_id = '"+db.Escape(userID)+"'", "-D", db.Database, "-sN").NoErr().Str()
@@ -293,77 +269,7 @@ parse:
 		}
 	}
 
-	if target == "caddy" {
-		if !caddyMountsHome() {
-			fmt.Println("- Caddy doesn't see /home yet, adding a read-only mount and recreating it (every site on the server reconnects)")
-			if !strings.Contains(conf.Read("/root/docker-compose.yml"), "/home:/home:ro") {
-				listenCaddyMount()
-			}
-			sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").Quiet().Run()
-			if !caddyMountsHome() {
-				fmt.Println("ERROR: caddy still doesn't mount /home, check /root/docker-compose.yml")
-				return 1
-			}
-		}
-
-		// caddy talks to php-fpm itself, so websites need one running, an account without domains doesn't
-		if len(runningPHP) == 0 && domains != "" && defaultPHP != "" {
-			runningPHP = []string{"php-fpm-" + defaultPHP}
-		}
-		shown := strings.Join(runningPHP, " ")
-		if shown == "" {
-			shown = "none, no domains"
-		}
-		fmt.Println("- Recreating php-fpm on the socket: " + shown)
-		composeUp(runningPHP...)
-		for _, c := range runningPHP {
-			for i := 0; i < 30; i++ {
-				if podman.CtxIsListening(context, c) {
-					break
-				}
-				time.Sleep(2 * time.Second)
-			}
-		}
-
-		for _, line := range strings.Split(domains, "\n") {
-			f := readTabs(line, 3)
-			domain, docroot, php := f[0], f[1], f[2]
-			if domain == "" {
-				continue
-			}
-			cf := "/etc/openpanel/caddy/domains/" + domain + ".conf"
-			if !conf.IsFile(cf) {
-				fmt.Printf("  %s: no caddy conf, skipped\n", domain)
-				continue
-			}
-			// the vhost knows the version the domain really runs, the db column can lag behind
-			v := ""
-			if b, err := os.ReadFile(vhostDir + "/" + domain + ".conf"); err == nil {
-				if m := phpFpmRe.FindString(string(b)); m != "" {
-					v = versionOnly.FindString(m)
-				}
-			}
-			if v == "" {
-				v = php
-			}
-			phplisten.CaddyConfDirect(cf, context, docroot, v)
-			fmt.Printf("  %s: caddy -> php-fpm-%s socket, docroot %s\n", domain, v, docroot)
-		}
-		if !sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().OK() {
-			fmt.Println("WARNING: caddy reload failed, check: podman exec caddy caddy validate --config /etc/caddy/Caddyfile")
-		}
-
-		if webServer != "" && webServer != "caddy" {
-			listenSetEnv(envFile, "PHP_CADDY_PREV_WEB_SERVER", webServer)
-			podman.ComposeCtx(context, "stop", webServer).Dir("/home/" + context).Quiet().Run()
-			fmt.Printf("- Stopped %s, its vhosts are kept for switching back\n", webServer)
-		}
-		listenSetEnv(envFile, "WEB_SERVER", "caddy")
-		fmt.Printf("Done, Caddy now talks to php-fpm directly for %s\n", username)
-		return 0
-	}
-
-	// port or socket, possibly coming back from caddy mode
+	// caddy mode was removed in 2.0.39, accounts still on it come back to their webserver here
 	if current == "caddy" {
 		if backWs == "" {
 			backWs = phplisten.EnvValue(context, "PHP_CADDY_PREV_WEB_SERVER")
@@ -456,29 +362,4 @@ parse:
 	}
 	fmt.Printf("Done, %s now reaches php-fpm over %s for %s\n", webServer, target, username)
 	return 0
-}
-
-// listenCaddyMount adds the /home mount under caddy's log mount in /root/docker-compose.yml
-func listenCaddyMount() {
-	const logMount = "      - /var/log/caddy/:/var/log/caddy/"
-	start := regexp.MustCompile(`^  caddy:`)
-	end := regexp.MustCompile(`^  [a-z]`)
-	conf.SedFile("/root/docker-compose.yml", func(lines []string) []string {
-		in := false
-		for i, l := range lines {
-			if !in {
-				if start.MatchString(l) {
-					in = true
-				}
-				continue
-			}
-			if l == logMount {
-				lines[i] = l + "\n      - /home:/home:ro"
-			}
-			if end.MatchString(l) {
-				in = false
-			}
-		}
-		return lines
-	})
 }

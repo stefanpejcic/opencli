@@ -495,6 +495,9 @@ func (j *addJob) getWebServer() {
 	j.log("Detecting web server")
 	j.webServer = addWSRe.FindString(envValue(j.ctx, "WEB_SERVER"))
 	j.phpListen = phplisten.Mode(j.ctx)
+	if j.phpListen == "caddy" {
+		j.die("This account uses the removed caddy mode, switch it first: opencli php-listen " + j.user + " socket")
+	}
 	if j.webServer == "nginx" {
 		j.ensureNginxConf()
 	}

@@ -38,9 +38,7 @@ import (
 	"syscall"
 
 	"opencli/internal/cli"
-	"opencli/internal/conf"
 	"opencli/internal/db"
-	"opencli/internal/phplisten"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -57,8 +55,6 @@ func init() {
 
 var (
 	docrootValidRe = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
-	docrootPhpRe   = regexp.MustCompile(`php-fpm-[0-9.]+`)
-	docrootVerRe   = regexp.MustCompile(`[0-9.]+`)
 	docrootPathRe  = regexp.MustCompile(`(/var/www/html/[^>;]*)`)
 )
 
@@ -143,6 +139,12 @@ func docrootUpdate(domain, newDocroot string, log func(string)) int {
 		return 1
 	}
 
+	ws := editWebServer(context)
+	if ws == "caddy" {
+		fmt.Printf("ERROR: user %s uses the removed caddy mode, switch it first: opencli php-listen %s socket\n", user, user)
+		return 1
+	}
+
 	db.Plain("UPDATE domains SET docroot='" + db.Escape(newDocroot) + "' WHERE domain_url='" + db.Escape(domain) + "';").Run()
 	result, _ := db.Plain("SELECT COUNT(*) FROM domains WHERE docroot = '"+db.Escape(newDocroot)+"' AND domain_url = '"+db.Escape(domain)+"';", "-N").Out()
 
@@ -167,7 +169,6 @@ func docrootUpdate(domain, newDocroot string, log func(string)) int {
 	}
 
 	log("Checking webserver configuration")
-	ws := editWebServer(context)
 	docrootVhostEdit(domain, context, ws, newDocroot)
 
 	fmt.Printf("Docroot updated to: %s for domain: %s\n", newDocroot, domain)
@@ -175,18 +176,6 @@ func docrootUpdate(domain, newDocroot string, log func(string)) int {
 }
 
 func docrootVhostEdit(domain, context, ws, newDocroot string) {
-	if ws == "caddy" {
-		caddyConf := "/etc/openpanel/caddy/domains/" + domain + ".conf"
-		php := ""
-		if m := docrootPhpRe.FindString(conf.Read(caddyConf)); m != "" {
-			php = docrootVerRe.FindString(m)
-		}
-		if php != "" {
-			phplisten.CaddyConfDirect(caddyConf, context, newDocroot, php)
-		}
-		sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().Run()
-		return
-	}
 	vhost := "/home/" + context + "/docker-data/volumes/" + context + "_webserver_data/_data/" + domain + ".conf"
 	tenantfs.Edit(tenantfs.Volume(context, "webserver_data"), vhost, func(in []byte) ([]byte, error) {
 		s := string(in)

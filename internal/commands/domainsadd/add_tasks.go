@@ -102,11 +102,6 @@ func (j *addJob) vhostTask(t addTask) {
 		t.log("Skipping vhost creation (--skip_vhost)")
 		return
 	}
-	// caddy mode has no webserver container or vhost, its caddy conf points at php-fpm instead
-	if j.webServer == "caddy" {
-		t.log("Caddy talks to php-fpm directly, no vhost needed")
-		return
-	}
 	varnish := j.isVarnish()
 	if !j.skipContainers {
 		// podman-compose up recreates running containers too, which drops every site, so only start what's down
@@ -305,12 +300,6 @@ func (j *addJob) caddyTask(t addTask) {
 			ls[i] = addSecRule.ReplaceAllLiteralString(l, "SecRuleEngine "+waf)
 		}
 		conf.WriteFileKeep(domainsFile, strings.Join(ls, "\n"), false)
-	}
-
-	// caddy mode, php_fastcgi on the user's socket instead of the webserver ports
-	if j.webServer == "caddy" {
-		t.log("Pointing Caddy at php-fpm-" + j.php + " over the socket")
-		phplisten.CaddyConfDirect(domainsFile, j.ctx, j.docroot, j.php)
 	}
 
 	// varnish routing is skipped on purpose, bash only set VARNISH in another subshell so it was always false here

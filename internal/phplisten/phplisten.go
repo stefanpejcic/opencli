@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/phplisten/phplisten.go
-// Description: How a user's webserver reaches php-fpm: TCP port 9000 (default), a unix socket, or caddy talking to the socket directly.
+// Description: How a user's webserver reaches php-fpm: TCP port 9000 (default) or a unix socket.
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 01.11.2026
@@ -44,7 +44,7 @@ const SocketDir = "/run/php"
 // EnvValue reads a key from the user's .env with quotes and whitespace removed
 func EnvValue(ctx, key string) string { return conf.Env("/home/"+ctx+"/.env", key) }
 
-// Mode is port (default), socket, or caddy when caddy talks to php-fpm itself
+// Mode is port (default) or socket, caddy only for accounts left on the caddy mode removed in 2.0.39
 func Mode(ctx string) string {
 	if EnvValue(ctx, "WEB_SERVER") == "caddy" {
 		return "caddy"
@@ -55,7 +55,7 @@ func Mode(ctx string) string {
 	return "port"
 }
 
-// HostSocket is the host path of a php version's socket, what caddy dials in caddy mode
+// HostSocket is the host path of a php version's socket
 func HostSocket(ctx, version string) string {
 	return "/home/" + ctx + "/sockets/php/php-fpm-" + version + "/www.sock"
 }
@@ -77,74 +77,7 @@ func VhostTransport(mode, vhost string) string {
 	return toPortNginx.ReplaceAllString(vhost, "fastcgi_pass${1}${2}:9000;")
 }
 
-var (
-	reverseProxy = regexp.MustCompile(`^\s*reverse_proxy\s+https?://`)
-	indent       = regexp.MustCompile(`^(\s*)`)
-)
-
-// CaddyConfDirect comments out the domain's reverse_proxy blocks and puts php_fastcgi on the user's socket instead
-func CaddyConfDirect(confPath, ctx, docroot, php string) error {
-	sock := HostSocket(ctx, php)
-	rel := "/" + strings.TrimLeft(docroot, "/")
-	if strings.HasPrefix(docroot, "/var/www/html") {
-		rel = docroot[len("/var/www/html"):]
-	}
-	hostRoot := strings.TrimRight(fmt.Sprintf("/home/%s/docker-data/volumes/%s_html_data/_data%s", ctx, ctx, rel), "/")
-	b, err := os.ReadFile(confPath)
-	if err != nil {
-		return err
-	}
-	lines := undoDirect(strings.Split(string(b), "\n"))
-	ctRoot := strings.TrimRight(docroot, "/")
-	if ctRoot == "" {
-		ctRoot = "/var/www/html"
-	}
-	var out []string
-	for i := 0; i < len(lines); {
-		l := lines[i]
-		if reverseProxy.MatchString(l) {
-			ind := indent.FindStringSubmatch(l)[1]
-			out = append(out, ind+"#php-direct-begin", ind+"root * "+hostRoot, ind+"php_fastcgi unix/"+sock+" {",
-				ind+"  root "+ctRoot, ind+"}", ind+"file_server", ind+"#php-direct-end")
-			depth := 0
-			for i < len(lines) {
-				depth += strings.Count(lines[i], "{") - strings.Count(lines[i], "}")
-				out = append(out, "#php-proxy# "+lines[i])
-				i++
-				if depth <= 0 {
-					break
-				}
-			}
-			continue
-		}
-		out = append(out, l)
-		i++
-	}
-	return os.WriteFile(confPath, []byte(strings.Join(out, "\n")), 0o644)
-}
-
-// undoDirect strips a previous direct block so a docroot or version change can just run again
-func undoDirect(lines []string) []string {
-	var out []string
-	skip := false
-	for _, l := range lines {
-		t := strings.TrimSpace(l)
-		if t == "#php-direct-begin" {
-			skip = true
-			continue
-		}
-		if t == "#php-direct-end" {
-			skip = false
-			continue
-		}
-		if !skip {
-			out = append(out, strings.TrimPrefix(l, "#php-proxy# "))
-		}
-	}
-	return out
-}
-
-// CaddyConfProxy undoes CaddyConfDirect, the original reverse_proxy blocks come back
+// CaddyConfProxy removes the php_fastcgi block of the old caddy mode, the original reverse_proxy blocks come back
 func CaddyConfProxy(confPath string) error {
 	b, err := os.ReadFile(confPath)
 	if err != nil {
