@@ -101,6 +101,21 @@ func Slaves() string {
 	return sh.C(bin, "cluster-exec", "servers").NoErr().Str()
 }
 
+var slaveRe = regexp.MustCompile(`"role": *"slave"`)
+
+// SlaveBin is the openadmin binary when this server is a slave, it takes images and update downloads from the master;
+// "" on a master or a single server, and with OPENCLI_FROM_REGISTRY=1
+func SlaveBin() string {
+	if os.Getenv("OPENCLI_FROM_REGISTRY") == "1" {
+		return ""
+	}
+	b, err := os.ReadFile(state)
+	if err != nil || !slaveRe.Match(b) {
+		return ""
+	}
+	return Bin()
+}
+
 // Self is this server's hostname
 func Self() string {
 	h, _ := os.Hostname()

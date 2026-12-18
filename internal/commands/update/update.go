@@ -687,6 +687,10 @@ func (u *updater) runUpdateImmediately(version string) int {
 
 // pullImage pulls img, prints podman's output and copies it to the update log, two tries of 10 minutes so a slow mirror doesn't fail the update
 func (u *updater) pullImage(img string) error {
+	if masterPull(img) {
+		u.info(img + " taken from the master")
+		return nil
+	}
 	var err error
 	for try := 1; try <= 2; try++ {
 		var w io.Writer = os.Stdout

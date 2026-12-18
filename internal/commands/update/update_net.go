@@ -108,6 +108,10 @@ func curlOnce(url, dest string, connect, total time.Duration) (string, error) {
 
 // wgetDownload is wget --timeout=T --tries=N -q -O dest url, returns wget's exit code
 func wgetDownload(ctx context.Context, url, dest string, timeout time.Duration, tries int) int {
+	// a slave asks the master first, it may have no internet access of its own
+	if code, ok := masterDownload(url, dest); ok {
+		return code
+	}
 	f, err := os.Create(dest)
 	if err != nil {
 		return 3
@@ -151,6 +155,9 @@ func wgetOnce(ctx context.Context, url string, w io.Writer, timeout time.Duratio
 
 // wgetSpider is wget --spider -q url
 func wgetSpider(url string) bool {
+	if exists, ok := masterHas(url); ok {
+		return exists
+	}
 	c := httpClient(0, 0, true)
 	resp, err := c.Head(url)
 	if err != nil {

@@ -213,6 +213,9 @@ func (u *updState) hasDigest(store, image, digest string) bool {
 	if digest == "" {
 		return false
 	}
+	if u.hasMasterImage(store, image) {
+		return true
+	}
 	out, _ := u.storePodman(store, "image", "inspect", "--format", "{{.Digest}} {{range .RepoDigests}}{{.}} {{end}}", image).NoErr().Out()
 	for _, tok := range strings.Split(out, " ") {
 		for _, l := range strings.Split(tok, "\n") {
@@ -225,10 +228,20 @@ func (u *updState) hasDigest(store, image, digest string) bool {
 }
 
 func updRemoteDigest(image string) string {
+	// a slave asks the master, which may have the internet access the slave lacks
+	if d := updMasterDigest(image); d != "" {
+		return d
+	}
 	return sh.C("skopeo", "inspect", "--format", "{{.Digest}}", "docker://"+image).NoErr().Str()
 }
 
 func (u *updState) pullImage(store, image string) bool {
+	if u.pullFromMaster(store, image) {
+		if store == "shared" {
+			podman.FixSharedPerms()
+		}
+		return true
+	}
 	if store == "shared" {
 		img := updQualify(image)
 		ok := sh.C("skopeo", "copy", "-q", "docker://"+img, "containers-storage:[overlay@"+u.shared+"+"+updRunroot+"]"+img).Quiet().OK()
