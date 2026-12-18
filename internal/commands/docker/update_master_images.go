@@ -83,6 +83,13 @@ func (u *updState) pullFromMaster(store, image string) bool {
 		}
 		return false
 	}
-	u.log("  " + image + " taken from the master")
+	from := "the master"
+	switch {
+	case strings.Contains(out, "own images"):
+		from = "the master's own images"
+	case strings.Contains(out, "registry pull"):
+		from = "the master, pulled from the registry"
+	}
+	u.log("  " + image + " taken from " + from)
 	return true
 }
