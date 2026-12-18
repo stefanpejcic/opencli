@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/email/track.go
 // Description: Sent and received emails of every account, read from the mail server log into one database per user.
-// Usage: opencli email-track sync [--quiet] | list --user=<user> [--search=<text>] [--direction=in|out] [--status=<status>] [--from=<unix time>] [--to=<unix time>] [--limit=<n>] [--offset=<n>] [--json] | status [--json] | clear --user=<user>|--all | rebuild
+// Usage: opencli email-track sync [--quiet] | list --user=<user>[,<user>...]|--all [--search=<text>] [--direction=in|out] [--status=<status>] [--from=<unix time>] [--to=<unix time>] [--limit=<n>] [--offset=<n>] [--json] | status [--json] | clear --user=<user>|--all | rebuild
 // Author: Stefan Pejcic
 // Created: 18.12.2026
 // Last Modified: 18.12.2026
@@ -62,6 +62,7 @@ const (
 	// the first run reads at most this much of the log
 	trMaxBackfill = 512 << 20
 	trBatch       = 20000
+	trMaxOffset   = 50000
 )
 
 // vars so tests can point them somewhere else
@@ -75,7 +76,7 @@ const trUsage = `Usage: opencli email-track <command>
 
 Commands:
   sync [--quiet]                       Read new lines of the mail server log into the databases, runs from cron every minute.
-  list --user=<user> [options]         Show sent and received emails of a user.
+  list --user=<user>[,<user>] | --all  Show sent and received emails of one, several or all users.
       --search=<text>                  Only emails with this text in an address, message ID or server answer.
       --direction=in|out               Only received or only sent emails.
       --status=<status>                delivered, queued, failed, rejected or blocked.
@@ -91,7 +92,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "email-track",
 		Desc:  "Sent and received emails of every account, read from the mail server log into one database per user.",
-		Usage: "opencli email-track sync [--quiet] | list --user=<user> [--search=<text>] [--direction=in|out] [--status=<status>] [--from=<unix time>] [--to=<unix time>] [--limit=<n>] [--offset=<n>] [--json] | status [--json] | clear --user=<user>|--all | rebuild",
+		Usage: "opencli email-track sync [--quiet] | list --user=<user>[,<user>...]|--all [--search=<text>] [--direction=in|out] [--status=<status>] [--from=<unix time>] [--to=<unix time>] [--limit=<n>] [--offset=<n>] [--json] | status [--json] | clear --user=<user>|--all | rebuild",
 		Run:   emailTrack,
 	})
 }
@@ -608,7 +609,7 @@ func trSQL(file, sql string) error {
 }
 
 func trQuery(file, sql string) (string, error) {
-	return sh.C("sqlite3", "-batch", "-bail", "-readonly", "-cmd", ".timeout 10000", file).NoErr().Stdin(sql).Out()
+	return sh.C("sqlite3", "-batch", "-readonly", "-cmd", ".timeout 10000", file).NoErr().Stdin(sql).Out()
 }
 
 func trInt(s string, def, lo, hi int64) int64 {
@@ -652,50 +653,118 @@ type trResult struct {
 	Rows   []json.RawMessage `json:"rows"`
 }
 
-func trFind(user string, opt map[string]string) (trResult, error) {
+// trFind merges the history of several users, newest first
+func trFind(users []string, opt map[string]string) (trResult, error) {
 	res := trResult{Days: trDays(), Counts: map[string]int{}, Rows: []json.RawMessage{}}
-	file, ok := trUserDB(user)
-	if !ok || !conf.IsDir(filepath.Dir(file)) {
-		return res, errors.New("User '" + user + "' not found.")
+	files := map[string]string{}
+	for _, u := range users {
+		file, ok := trUserDB(u)
+		if !ok || !conf.IsDir(filepath.Dir(file)) {
+			// a list can have a user that was deleted a moment ago
+			if len(users) > 1 {
+				continue
+			}
+			return res, errors.New("User '" + u + "' not found.")
+		}
+		if conf.IsFile(file) {
+			files[u] = file
+		}
 	}
-	if !conf.IsFile(file) {
+	if len(files) == 0 {
 		return res, nil
 	}
-	limit, offset := trInt(opt["--limit"], 50, 1, 500), trInt(opt["--offset"], 0, 0, 1<<31)
-	out, err := trQuery(file, "SELECT status, count(*) FROM mail WHERE "+trWhere(opt, false)+" GROUP BY status;\nSELECT '---';\n"+
-		"SELECT json_object('id',id,'time',time,'updated',updated,'direction',dir,'from',sender,'to',rcpt,'forwarded_to',target,'login',login,'message_id',msgid,'size',size,"+
-		"'status',status,'kind',kind,'reason',reason,'relay',relay,'folder',folder,'tries',tries,'events',json(events)) FROM mail WHERE "+trWhere(opt, true)+
-		fmt.Sprintf(" ORDER BY time DESC, id DESC LIMIT %d OFFSET %d;\n", limit, offset))
+	limit, offset := trInt(opt["--limit"], 50, 1, 500), trInt(opt["--offset"], 0, 0, trMaxOffset)
+
+	// times first and the full rows only for the page, one sqlite3 goes through all databases
+	var q strings.Builder
+	for u, f := range files {
+		trOpen(&q, f)
+		fmt.Fprintf(&q, "SELECT 'c', status, count(*) FROM mail WHERE %s GROUP BY status;\n", trWhere(opt, false))
+		fmt.Fprintf(&q, "SELECT 'r', time, rowid, '%s' FROM mail WHERE %s ORDER BY time DESC, id DESC LIMIT %d;\n", u, trWhere(opt, true), offset+limit)
+	}
+	out, err := trQuery(":memory:", q.String())
 	if err != nil {
 		return res, errors.New("Could not read the email history.")
 	}
-	counts, rows, _ := strings.Cut(out+"\n", "---\n")
-	for _, l := range strings.Split(counts, "\n") {
-		if s, n, ok := strings.Cut(l, "|"); ok {
-			res.Counts[s], _ = strconv.Atoi(n)
-			if opt["--status"] == "" || opt["--status"] == s {
-				res.Total += res.Counts[s]
+	type hit struct {
+		time  int64
+		rowid string
+		user  string
+	}
+	var hits []hit
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Split(l, "|")
+		switch {
+		case len(f) == 3 && f[0] == "c":
+			n, _ := strconv.Atoi(f[2])
+			res.Counts[f[1]] += n
+			if opt["--status"] == "" || opt["--status"] == f[1] {
+				res.Total += n
 			}
+		case len(f) == 4 && f[0] == "r":
+			t, _ := strconv.ParseInt(f[1], 10, 64)
+			hits = append(hits, hit{t, f[2], f[3]})
 		}
 	}
-	for _, l := range strings.Split(rows, "\n") {
-		if json.Valid([]byte(l)) {
-			res.Rows = append(res.Rows, json.RawMessage(l))
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].time != hits[j].time {
+			return hits[i].time > hits[j].time
+		}
+		return hits[i].user < hits[j].user
+	})
+	hits = hits[min(int(offset), len(hits)):min(int(offset+limit), len(hits))]
+	if len(hits) == 0 {
+		return res, nil
+	}
+
+	ids := map[string][]string{}
+	for _, h := range hits {
+		ids[h.user] = append(ids[h.user], h.rowid)
+	}
+	q.Reset()
+	for u, list := range ids {
+		trOpen(&q, files[u])
+		fmt.Fprintf(&q, "SELECT '%s '||rowid||' '||json_object('user','%s','id',id,'time',time,'updated',updated,'direction',dir,'from',sender,'to',rcpt,'forwarded_to',target,'login',login,'message_id',msgid,'size',size,"+
+			"'status',status,'kind',kind,'reason',reason,'relay',relay,'folder',folder,'tries',tries,'events',json(events)) FROM mail WHERE rowid IN (%s);\n", u, u, strings.Join(list, ","))
+	}
+	if out, err = trQuery(":memory:", q.String()); err != nil {
+		return res, errors.New("Could not read the email history.")
+	}
+	rows := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.SplitN(l, " ", 3); len(f) == 3 && json.Valid([]byte(f[2])) {
+			rows[f[0]+" "+f[1]] = f[2]
+		}
+	}
+	for _, h := range hits {
+		// gone when a sync rewrote the row between the two reads
+		if r, ok := rows[h.user+" "+h.rowid]; ok {
+			res.Rows = append(res.Rows, json.RawMessage(r))
 		}
 	}
 	return res, nil
 }
 
+// trOpen switches sqlite3 to a user's database, the path only has letters, numbers, dashes and underscores
+func trOpen(q *strings.Builder, file string) {
+	fmt.Fprintf(q, ".open --readonly %s\n.timeout 10000\n", file)
+}
+
 func trList(opt map[string]string, asJSON bool) int {
-	if opt["--user"] == "" {
+	users := strings.FieldsFunc(opt["--user"], func(r rune) bool { return r == ',' })
+	if _, all := opt["--all"]; all == (len(users) > 0) {
 		fmt.Print(trUsage)
 		return 1
+	} else if all {
+		for _, f := range trDBs() {
+			users = append(users, filepath.Base(filepath.Dir(f)))
+		}
 	}
 	if d := opt["--direction"]; d != "" && d != "in" && d != "out" {
 		fmt.Println("ERROR: --direction is in or out.")
 		return 1
 	}
-	res, err := trFind(opt["--user"], opt)
+	res, err := trFind(users, opt)
 	if err != nil {
 		cli.Errf("ERROR: %s", err)
 		return 1
@@ -711,14 +780,18 @@ func trList(opt map[string]string, asJSON bool) int {
 	fmt.Printf("%-19s  %-9s  %-9s  %s\n", "TIME", "DIRECTION", "STATUS", "FROM -> TO")
 	for _, raw := range res.Rows {
 		var r struct {
-			Time                                int64
-			Direction, Status, From, To, Reason string
+			Time                                      int64
+			User, Direction, Status, From, To, Reason string
 		}
 		json.Unmarshal(raw, &r)
 		if r.From == "" {
 			r.From = "<>"
 		}
-		fmt.Printf("%-19s  %-9s  %-9s  %s -> %s\n", time.Unix(r.Time, 0).Format("2006-01-02 15:04:05"), r.Direction, r.Status, r.From, r.To)
+		who := ""
+		if len(users) > 1 {
+			who = " (" + r.User + ")"
+		}
+		fmt.Printf("%-19s  %-9s  %-9s  %s -> %s\n", time.Unix(r.Time, 0).Format("2006-01-02 15:04:05"), r.Direction, r.Status, r.From, r.To+who)
 		if r.Status != "delivered" && r.Reason != "" {
 			fmt.Printf("%21s%s\n", "", r.Reason)
 		}

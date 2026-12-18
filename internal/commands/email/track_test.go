@@ -237,20 +237,35 @@ func TestTrackDatabase(t *testing.T) {
 	if n := trSave(p, trTestOwners, 0); n != 2 {
 		t.Fatalf("saved %d", n)
 	}
-	res, err := trFind("ana", map[string]string{})
+	res, err := trFind([]string{"ana"}, map[string]string{})
 	if err != nil || res.Total != 2 || len(res.Rows) != 2 || res.Counts["delivered"] != 1 || res.Counts["rejected"] != 1 {
 		t.Fatalf("%+v %v", res, err)
 	}
-	if res, _ = trFind("ana", map[string]string{"--search": "o'x", "--direction": "out"}); len(res.Rows) != 1 || !strings.Contains(string(res.Rows[0]), `"ok\" .quit`) {
+	if res, _ = trFind([]string{"ana"}, map[string]string{"--search": "o'x", "--direction": "out"}); len(res.Rows) != 1 || !strings.Contains(string(res.Rows[0]), `"ok\" .quit`) {
 		t.Fatalf("%+v", res)
 	}
-	if res, _ = trFind("ana", map[string]string{"--status": "rejected"}); res.Total != 1 || res.Counts["delivered"] != 1 {
+	if res, _ = trFind([]string{"ana"}, map[string]string{"--status": "rejected"}); res.Total != 1 || res.Counts["delivered"] != 1 {
 		t.Fatalf("%+v", res)
+	}
+	// several users are one list
+	if err := os.Mkdir(filepath.Join(dir, "bob"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rows := []trRow{{ID: "b1", T: 1, Status: "delivered", Dir: "in"}, {ID: "b2", T: 1 << 39, Status: "delivered", Dir: "in"}}
+	if err := trSQL(filepath.Join(dir, "bob", trDBName), trInsertSQL(rows)); err != nil {
+		t.Fatal(err)
+	}
+	res, err = trFind([]string{"ana", "bob", "gone"}, map[string]string{"--limit": "3"})
+	if err != nil || res.Total != 4 || res.Counts["delivered"] != 3 || len(res.Rows) != 3 || !strings.HasPrefix(string(res.Rows[0]), `{"user":"bob","id":"b2"`) || !strings.HasPrefix(string(res.Rows[2]), `{"user":"ana"`) {
+		t.Fatalf("merged: %+v %v", res, err)
+	}
+	if res, _ = trFind([]string{"ana", "bob"}, map[string]string{"--limit": "3", "--offset": "3"}); len(res.Rows) != 1 || !strings.Contains(string(res.Rows[0]), `"id":"b1"`) {
+		t.Fatalf("second page: %+v", res)
 	}
 	if err := trSQL(filepath.Join(dir, "ana", trDBName), trPruneSQL(1<<40)); err != nil {
 		t.Fatal(err)
 	}
-	if res, _ = trFind("ana", map[string]string{}); res.Total != 0 {
+	if res, _ = trFind([]string{"ana"}, map[string]string{}); res.Total != 0 {
 		t.Fatalf("pruned: %+v", res)
 	}
 }
