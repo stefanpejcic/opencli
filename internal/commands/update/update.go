@@ -398,7 +398,7 @@ func (u *updater) updateCheck() {
 		if isVersionSkipped(remote) {
 			status = "Skipped version"
 		} else {
-			writeNotificationForUpdateCheck("info", "New OpenPanel update is available", "Installed version: "+local+" | Available version: "+remote)
+			writeNotificationForUpdateCheck("info", "New OpenPanel update is available", "Installed version: "+local+" | Available version: "+remote+" | Changelog: https://openpanel.com/docs/changelog/"+remote+"/")
 			status = "Update available"
 		}
 	}
