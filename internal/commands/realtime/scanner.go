@@ -170,8 +170,8 @@ func (clamavScanner) scan(t []target, ext extSet) ([]hit, int, error) {
 	if len(files) == 0 {
 		return nil, 0, nil
 	}
-	// without the events flag every scan leaves two podman lines in the service's journal
-	out, err := sh.C("podman", "--events-backend=none", "exec", "-i", clamContainer, "clamdscan", "--fdpass", "--infected", "--no-summary", "--file-list=/dev/stdin").
+	// without the events flag every scan leaves two podman lines in the service's journal, and conmon warns about every list it can't send in one piece
+	out, err := sh.C("podman", "--events-backend=none", "--log-level=error", "exec", "-i", clamContainer, "clamdscan", "--fdpass", "--infected", "--no-summary", "--file-list=/dev/stdin").
 		Stdin(strings.Join(files, "\n") + "\n").Timeout(30 * time.Minute).Combined()
 	if sh.Code(err) >= 2 {
 		return nil, len(files), fmt.Errorf("clamdscan: %s", firstLine(out, err))
