@@ -35,7 +35,9 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"unsafe"
@@ -70,6 +72,42 @@ type watcher struct {
 	resolveFn func(handle []byte) string
 	events    atomic.Int64
 	overflow  atomic.Int64
+	// held while events are taken from the kernel and passed on
+	mu sync.Mutex
+}
+
+// watchFDEnv is the fanotify fd a replaced daemon passes to the new version, changes made meanwhile wait in it
+const watchFDEnv = "OPENCLI_REALTIME_FD"
+
+// inheritedWatcher picks up the watch of the version that ran before us
+func inheritedWatcher(ext extSet) *watcher {
+	fd, err := strconv.Atoi(os.Getenv(watchFDEnv))
+	os.Unsetenv(watchFDEnv)
+	if err != nil || fd < 3 {
+		return nil
+	}
+	syscall.CloseOnExec(fd)
+	mfd, err := syscall.Open(homeBase, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		syscall.Close(fd)
+		return nil
+	}
+	w := &watcher{fd: fd, mountFd: mfd, ext: ext, cache: map[string]string{}}
+	w.resolveFn = w.resolve
+	return w
+}
+
+// waitReadable blocks until fd has data
+func waitReadable(fd int) error {
+	p := struct {
+		fd              int32
+		events, revents int16
+	}{int32(fd), 1, 0}
+	_, _, e := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&p)), 1, 0, 0, 0, 0)
+	if e != 0 {
+		return e
+	}
+	return nil
 }
 
 func newWatcher(ext extSet) (*watcher, error) {
@@ -109,14 +147,20 @@ func (w *watcher) close() {
 func (w *watcher) run(emit func(path string, dir bool)) error {
 	buf := make([]byte, 256*1024)
 	for {
-		n, err := syscall.Read(w.fd, buf)
-		if err == syscall.EINTR {
+		if err := waitReadable(w.fd); err == syscall.EINTR {
 			continue
+		} else if err != nil {
+			return fmt.Errorf("waiting for fanotify events: %v", err)
 		}
-		if err != nil {
+		w.mu.Lock()
+		n, err := syscall.Read(w.fd, buf)
+		if err == nil {
+			w.parse(buf[:n], emit)
+		}
+		w.mu.Unlock()
+		if err != nil && err != syscall.EINTR {
 			return fmt.Errorf("reading fanotify events: %v", err)
 		}
-		w.parse(buf[:n], emit)
 	}
 }
 

@@ -1154,6 +1154,7 @@ func (u *updater) updateOpencli(noLog bool) {
 		code := u.fetchOpencli(base, asset, tmp)
 		if code == 0 {
 			if os.Rename(tmp, dir+"/opencli") == nil {
+				sh.UseNewBinary = true
 				u.info("[✔] Terminal commands updated successfully")
 				cleanOpencliDir(dir)
 			} else {

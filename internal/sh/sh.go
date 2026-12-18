@@ -124,6 +124,10 @@ func (c *Cmd) build(ctx context.Context) *exec.Cmd {
 	} else {
 		cmd = exec.Command(c.name, c.args...)
 	}
+	// after an update replaced our binary, a command that's still running finishes with the version it started with
+	if c.name == Self() && !UseNewBinary && Replaced() {
+		cmd.Path, cmd.Err = "/proc/self/exe", nil
+	}
 	if len(c.env) > 0 {
 		cmd.Env = append(os.Environ(), c.env...)
 	}
@@ -267,6 +271,15 @@ func Self() string {
 		return p
 	}
 	return "/usr/local/bin/opencli"
+}
+
+// UseNewBinary is set by opencli update once it replaced the binary, its next steps should run the new version
+var UseNewBinary bool
+
+// Replaced is true when the binary on disk isn't the one we run any more
+func Replaced() bool {
+	p, err := os.Readlink("/proc/self/exe")
+	return err == nil && strings.HasSuffix(p, " (deleted)")
 }
 
 // Opencli runs another opencli command through the dispatcher, same as `opencli X` in the scripts

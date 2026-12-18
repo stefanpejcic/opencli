@@ -65,6 +65,9 @@ func deferredFile() string { return stateDir + "/deferred.json" }
 // retryFile has the files waiting for another try while the service is stopped
 func retryFile() string { return stateDir + "/retry.json" }
 
+// pendingFile keeps changed files that weren't scanned yet when the daemon stopped
+func pendingFile() string { return stateDir + "/pending.json" }
+
 const (
 	cfgFile  = "/etc/openpanel/openadmin/config/realtime_scan.ini"
 	unitName = "openpanel-realtime-scan"
@@ -547,12 +550,16 @@ func pickScannerFrom(want string, infos []scannerInfo) (string, error) {
 func daemon() int {
 	c := loadConfig()
 	os.MkdirAll(runDir, 0o700)
-	w, err := newWatcher(c.ext)
+	w, err := inheritedWatcher(c.ext), error(nil)
+	if w == nil {
+		w, err = newWatcher(c.ext)
+	}
 	if err != nil {
 		cli.Errf("ERROR: %v", err)
 		return 1
 	}
 	p := newPending(c.delay)
+	p.load(pendingFile(), time.Now())
 	// files in excluded folders, each one scanned once slowEvery after its first change
 	slow := newPendingFor(slowEvery, slowEvery)
 	excludes = c.excludes
@@ -564,6 +571,7 @@ func daemon() int {
 		fmt.Printf("Picked up %d files whose scan failed before the restart.\n", n)
 	}
 	stop := func() {
+		p.save(pendingFile())
 		slow.save(deferredFile())
 		retry.save(retryFile())
 	}
@@ -582,6 +590,16 @@ func daemon() int {
 		os.Exit(1)
 	}()
 
+	// notifications being sent, a switch to a new version waits for them
+	var sending atomic.Int64
+	send := func(fn func()) {
+		sending.Add(1)
+		go func() {
+			defer sending.Add(-1)
+			fn()
+		}()
+	}
+
 	st := &state{PID: os.Getpid(), Started: stamp()}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -597,6 +615,13 @@ func daemon() int {
 			return 0
 		case <-time.After(500 * time.Millisecond):
 		}
+		if sh.Replaced() && sending.Load() == 0 {
+			w.switchBinary(func() {
+				stop()
+				st.Events, st.Matched = w.events.Load(), matched.Load()
+				st.save()
+			})
+		}
 		st.Events, st.Matched, st.Overflows, st.Pending, st.Deferred, st.Retrying = w.events.Load(), matched.Load(), w.overflow.Load(), p.size(), slow.size(), retry.size()
 		if time.Since(lastSave) > 5*time.Second {
 			st.save()
@@ -604,7 +629,7 @@ func daemon() int {
 		}
 		if time.Since(lastFlush) > 15*time.Second {
 			lastFlush = time.Now()
-			go flushDigest()
+			send(flushDigest)
 		}
 		retried := retry.due(time.Now())
 		batch := existing(append(append(p.due(time.Now()), slow.due(time.Now())...), retried...))
@@ -637,7 +662,8 @@ func daemon() int {
 			st.GaveUp += int64(len(gaveUp))
 			st.Retrying = retry.size()
 			if ErrorDue() {
-				go scanFailed(err, st.Retrying, len(gaveUp))
+				scanErr, waiting := err, st.Retrying
+				send(func() { scanFailed(scanErr, waiting, len(gaveUp)) })
 			}
 			st.save()
 			select {
@@ -667,11 +693,29 @@ func daemon() int {
 			st.Detections += int64(len(out))
 			st.Quarantined += int64(countQuarantined(out))
 			// in the background, the notification and emails take a few seconds and the next scan shouldn't wait for them
-			go report(out, cur.name())
+			name := cur.name()
+			send(func() { report(out, name) })
 		}
 		st.save()
 		lastSave = time.Now()
 	}
+}
+
+// switchBinary continues as the opencli that's on disk now, same pid and same fanotify queue so no change is missed, only returns when that isn't possible
+func (w *watcher) switchBinary(save func()) {
+	bin := sh.Self()
+	if st, err := os.Stat(bin); err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	// the reader waits here, changes from now on stay in the queue
+	w.mu.Lock()
+	save()
+	fmt.Println("opencli was updated, continuing with the new version.")
+	syscall.Syscall(syscall.SYS_FCNTL, uintptr(w.fd), syscall.F_SETFD, 0)
+	err := syscall.Exec(bin, os.Args, append(os.Environ(), watchFDEnv+"="+strconv.Itoa(w.fd)))
+	// systemd starts the new version, what was waiting is saved
+	cli.Errf("ERROR: can't continue with the new version: %v", err)
+	os.Exit(1)
 }
 
 // gone is what of in isn't in batch any more
