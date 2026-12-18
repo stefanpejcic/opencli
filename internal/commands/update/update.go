@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 11.12.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -70,7 +70,6 @@ func init() {
 const (
 	composeFile          = "/root/docker-compose.yml"
 	configFile           = "/etc/openpanel/openpanel/conf/openpanel.config"
-	skipVersionsFile     = "/etc/openpanel/upgrade/skip_versions"
 	keepKernels          = 2
 	updateTimeout        = 300
 	openpanelRestartFlag = "/root/openpanel_restart_needed"
@@ -89,6 +88,9 @@ const (
 	cyan   = "\033[0;36m"
 	nc     = "\033[0m" // no color/restart
 )
+
+// var so tests can change it
+var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"
 
 type updater struct {
 	noRestart bool
@@ -143,6 +145,7 @@ Options:
     --check             Check if update is available
     --force             Force update even when autopatch/autoupdate is disabled
     --no-restart        Don't restart OpenPanel/OpenAdmin after the update, flag them as needing a restart instead
+                        (OpenAdmin 2.0.39+ still switches to the new version, that doesn't need a restart)
     (no argument)       Update if autopatch/autoupdate is enabled
     --admin             Update OpenAdmin UI only
     --panel             Update OpenPanel UI only
@@ -279,7 +282,11 @@ func getLocalVersion() string {
 
 // ---------------------- GET AVAILABLE ---------------------- #
 func (u *updater) getRemoteVersion(beta bool) string {
-	body := curlBody("https://hub.docker.com/v2/repositories/"+u.imageName()+"/tags", 0)
+	return newestTag(u.remoteTags(), beta)
+}
+
+func (u *updater) remoteTags() []string {
+	body := curlBody("https://hub.docker.com/v2/repositories/"+u.imageName()+"/tags?page_size=100", 0)
 	var tags []string
 	if o, err := ojson.ParseObject(strings.TrimSpace(body)); err == nil {
 		if r, ok := o.Get("results"); ok {
@@ -297,9 +304,10 @@ func (u *updater) getRemoteVersion(beta bool) string {
 			}
 		}
 	}
-	if len(tags) == 0 {
-		return ""
-	}
+	return tags
+}
+
+func newestTag(tags []string, beta bool) string {
 	var pick []string
 	for _, t := range tags {
 		if beta {
@@ -339,18 +347,42 @@ func compareVersions(v1, v2 string) int {
 	return 1
 }
 
+func major(version string) string {
+	m, _, _ := strings.Cut(version, ".")
+	return m
+}
+
+// autoVersion is what an automatic update may install, autopatch allows 2.0 to 2.1 and autoupdate 2.x to 3.x, empty when nothing is allowed
+func autoVersion(local, remote string, autopatch, autoupdate bool, tags func() []string) string {
+	if major(remote) == major(local) {
+		if autopatch {
+			return remote
+		}
+		return ""
+	}
+	if autoupdate {
+		return remote
+	}
+	if !autopatch {
+		return ""
+	}
+	// a new major is out but not wanted, the current one can still have a newer release
+	var same []string
+	for _, t := range tags() {
+		if major(t) == major(local) {
+			same = append(same, t)
+		}
+	}
+	if v := newestTag(same, false); v != "" && compareVersions(local, v) == -1 {
+		return v
+	}
+	return ""
+}
+
 // ---------------------- USERS CAN SET VERSION TO BE SKIPPED ---------------------- #
 func isVersionSkipped(version string) bool {
-	b, err := os.ReadFile(skipVersionsFile)
-	if err != nil {
-		return false
-	}
-	re, err := regexp.Compile(version)
-	if err != nil {
-		re = regexp.MustCompile(regexp.QuoteMeta(version))
-	}
-	for _, l := range strings.Split(string(b), "\n") {
-		if re.MatchString(l) {
+	for _, l := range conf.Lines(skipVersionsFile) {
+		if strings.TrimSpace(l) == version {
 			return true
 		}
 	}
@@ -582,7 +614,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	}
 
 	// ---------------------- 7. DOWNLOAD OPENADMIN FILES FROM GITHUB
-	u.updateOpenadmin(false)
+	u.updateOpenadmin(version, false)
 
 	// ---------------------- 8. RUN VERSION-SPECIFIC FILES IF EXIST
 	u.runVersionSpecificScriptsInRange(u.localVer, version)
@@ -598,9 +630,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	}
 
 	// ---------------------- 10. IF MAJOR VERSION, ALSO UPDATE SYSTEM, DOCKER AND KERNEL
-	curMajor, _, _ := strings.Cut(u.localVer, ".")
-	newMajor, _, _ := strings.Cut(version, ".")
-	if text.Atoi(curMajor) < text.Atoi(newMajor) {
+	if text.Atoi(major(u.localVer)) < text.Atoi(major(version)) {
 		u.updateSystem("-y")
 		u.log("Updating caddy image")
 		ok := true
@@ -939,11 +969,19 @@ func hasMsgid(p string) bool {
 }
 
 // ---------------------- UPDATES TRANSLATIONS ONLY, THEN RESTARTS OPENPANEL ---------------------- #
-func (u *updater) updateTranslations() {
-	u.updateLocales(true)
+func (u *updater) updateTranslations() bool {
+	ok := u.updateLocales(true)
 	u.info("Restarting OpenPanel service")
-	sh.C("podman", "restart", "openpanel").Quiet().Run()
+	if !sh.C("podman", "restart", "openpanel").Quiet().OK() {
+		u.err("Failed to restart the openpanel container")
+		return false
+	}
+	if !ok {
+		u.warn("Some locales failed to update, OpenPanel restarted")
+		return false
+	}
 	u.info("[✔] Translations updated and OpenPanel restarted")
+	return true
 }
 
 func (u *updater) updateOpenpanel() bool {
@@ -964,16 +1002,16 @@ func (u *updater) updateOpenpanel() bool {
 			conf.WriteFileKeep(conf.RootEnv, strings.Join(lines, "\n"), false)
 		}
 	}
-	sh.C("podman-compose", "up", "-d", "openpanel", "--force-recreate", "--pull").Dir("/root").Run()
+	ok := sh.C("podman-compose", "up", "-d", "openpanel", "--force-recreate", "--pull").Dir("/root").OK()
 	redis.DropKey("openpanel_cache_app.get_openpanel_version")
-	return true
+	return ok
 }
 
 func unameMachine() string {
 	return sh.C("uname", "-m").NoErr().Str()
 }
 
-func (u *updater) updateOpenadmin(noLog bool) bool {
+func (u *updater) updateOpenadmin(version string, noLog bool) bool {
 	u.say(noLog, "Updating OpenAdmin")
 	if !isDir("/usr/local/admin") {
 		return true
@@ -992,8 +1030,7 @@ func (u *updater) updateOpenadmin(noLog bool) bool {
 		bin = m
 	}
 
-	remote := latestFromCheck()
-	base := "https://github.com/stefanpejcic/openadmin/releases/download/" + remote + "/"
+	base := "https://github.com/stefanpejcic/openadmin/releases/download/" + version + "/"
 	url := base + bin
 	targetLog := u.logFile
 	if targetLog == "" {
@@ -1015,6 +1052,10 @@ func (u *updater) updateOpenadmin(noLog bool) bool {
 		}
 		return false
 	}
+	u.allowHandover()
+	if pid := handoverPID(); pid != "" {
+		return u.handOverOpenadmin(pid, newBin, "/usr/local/admin/"+bin, noLog)
+	}
 	if u.noRestart {
 		// mv over the running binary is safe, the old one keeps running until restarted
 		if os.Rename(newBin, "/usr/local/admin/"+bin) == nil {
@@ -1030,7 +1071,7 @@ func (u *updater) updateOpenadmin(noLog bool) bool {
 		return true
 	}
 	// systemd expands ${VAR} in the command line before bash sees it, so the script below uses $VAR only, never ${VAR}
-	sh.C("systemd-run", "--collect", "--unit="+selfUpdateUnit(), "--no-block", "bash", "-c", `
+	err := sh.C("systemd-run", "--collect", "--unit="+selfUpdateUnit(), "--no-block", "bash", "-c", `
 			    admin_binary="`+bin+`"
 			    target_log="`+targetLog+`"
 			    was_active=false
@@ -1062,6 +1103,11 @@ func (u *updater) updateOpenadmin(noLog bool) bool {
 			    fi
 			`).Run()
 
+	if err != nil {
+		os.Remove(newBin)
+		u.updateError("Failed to start the OpenAdmin update in the background, kept the previous OpenAdmin binary")
+		return false
+	}
 	fmt.Fprintln(u.out, "[✔] OpenAdmin update triggered (applying in background)")
 	return true
 }
@@ -1201,8 +1247,8 @@ func (u *updater) runUpdateLocked(from, to string) int {
 	return rc
 }
 
-// Main update check and execution
-func (u *updater) checkUpdate(force bool) {
+// Main update check and execution, returns the exit code, 0 also when there was nothing to install
+func (u *updater) checkUpdate(force bool) int {
 	if force {
 		u.info("[!] Forcing update, ignoring autopatch and autoupdate settings")
 	}
@@ -1217,7 +1263,7 @@ func (u *updater) checkUpdate(force bool) {
 
 	if autopatch != "on" && autoupdate != "on" && !force {
 		u.info("[!] Autopatch and Autoupdate are both disabled. No updates will be installed automatically.")
-		return
+		return 0
 	}
 
 	local := strings.TrimSuffix(getLocalVersion(), "-beta")
@@ -1225,24 +1271,37 @@ func (u *updater) checkUpdate(force bool) {
 
 	if remote == "" || remote == "null" {
 		u.info("No update available or unable to check for updates")
-		return
+		return 1
+	}
+
+	if compareVersions(local, remote) != -1 && !force {
+		u.info("[✔] No update needed")
+		return 0
+	}
+
+	if !force {
+		version := autoVersion(local, remote, autopatch == "on", autoupdate == "on", u.remoteTags)
+		if version == "" {
+			if major(remote) == major(local) {
+				u.info("[!] Minor version " + remote + " is available, but autopatch is disabled. Install it with: opencli update --force")
+			} else {
+				u.info("[!] Major version " + remote + " is available, but autoupdate is disabled. Install it with: opencli update --force")
+			}
+			return 0
+		}
+		if version != remote {
+			u.info("[!] Major version " + remote + " is available, but autoupdate is disabled. Installing minor version " + version)
+		}
+		remote = version
 	}
 
 	if isVersionSkipped(remote) {
 		u.info("[!] Version " + remote + " is skipped due to skip_versions configuration")
-		return
+		return 0
 	}
 
-	if compareVersions(local, remote) == -1 || force {
-		if autoupdate == "off" && !force {
-			u.info("Update available, but only autopatch is enabled. Installing patch")
-		} else {
-			u.info("Update available and will be automatically installed")
-		}
-		u.runUpdateLocked(local, remote)
-	} else {
-		u.info("[✔] No update needed")
-	}
+	u.info("Update available and will be automatically installed")
+	return u.runUpdateLocked(local, remote)
 }
 
 // configuration files from GitHub, downloads openpanel-configuration once per run and sets configSrc to it
@@ -1415,7 +1474,10 @@ func (u *updater) updateCron() bool {
 		return false
 	}
 	// same as the installer: root-owned 0600, cron picks up the change on its own
-	sh.C("install", "-m", "600", "-o", "root", "-g", "root", "/etc/openpanel/cron", "/etc/cron.d/openpanel").Run()
+	if !sh.C("install", "-m", "600", "-o", "root", "-g", "root", "/etc/openpanel/cron", "/etc/cron.d/openpanel").OK() {
+		u.err("Failed to update /etc/cron.d/openpanel")
+		return false
+	}
 	if sh.Has("restorecon") {
 		sh.C("restorecon", "/etc/cron.d/openpanel").Run()
 	}
@@ -1466,65 +1528,72 @@ func run(args []string) int {
 	}
 
 	if len(modes) == 0 {
-		u.checkUpdate(false)
-		return 0
+		return u.checkUpdate(false)
 	}
 
+	rc := 0
 	for _, mode := range modes {
+		ok := true
 		switch mode {
 		case "check":
 			u.updateCheck()
 		case "force":
-			u.checkUpdate(true)
+			if c := u.checkUpdate(true); c != 0 {
+				rc = c
+			}
 		case "panel":
-			u.updateOpenpanel()
+			ok = u.updateOpenpanel()
 		case "cli":
 			u.updateOpencli(true)
 		case "admin":
-			u.updateOpenadmin(true)
+			ok = u.updateOpenadmin(latestFromCheck(), true)
 		case "translations":
-			u.updateTranslations()
+			ok = u.updateTranslations()
 		case "system":
-			u.updateSystem("")
+			ok = u.updateSystem("")
 		case "modules":
-			u.updateModules(true)
+			ok = u.updateModules(true)
 		case "compose":
-			u.updateComposeTemplate("docker-compose.yml")
+			ok = u.updateComposeTemplate("docker-compose.yml")
 		case "env":
-			u.updateComposeTemplate(".env")
+			ok = u.updateComposeTemplate(".env")
 		case "php":
-			u.updatePHP()
+			ok = u.updatePHP()
 		case "wp":
-			u.updateWPCli()
+			ok = u.updateWPCli()
 		case "ols":
-			u.updateConfigPath("openlitespeed")
+			ok = u.updateConfigPath("openlitespeed")
 		case "litespeed":
-			u.updateConfigPath("litespeed")
+			ok = u.updateConfigPath("litespeed")
 		case "apache":
-			u.updateConfigPath("apache")
+			ok = u.updateConfigPath("apache")
 		case "clamav":
-			u.updateClamav()
+			ok = u.updateClamav()
 		case "phpmyadmin":
-			u.updatePhpmyadmin()
+			ok = u.updatePhpmyadmin()
 		case "postgres":
-			u.updateConfigPath("postgres")
+			ok = u.updateConfigPath("postgres")
 		case "skeleton":
-			u.updateConfigPath("skeleton")
+			ok = u.updateConfigPath("skeleton")
 		case "ssh":
-			u.updateConfigPath("ssh")
+			ok = u.updateConfigPath("ssh")
 		case "varnish":
-			u.updateConfigPath("varnish")
+			ok = u.updateConfigPath("varnish")
 		case "cron":
-			u.updateCron()
+			ok = u.updateCron()
 		case "caddy":
-			u.updateCaddy()
+			ok = u.updateCaddy()
+		}
+		// updateError collects what a step doesn't return
+		if rc == 0 && (!ok || len(u.errors) > 0) {
+			rc = 1
 		}
 	}
 
 	if u.configTmp != "" {
 		os.RemoveAll(u.configTmp)
 	}
-	return 0
+	return rc
 }
 
 func (u *updater) printf(format string, a ...any) { fmt.Fprintf(u.out, format, a...) }
