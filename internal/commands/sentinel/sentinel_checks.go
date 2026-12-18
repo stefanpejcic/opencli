@@ -708,6 +708,13 @@ type cleanup struct {
 }
 
 func (c *cleanup) podman() {
+	// a prune would remove stopped containers that are being replaced
+	done, ok := touchContainers()
+	if !ok {
+		c.imgErr = "an update is replacing containers"
+		return
+	}
+	defer done()
 	tmo(30, "podman", "system", "prune", "-f", "--filter", "until=24h").Quiet().Run()
 	homes, _ := filepath.Glob("/home/*")
 	sort.Strings(homes)

@@ -90,6 +90,11 @@ func cgroupInt(path string) int64 {
 	return n
 }
 
+// cgroupUsed is the RAM a cgroup uses, page cache is given back when something needs it so it doesn't count
+func cgroupUsed(dir string) int64 {
+	return cgroupInt(dir+"/memory.current") - statValue(conf.Read(dir+"/memory.stat"), "inactive_file")
+}
+
 // statValue is the number after key in a "key value" file like memory.stat or /proc/meminfo
 func statValue(text, key string) int64 {
 	for _, l := range strings.Split(text, "\n") {
@@ -116,20 +121,16 @@ func phpFreeRoom(ctx, cname string) phpRoom {
 	}
 	slice := fmt.Sprintf("/sys/fs/cgroup/user.slice/user-%d.slice", st.Sys().(*syscall.Stat_t).Uid)
 
-	// page cache is given back when something needs it, so it doesn't count as used
-	used := func(dir string) int64 {
-		return cgroupInt(dir+"/memory.current") - statValue(conf.Read(dir+"/memory.stat"), "inactive_file")
-	}
 	for _, f := range []string{"memory.max", "memory.high"} {
 		if max := cgroupInt(slice + "/" + f); max >= 0 {
-			r.ram = minFree(r.ram, maxInt(max-used(slice), 0))
+			r.ram = minFree(r.ram, maxInt(max-cgroupUsed(slice), 0))
 		}
 	}
 	r.ram = minFree(r.ram, statValue(conf.Read("/proc/meminfo"), "MemAvailable:")<<10)
 
 	// the new one gets the same traffic, so it needs about what the old one uses now
 	if cg := podman.Ctx(ctx, "inspect", "-f", "{{.State.CgroupPath}}", cname).NoErr().Str(); cg != "" {
-		r.needRAM = maxInt(used("/sys/fs/cgroup"+cg), phpMinRAM)
+		r.needRAM = maxInt(cgroupUsed("/sys/fs/cgroup"+cg), phpMinRAM)
 		r.needPids = maxInt(cgroupInt("/sys/fs/cgroup"+cg+"/pids.current"), phpMinPids)
 	}
 	if max := cgroupInt(slice + "/pids.max"); max >= 0 {
@@ -256,8 +257,16 @@ func (u *updState) swapPHP(ctx, svc, cname, label string) bool {
 	}
 	u.log(fmt.Sprintf("  %s for %s now answers from the new container, the old one finishes its requests", svc, label))
 
+	u.retirePHP(ctx, svc, old, label, before != "", dependents)
+	return true
+}
+
+// retirePHP removes the replaced container once its running requests are done
+func (u *updState) retirePHP(ctx, svc, old, label string, handover bool, dependents string) {
+	inspect := func(c, f string) string { return podman.Ctx(ctx, "inspect", "-f", f, c).NoErr().Str() }
+	dir := filepath.Dir(podman.ComposeFile(ctx))
 	// an image without handover removes www.sock when it stops, the new link included, so it's killed after its last request
-	if before == "" {
+	if !handover {
 		ws := inspect(phplisten.EnvValue(ctx, "WEB_SERVER"), "{{.State.Pid}}")
 		path := phplisten.SocketDir + "/" + svc + "/www.sock"
 		for end := time.Now().Add(phpDrain); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
@@ -276,14 +285,56 @@ func (u *updState) swapPHP(ctx, svc, cname, label string) bool {
 		podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", old).Quiet().Run()
 		if !podman.ComposeCtx(ctx, append([]string{"up", "-d", "--no-deps"}, deps...)...).Dir(dir).Quiet().OK() {
 			u.log(fmt.Sprintf("  ERROR: failed to start %s for %s - check manually", strings.Join(deps, " "), label))
-			u.failed++
+			u.fail()
 		}
 		podman.SyncVarnish(ctx)
 	}
 	podman.Ctx(ctx, "rm", "-f", "-t", "0", "--ignore", old).Quiet().Run()
 	if inspect(old, "{{.Id}}") != "" {
 		u.log(fmt.Sprintf("  ERROR: could not remove %s for %s", old, label))
-		u.failed++
+		u.fail()
 	}
-	return true
+}
+
+// recoverPHP finishes a replacement that was cut off, a killed run leaves both containers or only the old one under <name>-old.
+// The state of the account's containers is corrected so this run updates it if needed
+func (u *updState) recoverPHP(ctx, old string) {
+	cname := strings.TrimSuffix(old, "-old")
+	svc, label := cname, u.label[ctx]
+	inspect := func(c, f string) string { return podman.Ctx(ctx, "inspect", "-f", f, c).NoErr().Str() }
+	sock := phplisten.HostSocket(ctx, strings.TrimPrefix(svc, "php-fpm-"))
+	serves := false
+	for i := 0; i < 50 && u.cState[ctx+"/"+cname] == "running" && !serves; i++ {
+		if i > 0 {
+			time.Sleep(200 * time.Millisecond)
+		}
+		link, _ := os.Readlink(sock)
+		serves = listensOn(conf.Read("/proc/"+inspect(cname, "{{.State.Pid}}")+"/net/unix"), phplisten.SocketDir+"/"+svc+"/"+link)
+	}
+	if serves {
+		u.log(fmt.Sprintf("the last update of %s for %s was interrupted, removing its old container", svc, label))
+		handover := inspect(old, `{{index .Config.Labels "`+phpHandoverLabel+`"}}`) == "1"
+		u.retirePHP(ctx, svc, old, label, handover, updDependents(ctx, inspect(old, "{{.Id}}")))
+	} else {
+		u.log(fmt.Sprintf("the last update of %s for %s was interrupted, the old container gets its name back", svc, label))
+		podman.Ctx(ctx, "rm", "-f", "-t", "0", "--ignore", cname).Quiet().Run()
+		if !podman.Ctx(ctx, "rename", old, cname).Quiet().OK() {
+			u.log(fmt.Sprintf("  ERROR: could not rename %s back to %s for %s", old, cname, label))
+			u.fail()
+			return
+		}
+		u.cState[ctx+"/"+cname], u.cImage[ctx+"/"+cname] = u.cState[ctx+"/"+old], u.cImage[ctx+"/"+old]
+	}
+	delete(u.cState, ctx+"/"+old)
+	delete(u.cImage, ctx+"/"+old)
+}
+
+// listensOn is true when a /proc/net/unix list has a listening socket at path
+func listensOn(unix, path string) bool {
+	for _, l := range strings.Split(unix, "\n") {
+		if f := strings.Fields(l); len(f) == 8 && f[3] == "00010000" && f[7] == path {
+			return true
+		}
+	}
+	return false
 }

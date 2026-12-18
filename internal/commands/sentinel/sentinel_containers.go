@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -153,6 +153,10 @@ func (r *run) startContainersForSocket(sock, label string, rr *restartResults, s
 		if name == "" {
 			name = id
 		}
+		// the old half of a php-fpm replacement takes the websites back when it's started, the next docker-update cleans it up
+		if replacedPHP(name) && atSock(sock, "container", "exists", strings.TrimSuffix(name, "-old")).Timeout(10*time.Second).Quiet().Run() == nil {
+			continue
+		}
 		// containers sentinel stops on purpose, startConditionalContainersForUser handles those
 		if strings.Contains(skip, " "+name+" ") {
 			continue
@@ -178,6 +182,11 @@ func (r *run) startContainersForSocket(sock, label string, rr *restartResults, s
 		}
 	}
 	rr.count(label, count)
+}
+
+// replacedPHP is true for php-fpm-8.5-old, what docker-update calls a container it's replacing
+func replacedPHP(name string) bool {
+	return strings.HasPrefix(name, "php-fpm-") && strings.HasSuffix(name, "-old")
 }
 
 // text1 is the first line, like read does
@@ -302,7 +311,7 @@ func unusedPHPContainers(u, sock string) []string {
 	for _, name := range strings.Split(atSock(sock, "ps", "-a", "--format", "{{.Names}}").Timeout(20*time.Second).NoErr().Str(), "\n") {
 		name = strings.TrimSpace(name)
 		ver := strings.TrimPrefix(name, "php-fpm-")
-		if ver == name || ver == def[1] {
+		if ver == name || ver == def[1] || replacedPHP(name) {
 			continue
 		}
 		// disabled jobs are commented out, so only an active container = line counts
@@ -921,6 +930,12 @@ func (r *run) performStartupActions() {
 	} else {
 		fmt.Fprintln(os.Stderr, "sed: can't read /root/docker-compose.yml: No such file or directory")
 	}
+	if done, ok := touchContainers(); ok {
+		defer done()
+	} else {
+		r.skipForUpdate("Containers not started")
+		return
+	}
 	r.updateFTPPasvAddress()
 
 	// a root pull or prune can leave the shared store root-only, users' podman then exits 125 so fix it before they start
@@ -1007,6 +1022,14 @@ func (r *run) checkPodmanSockets() {
 		return
 	}
 
+	// a pull leaves the shared store unreadable for a moment, docker-update starts these sockets again itself
+	done, ok := touchContainers()
+	if !ok {
+		r.skipForUpdate("Podman sockets not restarted")
+		return
+	}
+	defer done()
+
 	// usually the socket gave up because the shared store was root-only for a moment, so fix that first or it fails again
 	store := podman.SharedImageStore()
 	podman.FixSharedPerms()
@@ -1071,6 +1094,13 @@ func (r *run) checkUserContainers() {
 		r.printf("%s User container check skipped (last run %dm ago).\n", cWarn, age/60)
 		return
 	}
+	// before the hourly mark, so they're checked on the next run instead of in an hour
+	done, ok := touchContainers()
+	if !ok {
+		r.skipForUpdate("User containers not checked")
+		return
+	}
+	defer done()
 	touch(lockFileForUserContainers)
 
 	st := r.restartDeadUserContainers("")

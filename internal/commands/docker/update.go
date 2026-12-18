@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/docker/update.go
 // Description: Check for image updates across root's stack and every
-// Usage: opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move]
+// Usage: opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move] [--parallel=N]
 // Author: Stefan Pejcic
 // Created: 20.08.2026
 // Last Modified: 18.12.2026
@@ -35,9 +35,12 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -53,7 +56,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "docker-update",
 		Desc:  "Check for image updates across root's stack and every",
-		Usage: "opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move]",
+		Usage: "opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move] [--parallel=N]",
 		Run:   update,
 	})
 }
@@ -86,6 +89,9 @@ Options:
   -y, --yes       Apply updates without prompting for confirmation.
   --dry-run       Only check and print available updates, never prompt or apply.
   --no-php-move   Keep php-fpm services on the image they use, only pull its new build.
+  --parallel=N    How many accounts get their php-fpm replaced at the same time, by
+                  default half of the CPU cores up to 4. Fewer run while the server
+                  is busy or low on RAM, 1 updates them one by one.
 
 With no options, available updates are printed and confirmation is asked
 for 10 seconds - if there's no answer in that time the script exits
@@ -131,9 +137,25 @@ type updState struct {
 	planRecreate []string
 
 	targetImage string
+
+	// accounts whose php-fpm is replaced at the same time
+	parallel int
+	// set by ctrl+c, a closed terminal or a shutdown: what's started is finished, nothing new begins
+	stopped atomic.Bool
+	logMu   sync.Mutex
+	failMu  sync.Mutex
+}
+
+// fail counts a problem, accounts are updated in parallel
+func (u *updState) fail() {
+	u.failMu.Lock()
+	u.failed++
+	u.failMu.Unlock()
 }
 
 func (u *updState) log(msg string) {
+	u.logMu.Lock()
+	defer u.logMu.Unlock()
 	line := time.Now().Format("2006-01-02 15:04:05") + " : " + msg
 	fmt.Println(line)
 	if f, err := os.OpenFile(u.logFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666); err == nil {
@@ -347,7 +369,7 @@ func updConfirm() bool {
 }
 
 func update(args []string) int {
-	u := &updState{label: map[string]string{"root": "root"}}
+	u := &updState{label: map[string]string{"root": "root"}, parallel: updParallel(runtime.NumCPU())}
 	os.MkdirAll(updLogDir, 0o755)
 	u.logFile = updLogDir + "/" + time.Now().Format("2006-01-02") + ".log"
 	u.shared = podman.SharedImageStore()
@@ -360,6 +382,13 @@ func update(args []string) int {
 			autoYes = true
 		case a == "--dry-run":
 			dryRun = true
+		case strings.HasPrefix(a, "--parallel="):
+			n, err := strconv.Atoi(strings.TrimPrefix(a, "--parallel="))
+			if err != nil || n < 1 || n > updMaxParallel {
+				fmt.Printf("--parallel must be a number from 1 to %d\n", updMaxParallel)
+				return 1
+			}
+			u.parallel = n
 		case a == "--no-php-move":
 			noPHPMove = true
 		case a == "-h" || a == "--help":
@@ -379,6 +408,22 @@ func update(args []string) int {
 	phpSwapEnabled := true
 	if noPHPMove || (u.targetImage != "" && !strings.HasPrefix(updNormalize(u.targetImage), "openpanel/php-fpm:")) {
 		phpSwapEnabled = false
+	}
+
+	// two runs at once would take each other's containers for leftovers
+	if !dryRun {
+		lock, err := os.OpenFile("/run/opencli-docker-update.lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err == nil {
+			defer lock.Close()
+			if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+				fmt.Println("Another docker-update is running, waiting for it to finish..")
+				syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+			}
+		}
+	}
+	// sentinel starts stopped containers, also the ones being replaced
+	holdContainers := func() func() {
+		return podman.ReplaceContainers(func() { u.log("waiting for sentinel to finish its container check") })
 	}
 
 	// A: enumerate every image in use, root first then non-suspended users
@@ -437,6 +482,15 @@ func update(args []string) int {
 			}
 			u.cState[ctx+"/"+f[0]] = f[1]
 			u.cImage[ctx+"/"+f[0]] = strings.Join(f[2:], " ")
+		}
+		if ctx != "root" && !dryRun {
+			for _, l := range strings.Split(ps, "\n") {
+				if f := strings.Fields(l); len(f) > 0 && strings.HasPrefix(f[0], "php-fpm-") && strings.HasSuffix(f[0], "-old") {
+					release := holdContainers()
+					u.recoverPHP(ctx, f[0])
+					release()
+				}
+			}
 		}
 		for _, p := range pairs {
 			svc, img, cname := p[0], p[1], p[2]
@@ -503,6 +557,7 @@ func update(args []string) int {
 	if !autoYes && !updConfirm() {
 		return 0
 	}
+	defer holdContainers()()
 	return u.apply()
 }
 
@@ -852,7 +907,7 @@ func (u *updState) apply() int {
 			for _, s := range svcs {
 				failedSwap[ctx+"/"+s] = true
 			}
-			u.failed++
+			u.fail()
 			continue
 		}
 		// the template falls back to the socket, accounts made before PHP_FPM_LISTEN existed have vhosts on port 9000
@@ -889,7 +944,7 @@ func (u *updState) apply() int {
 		if !u.pullImage(store, image) {
 			u.log(fmt.Sprintf("FAILED to pull %s into the %s store", image, store))
 			failedPull[store+" "+image] = true
-			u.failed++
+			u.fail()
 		}
 	}
 	u.reviveSockets()
@@ -907,10 +962,11 @@ func (u *updState) apply() int {
 		if fixed != "" {
 			u.log(fmt.Sprintf("WARNING: %s in the %s store still has PHP %s, the security fixes are in %s - run this again once the image is rebuilt", image, store, version, fixed))
 			phpWarned[entry] = true
-			u.failed++
+			u.fail()
 		}
 	}
 
+	var jobs []updJob
 	for _, entry := range u.planRecreate {
 		f := strings.Fields(entry)
 		ctx, svc, cname, store, image := f[0], f[1], f[2], f[3], f[4]
@@ -933,65 +989,33 @@ func (u *updState) apply() int {
 		if fixed != "" {
 			u.log(fmt.Sprintf("skipping %s for %s, %s still has PHP %s (security fixes are in %s) - run this again once the image is rebuilt", svc, label, image, version, fixed))
 			if !phpWarned[key] {
-				u.failed++
+				u.fail()
 			}
 			continue
 		}
-		composeDir := filepath.Dir(podman.ComposeFile(ctx))
-		u.untagOwnCopy(ctx, store, image)
-		if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" {
-			if why := u.phpHandoverBlocker(ctx, svc, cname, store, image); why != "" {
-				u.log(fmt.Sprintf("%s for %s can't be replaced without downtime, %s", svc, label, why))
-			} else {
-				u.log(fmt.Sprintf("replacing %s for %s without downtime", svc, label))
-				if !u.swapPHP(ctx, svc, cname, label) {
-					u.failed++
-				} else if expected, current := u.imageID(store, image), podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str(); expected != "" && current != expected {
-					u.log(fmt.Sprintf("  WARNING: %s for %s still runs %s, not %s - check it with: opencli docker-update %s --dry-run", svc, label, updShort(current), updShort(expected), image))
-					u.failed++
-				}
-				continue
-			}
+		jobs = append(jobs, updJob{ctx, svc, cname, store, image})
+	}
+
+	// php-fpm of several accounts at a time, then everything else one by one: a webserver is down for a few seconds, that shouldn't hit many websites at once
+	var php, other []updJob
+	for _, j := range jobs {
+		if strings.HasPrefix(j.svc, "php-fpm-") && j.ctx != "root" {
+			php = append(php, j)
+		} else {
+			other = append(other, j)
 		}
-		u.log(fmt.Sprintf("recreating %s for %s", svc, label))
-		// a webserver created with depends_on on this container blocks removing it, so those get removed and started again with it
-		oldID := podman.Ctx(ctx, "inspect", "-f", "{{.Id}}", cname).NoErr().Str()
-		dependents := updDependents(ctx, oldID)
-		if dependents != "" {
-			u.log(fmt.Sprintf("  also recreating %s for %s, created depending on %s", strings.TrimSuffix(dependents, " "), label, svc))
+	}
+	u.catchSignals()
+	u.recreatePHP(php)
+	for _, j := range other {
+		if u.stopped.Load() {
+			break
 		}
-		// podman-compose 1.0.6 --force-recreate can fail to remove the old container, then just starts it again on the old image and still exits 0, so it's removed here first (named volumes are kept)
-		before := updServices(ctx)
-		podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", cname).Quiet().Run()
-		// an empty list after the rm is a failed podman ps, not an account without containers
-		if after := updServices(ctx); len(after) > 0 || len(before) <= 2 {
-			if all := updAddRemoved(dependents, svc, cname, before, after); all != dependents {
-				u.log(fmt.Sprintf("  also starting %s for %s, removed together with %s", strings.TrimSuffix(all, " "), label, svc))
-				dependents = all
-			}
-		}
-		up := append([]string{"up", "-d", "--no-deps", svc}, strings.Fields(dependents)...)
-		if !podman.ComposeCtx(ctx, up...).Dir(composeDir).Quiet().OK() {
-			u.log(fmt.Sprintf("  ERROR: failed to recreate %s for %s - check manually", svc, label))
-			u.failed++
-			continue
-		}
-		podman.SyncVarnish(ctx)
-		expected := u.imageID(store, image)
-		current := podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()
-		if expected != "" && current != expected {
-			u.log(fmt.Sprintf("  WARNING: %s for %s still runs %s, not %s - check it with: opencli docker-update %s --dry-run", svc, label, updShort(current), updShort(expected), image))
-			u.failed++
-		}
-		if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" && dependents == "" {
-			if !updWaitFPM(ctx, cname) {
-				u.log(fmt.Sprintf("  WARNING: %s for %s is not listening on 9000 or its socket after 2 minutes, reloading the webserver anyway", svc, label))
-				u.failed++
-			}
-			if !u.reloadWebserver(ctx) {
-				u.failed++
-			}
-		}
+		u.recreate(j)
+	}
+	if u.stopped.Load() {
+		u.log("stopped before every container was updated, run it again for the rest")
+		u.fail()
 	}
 
 	u.removeReplaced(replaced)
@@ -1005,6 +1029,74 @@ func (u *updState) apply() int {
 		return 1
 	}
 	return 0
+}
+
+// updJob is one container to recreate on its new image
+type updJob struct{ ctx, svc, cname, store, image string }
+
+// recreate moves one container to its new image, false when the new container doesn't work
+func (u *updState) recreate(j updJob) bool {
+	ctx, svc, cname, store, image := j.ctx, j.svc, j.cname, j.store, j.image
+	label := u.label[ctx]
+	composeDir := filepath.Dir(podman.ComposeFile(ctx))
+	u.untagOwnCopy(ctx, store, image)
+	if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" {
+		if why := u.phpHandoverBlocker(ctx, svc, cname, store, image); why != "" {
+			u.log(fmt.Sprintf("%s for %s can't be replaced without downtime, %s", svc, label, why))
+		} else {
+			u.log(fmt.Sprintf("replacing %s for %s without downtime", svc, label))
+			ok := u.swapPHP(ctx, svc, cname, label)
+			if !ok {
+				u.fail()
+			} else if expected, current := u.imageID(store, image), podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str(); expected != "" && current != expected {
+				u.log(fmt.Sprintf("  WARNING: %s for %s still runs %s, not %s - check it with: opencli docker-update %s --dry-run", svc, label, updShort(current), updShort(expected), image))
+				u.fail()
+			}
+			return ok
+		}
+	}
+	ok := true
+	u.log(fmt.Sprintf("recreating %s for %s", svc, label))
+	// a webserver created with depends_on on this container blocks removing it, so those get removed and started again with it
+	oldID := podman.Ctx(ctx, "inspect", "-f", "{{.Id}}", cname).NoErr().Str()
+	dependents := updDependents(ctx, oldID)
+	if dependents != "" {
+		u.log(fmt.Sprintf("  also recreating %s for %s, created depending on %s", strings.TrimSuffix(dependents, " "), label, svc))
+	}
+	// podman-compose 1.0.6 --force-recreate can fail to remove the old container, then just starts it again on the old image and still exits 0, so it's removed here first (named volumes are kept)
+	before := updServices(ctx)
+	podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", cname).Quiet().Run()
+	// an empty list after the rm is a failed podman ps, not an account without containers
+	if after := updServices(ctx); len(after) > 0 || len(before) <= 2 {
+		if all := updAddRemoved(dependents, svc, cname, before, after); all != dependents {
+			u.log(fmt.Sprintf("  also starting %s for %s, removed together with %s", strings.TrimSuffix(all, " "), label, svc))
+			dependents = all
+		}
+	}
+	up := append([]string{"up", "-d", "--no-deps", svc}, strings.Fields(dependents)...)
+	if !podman.ComposeCtx(ctx, up...).Dir(composeDir).Quiet().OK() {
+		u.log(fmt.Sprintf("  ERROR: failed to recreate %s for %s - check manually", svc, label))
+		u.fail()
+		return false
+	}
+	podman.SyncVarnish(ctx)
+	expected := u.imageID(store, image)
+	current := podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()
+	if expected != "" && current != expected {
+		u.log(fmt.Sprintf("  WARNING: %s for %s still runs %s, not %s - check it with: opencli docker-update %s --dry-run", svc, label, updShort(current), updShort(expected), image))
+		u.fail()
+	}
+	if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" && dependents == "" {
+		if !updWaitFPM(ctx, cname) {
+			ok = false
+			u.log(fmt.Sprintf("  WARNING: %s for %s is not listening on 9000 or its socket after 2 minutes, reloading the webserver anyway", svc, label))
+			u.fail()
+		}
+		if !u.reloadWebserver(ctx) {
+			u.fail()
+		}
+	}
+	return ok
 }
 
 // starts the podman socket again for users whose socket gave up while the shared store was unreadable during a pull
@@ -1021,7 +1113,7 @@ func (u *updState) reviveSockets() {
 			u.log("  started the podman socket again for " + u.label[ctx])
 		} else {
 			u.log(fmt.Sprintf("  ERROR: podman socket for %s is down, start it with: systemctl --user -M %s@ start podman.socket", u.label[ctx], ctx))
-			u.failed++
+			u.fail()
 		}
 	}
 }

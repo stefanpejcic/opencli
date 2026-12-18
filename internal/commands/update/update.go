@@ -1392,18 +1392,27 @@ func (u *updater) refreshRunningContainer(service string) bool {
 		u.info(service + " container is not running, skipping image update")
 		return true
 	}
-	image := sh.C("podman", "inspect", "--format", "{{.ImageName}}", service).NoErr().Str()
-	u.info("Removing " + service + " container")
-	sh.C("podman-compose", "down", service).Dir("/root").Quiet().Run()
-	if image != "" {
-		u.info("Deleting image " + image)
-		sh.C("podman", "rmi", "-f", image).Quiet().Run()
+	imageID := func() string {
+		return sh.C("podman", "inspect", "--type", "container", "--format", "{{.Image}}", service).NoErr().Str()
 	}
-	u.info("Downloading new " + service + " image")
-	sh.C("podman-compose", "pull", service).Dir("/root").Quiet().Run()
-	u.info("Starting " + service + " container")
+	old := imageID()
+	// with the old image still there, so only changed layers are downloaded and the service keeps running meanwhile
+	u.info("Checking for a newer " + service + " image")
+	// podman-compose exits with 0 when the pull fails
+	if out, err := sh.C("podman-compose", "pull", service).Dir("/root").Combined(); err != nil || strings.Contains(out, "Error:") {
+		u.warn("Could not download the " + service + " image, it keeps the one it has")
+	}
+	defer u.holdContainers()()
+	u.info("Recreating " + service + " container")
+	sh.C("podman-compose", "down", service).Dir("/root").Quiet().Run()
 	if sh.C("podman-compose", "up", "-d", service).Dir("/root").Quiet().Run() == nil {
-		u.info("[✔] " + service + " container restarted with the new image")
+		if now := imageID(); old == "" || now == "" || now == old {
+			u.info("[✔] " + service + " container restarted")
+		} else {
+			// ignored when something else still uses it
+			sh.C("podman", "rmi", old).Quiet().Run()
+			u.info("[✔] " + service + " container restarted with the new image")
+		}
 		return true
 	}
 	u.err("Failed to start " + service + " - check: cd /root && podman-compose up -d " + service)
@@ -1477,6 +1486,7 @@ func (u *updater) updateCaddy() bool {
 	}
 
 	u.info("Recreating caddy with the new image")
+	defer u.holdContainers()()
 	sh.C("podman-compose", "down", "caddy").Dir("/root").Quiet().Run()
 	if sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").Quiet().Run() != nil {
 		u.err("Failed to start caddy with the new image - check: cd /root && podman-compose up -d caddy")
@@ -1517,6 +1527,11 @@ func (u *updater) updateCron() bool {
 
 var modeFlags = map[string]bool{"--check": true, "--force": true, "--admin": true, "--panel": true, "--cli": true, "--translations": true, "--system": true, "--modules": true, "--compose": true, "--env": true, "--php": true, "--wp": true, "--ols": true, "--litespeed": true, "--apache": true, "--clamav": true, "--phpmyadmin": true, "--postgres": true, "--skeleton": true, "--ssh": true, "--varnish": true, "--cron": true, "--caddy": true}
 
+// sentinel would start a service again between its down and up
+func (u *updater) holdContainers() func() {
+	return podman.ReplaceContainers(func() { u.info("Waiting for sentinel or docker-update to finish with the containers") })
+}
+
 // ---------------------- RUNS CHECK OR STARTS UPDATE ---------------------- #
 func run(args []string) int {
 	u := &updater{out: os.Stdout, errw: os.Stderr}
@@ -1534,6 +1549,8 @@ func run(args []string) int {
 		os.Unsetenv("OPENPANEL_UPDATE_FROM")
 		os.Unsetenv("OPENPANEL_UPDATE_TO")
 		os.Unsetenv("OPENPANEL_UPDATE_NO_RESTART")
+		// sentinel skips its checks from here on, but one that already started may still be starting containers
+		podman.WaitForSentinel(2*time.Minute, func() { u.info("Waiting for sentinel to finish its container check") })
 		return u.runUpdateImmediately(to)
 	}
 

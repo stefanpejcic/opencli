@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,6 +43,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
 
@@ -369,8 +370,13 @@ func sentinel(args []string) int {
 	queueOn = true
 
 	r.println("Checking services:")
-	dockerPSRefresh()
-	r.checkServices()
+	if done, ok := touchContainers(); ok {
+		dockerPSRefresh()
+		r.checkServices()
+		done()
+	} else {
+		r.skipForUpdate("Services not checked")
+	}
 	r.checkOOMLogs()
 
 	hr(r.out)
@@ -469,6 +475,23 @@ func sentinel(args []string) int {
 	r.writeSnapshot()
 	r.summary()
 	return 0
+}
+
+// touchContainers must be held around anything that starts, stops or removes containers. An update can begin while sentinel is already running,
+// docker-update waits for done then
+func touchContainers() (done func(), ok bool) {
+	done, ok = podman.TouchContainers()
+	// checked with the lock held: opencli update takes its own lock first and then waits for this one
+	if ok && updateInProgress() {
+		done()
+		return nil, false
+	}
+	return done, ok
+}
+
+func (r *run) skipForUpdate(what string) {
+	r.warn++
+	r.printf("%s %s, an update is replacing containers.\n", cWarn, what)
 }
 
 func updateInProgress() bool {
