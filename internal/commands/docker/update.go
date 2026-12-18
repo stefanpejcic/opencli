@@ -447,6 +447,10 @@ func update(args []string) int {
 			continue
 		}
 		pairs := updContextImages(ctx, composeFile)
+		// the mailserver, webmail and postfwd have their own compose file
+		if st, err := os.Stat(updMailCompose); ctx == "root" && err == nil && st.Mode().IsRegular() {
+			pairs = append(pairs, updContextImages(ctx, updMailCompose)...)
+		}
 		if len(pairs) == 0 {
 			continue
 		}
@@ -1038,7 +1042,23 @@ type updJob struct{ ctx, svc, cname, store, image string }
 func (u *updState) recreate(j updJob) bool {
 	ctx, svc, cname, store, image := j.ctx, j.svc, j.cname, j.store, j.image
 	label := u.label[ctx]
-	composeDir := filepath.Dir(podman.ComposeFile(ctx))
+	composeDir := updComposeDir(ctx, cname)
+	mail := ctx == "root" && cname == updMailContainer
+	caddy := ctx == "root" && cname == "caddy"
+	if caddy {
+		if out, err := podman.CaddyValidate(u.imageID(store, image)); err != nil {
+			u.log(fmt.Sprintf("  ERROR: the new %s does not accept /etc/openpanel/caddy/Caddyfile, caddy keeps the current image: %s", image, updLastLine(out)))
+			u.fail()
+			return false
+		}
+	}
+	if mail {
+		if why := u.mailImageBroken(store, image); why != "" {
+			u.log(fmt.Sprintf("  ERROR: the new %s can't run the mailserver (%s), it keeps the current one", image, why))
+			u.fail()
+			return false
+		}
+	}
 	u.untagOwnCopy(ctx, store, image)
 	if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" {
 		if why := u.phpHandoverBlocker(ctx, svc, cname, store, image); why != "" {
@@ -1065,6 +1085,16 @@ func (u *updState) recreate(j updJob) bool {
 	}
 	// podman-compose 1.0.6 --force-recreate can fail to remove the old container, then just starts it again on the old image and still exits 0, so it's removed here first (named volumes are kept)
 	before := updServices(ctx)
+	oldImage := ""
+	if caddy {
+		oldImage = podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()
+	}
+	if mail {
+		oldImage = podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()
+		u.mailWaitQueue()
+		// postfix and dovecot get their stop_grace_period to close connections and write the queue
+		podman.Ctx(ctx, "stop", "-t", "60", cname).Timeout(90 * time.Second).Quiet().Run()
+	}
 	podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", cname).Quiet().Run()
 	// an empty list after the rm is a failed podman ps, not an account without containers
 	if after := updServices(ctx); len(after) > 0 || len(before) <= 2 {
@@ -1076,8 +1106,41 @@ func (u *updState) recreate(j updJob) bool {
 	up := append([]string{"up", "-d", "--no-deps", svc}, strings.Fields(dependents)...)
 	if !podman.ComposeCtx(ctx, up...).Dir(composeDir).Quiet().OK() {
 		u.log(fmt.Sprintf("  ERROR: failed to recreate %s for %s - check manually", svc, label))
+		if mail && u.mailRollback(store, image, oldImage, composeDir) {
+			u.log("  the mailserver runs on the previous image again")
+		}
+		if caddy && podman.CaddyBack(oldImage, updQualify(image)) {
+			u.log("  caddy runs the previous image again")
+		}
 		u.fail()
 		return false
+	}
+	if caddy {
+		if !podman.CaddyResponds(podman.CaddyStartWait) {
+			u.log("  ERROR: caddy did not answer on the new image, going back to the previous one")
+			u.fail()
+			if podman.CaddyBack(oldImage, updQualify(image)) {
+				u.log("  caddy runs the previous image again")
+			} else {
+				u.log("  ERROR: caddy could not be started on the previous image either, check: podman logs caddy")
+			}
+			return false
+		}
+		u.log("  caddy answers on the new image")
+	}
+	if mail {
+		if !updMailHealthy(updMailStartWait) {
+			u.log("  ERROR: the mailserver did not start on the new image, going back to the previous one")
+			u.fail()
+			if u.mailRollback(store, image, oldImage, composeDir) {
+				u.log("  the mailserver runs on the previous image again")
+			} else {
+				u.log("  ERROR: the mailserver could not be started on the previous image either, check: opencli email-server logs")
+			}
+			return false
+		}
+		updMailAfterStart()
+		u.log("  the mailserver accepts mail on the new image")
 	}
 	podman.SyncVarnish(ctx)
 	expected := u.imageID(store, image)

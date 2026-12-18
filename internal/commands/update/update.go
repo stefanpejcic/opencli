@@ -1465,14 +1465,7 @@ func (u *updater) updateCaddy() bool {
 		return true
 	}
 
-	// same mounts as the caddy service in /root/docker-compose.yml, so waf rules and imports resolve like in the real container
-	out, err := sh.C("podman", "run", "--rm", "--network", "none",
-		"-v", "/etc/openpanel/caddy/Caddyfile:/etc/caddy/Caddyfile:ro",
-		"-v", "/etc/openpanel/caddy/:/etc/openpanel/caddy:ro",
-		// custom SSL certificates the Caddyfile loads, without them validate fails on every server that has one
-		"-v", "/etc/openpanel/caddy/ssl:/data/caddy/certificates:ro",
-		"-v", "/var/log/caddy/:/var/log/caddy/",
-		image, "caddy", "validate", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile").Timeout(120 * time.Second).Combined()
+	out, err := podman.CaddyValidate(image)
 	if err != nil {
 		u.err("The new " + image + " does not accept /etc/openpanel/caddy/Caddyfile, caddy keeps running the old image:")
 		lines := awkLines(out + "\n")
@@ -1489,23 +1482,27 @@ func (u *updater) updateCaddy() bool {
 	defer u.holdContainers()()
 	sh.C("podman-compose", "down", "caddy").Dir("/root").Quiet().Run()
 	if sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").Quiet().Run() != nil {
-		u.err("Failed to start caddy with the new image - check: cd /root && podman-compose up -d caddy")
+		u.err("Failed to start caddy with the new image, starting the previous one again")
+		if !podman.CaddyBack(oldID, image) {
+			u.err("caddy could not be started on the previous image either - check: cd /root && podman-compose up -d caddy")
+		}
 		return false
 	}
-	// caddy needs a few seconds to load the waf rules
-	for i := 1; i <= 15; i++ {
-		if sh.C("podman", "inspect", "--format", "{{.State.Running}}", "caddy").NoErr().Str() == "true" && sh.C("podman", "exec", "caddy", "caddy", "version").Quiet().Run() == nil {
-			v := text.Field(sh.C("podman", "exec", "caddy", "caddy", "version").Stderr(u.errw).Str(), 1)
-			u.info("[✔] caddy now runs " + v + " from " + image)
-			// drop the old image so its CVEs don't stay on disk, ignored when something else still uses it
-			if oldID != "" {
-				sh.C("podman", "rmi", oldID).Quiet().Run()
-			}
-			return true
+	if podman.CaddyResponds(podman.CaddyStartWait) {
+		v := text.Field(sh.C("podman", "exec", "caddy", "caddy", "version").Stderr(u.errw).Str(), 1)
+		u.info("[✔] caddy now runs " + v + " from " + image)
+		// drop the old image so its CVEs don't stay on disk, ignored when something else still uses it
+		if oldID != "" {
+			sh.C("podman", "rmi", oldID).Quiet().Run()
 		}
-		time.Sleep(2 * time.Second)
+		return true
 	}
-	u.err("caddy did not come up after the image update - check: podman logs caddy")
+	u.err("caddy did not answer on the new image, starting the previous one again")
+	if podman.CaddyBack(oldID, image) {
+		u.info("caddy runs the previous image again")
+	} else {
+		u.err("caddy could not be started on the previous image either - check: podman logs caddy")
+	}
 	return false
 }
 
