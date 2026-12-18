@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -242,10 +243,10 @@ func dbPassword(args []string) int {
 		fmt.Println("[✘] OpenPanel is not running, run: cd /root && podman-compose up -d openpanel")
 		rc = 1
 	}
-	if sh.C("systemctl", "restart", "admin").Quiet().Run() == nil {
-		fmt.Println("[✔] Restarted OpenAdmin")
+	if r := adminsvc.Reload(); r != adminsvc.Failed {
+		fmt.Println("[✔] " + adminsvc.Message(r))
 	} else {
-		fmt.Println("[✘] Failed to restart OpenAdmin, run: systemctl restart admin")
+		fmt.Println("[✘] " + adminsvc.Message(r))
 		rc = 1
 	}
 	return rc

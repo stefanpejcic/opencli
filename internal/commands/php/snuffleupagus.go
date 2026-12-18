@@ -40,6 +40,7 @@ import (
 	"sync"
 
 	"opencli/internal/cli"
+	"opencli/internal/commands/docker"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
@@ -352,6 +353,16 @@ func snuffleupagus(args []string) int {
 		fmt.Printf("%s is not running, the change applies when it starts.\n", svc)
 		return 0
 	}
+	// the new mounts need a new container, it takes over from the old one without dropping requests when it can
+	replaced, why := docker.ReplacePHP(context, svc)
+	if replaced {
+		if why != "" {
+			fmt.Println("WARNING: " + why)
+		}
+		fmt.Printf("%s replaced without downtime.\n", svc)
+		return 0
+	}
+	fmt.Printf("%s can't be replaced without downtime (%s), recreating it.\n", svc, why)
 	out, err := podman.ComposeCtx(context, "up", "-d", "--no-deps", "--force-recreate", svc).Dir("/home/" + context).Combined()
 	if err != nil {
 		fmt.Printf("ERROR: recreating %s failed: %s\n", svc, strings.TrimSpace(out))

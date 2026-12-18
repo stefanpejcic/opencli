@@ -41,7 +41,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:   "domains-add-bg",
 		Desc:   "Internal helper for domains-add.",
-		Usage:  "opencli domains-add-bg <compose|reload|restart|ensure> ARGS...",
+		Usage:  "opencli domains-add-bg <compose|reload|restart|register|ensure> ARGS...",
 		Hidden: true,
 		Run:    bgRun,
 	})
@@ -59,6 +59,14 @@ func bgRun(args []string) int {
 		podman.SyncVarnish(ctx)
 	case "restart":
 		podman.RestartWebserver(cli.Arg(args, 1), cli.Arg(args, 2))
+	case "register":
+		// openlitespeed: new vhosts without a container restart when its entrypoint can
+		ctx, ws := cli.Arg(args, 1), cli.Arg(args, 2)
+		if podman.RegisterOLSVhosts(ctx) {
+			podman.SyncVarnish(ctx)
+		} else {
+			podman.RestartWebserver(ctx, ws)
+		}
 	case "ensure":
 		podman.EnsureRunning(cli.Arg(args, 1), cli.Arg(args, 2), cli.Arg(args, 3), 0)
 	}

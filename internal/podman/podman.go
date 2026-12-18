@@ -224,6 +224,19 @@ func RestartWebserver(ctx, ws string) bool {
 	return ok
 }
 
+// RegisterOLSVhosts adds new vhosts to a running OpenLiteSpeed with its entrypoint's --register and restarts LSWS gracefully,
+// false when only a container restart can do it (an entrypoint from before 2.0.39, or it isn't running)
+func RegisterOLSVhosts(ctx string) bool {
+	if !CtxIsRunning(ctx, "openlitespeed") {
+		return false
+	}
+	// checked inside the container, a single-file bind mount keeps the file it was started with
+	if !Ctx(ctx, "exec", "openlitespeed", "grep", "-q", "REGISTER_ONLY", "/entrypoint.sh").Quiet().OK() {
+		return false
+	}
+	return Ctx(ctx, "exec", "openlitespeed", "/entrypoint.sh", "--register").Timeout(90 * time.Second).Quiet().OK()
+}
+
 // ReloadWebserver reloads without dropping connections, waiting up to 60s for extra containers to listen
 func ReloadWebserver(ctx, ws string, wait ...string) bool {
 	tries := 30

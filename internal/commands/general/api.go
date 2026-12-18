@@ -36,6 +36,7 @@ import (
 	"regexp"
 	"strings"
 
+	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
@@ -127,8 +128,11 @@ func api(args []string) int {
 	case "on", "off":
 		sh.Opencli("config", "update", "api", args[0]).Run()
 		sh.Opencli("sentinel", "--action=admin_api", "--title=OpenAdmin API is "+args[0], "--message=API access for the administrator-level panel is now: '"+args[0]+"'.").Quiet().Background()
-		if sh.C("systemctl", "is-active", "--quiet", "admin").OK() {
-			return sh.C("systemctl", "restart", "admin").ErrToOut().Code()
+		// a fresh OpenAdmin reads the setting, admins stay logged in
+		r := adminsvc.Reload()
+		if r == adminsvc.Failed {
+			fmt.Fprintln(os.Stderr, adminsvc.Message(r))
+			return 1
 		}
 		return 0
 	case "list":

@@ -140,8 +140,10 @@ func (j *addJob) vhostTask(t addTask) {
 	if j.skipContainers {
 		return
 	}
-	// litespeed only registers new vhosts in its start.sh, so it still needs a real restart
-	if strings.Contains(j.webServer, "litespeed") {
+	// litespeed only registers new vhosts in its start.sh: openlitespeed runs that part in the running container, litespeed still needs a restart
+	if j.webServer == "openlitespeed" {
+		sh.Opencli("domains-add-bg", "register", j.ctx, j.webServer).Quiet().Background()
+	} else if strings.Contains(j.webServer, "litespeed") {
 		sh.Opencli("domains-add-bg", "restart", j.ctx, j.webServer).Quiet().Background()
 	} else {
 		args := []string{"domains-add-bg", "reload", j.ctx, j.webServer}

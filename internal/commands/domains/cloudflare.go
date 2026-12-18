@@ -192,15 +192,10 @@ func cfRemove(file string) {
 	fmt.Println("Disabled: " + file)
 }
 
-func cfReload(mode string) bool {
+// every file it changes is in /etc/openpanel/caddy, mounted as a folder, so a reload sees them; caddy validates first and keeps the running config if it's invalid
+func cfReload() bool {
 	fmt.Println("Reloading Caddy to apply the setting...")
-	var c *sh.Cmd
-	if mode == "restart" {
-		c = sh.C("podman", "restart", "caddy")
-	} else {
-		c = sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile")
-	}
-	out, err := c.Combined()
+	out, err := sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Combined()
 	if err == nil {
 		fmt.Println("SUCCESS: Caddy reloaded successfully.")
 		return true
@@ -289,8 +284,11 @@ func cfAll(action, autoYes string) int {
 	if action == "enable" {
 		cfPatch(cfDomainTpl)
 		cfUpdateTemplate()
+	} else {
+		// new domains stop getting it too
+		cfRemove(cfDomainTpl)
 	}
-	if !cfReload("restart") {
+	if !cfReload() {
 		return 1
 	}
 	return 0
@@ -331,7 +329,7 @@ func cfDomains(action string, targets []string) int {
 		}
 		changed = true
 	}
-	if changed && !cfReload("reload") {
+	if changed && !cfReload() {
 		failed = 1
 	}
 	return failed

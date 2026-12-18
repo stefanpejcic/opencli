@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
@@ -307,7 +308,7 @@ func (l *lic) manageVolumes(enable bool) bool {
 	return changed
 }
 
-// reloads openpanel and restarts OpenAdmin, --no-restart skips OpenAdmin since it can't restart mid-request, only new mounts need the container recreated
+// reloads openpanel and OpenAdmin (a handover, a restart for OpenAdmin before 2.0.39), --no-restart skips OpenAdmin, only new mounts need the container recreated
 func (l *lic) restartServices(volumesChanged bool) {
 	recreate := func() {
 		if !volumesChanged {
@@ -323,9 +324,9 @@ func (l *lic) restartServices(volumesChanged bool) {
 		fmt.Println("Please restart OpenAdmin service to enable new features.")
 		return
 	}
-	sh.C("service", "admin", "restart").NoOut().Run()
+	r := adminsvc.Reload()
 	recreate()
-	fmt.Println("OpenPanel is reloaded and OpenAdmin restarted to apply Enterprise features.")
+	fmt.Println("OpenPanel is reloaded to apply Enterprise features. " + adminsvc.Message(r) + ".")
 }
 
 func toggleEmailModules(enable bool) {
@@ -460,7 +461,11 @@ func (l *lic) delete() int {
 	toggleEmailModules(false)
 	pagespeed(true)
 	l.manageVolumes(false)
-	return sh.C("service", "admin", "restart").Code()
+	if r := adminsvc.Reload(); r == adminsvc.Failed {
+		fmt.Fprintln(os.Stderr, adminsvc.Message(r))
+		return 1
+	}
+	return 0
 }
 
 func license(args []string) int {
