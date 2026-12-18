@@ -233,27 +233,6 @@ func mcpScopeColumnsPresent() bool {
 	return db.Value("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mcp_tokens' AND COLUMN_NAME IN ('mode', 'allowed_features');") == "2"
 }
 
-// the panel adds these on first use too, both use plain ADD COLUMN so it works on MySQL and MariaDB
-func mcpEnsureScopeColumns() error {
-	for _, col := range []string{"mode", "allowed_features"} {
-		has, err := db.Query("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mcp_tokens' AND COLUMN_NAME = '" + col + "';")
-		if err != nil {
-			return err
-		}
-		if has == "1" {
-			continue
-		}
-		def := "VARCHAR(10) NULL DEFAULT NULL"
-		if col == "allowed_features" {
-			def = "TEXT NULL DEFAULT NULL"
-		}
-		if err := db.Exec("ALTER TABLE mcp_tokens ADD COLUMN " + col + " " + def + ";"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func mcpLogActivity(username, msg string) {
 	dir := "/etc/openpanel/openpanel/core/users/" + username
 	if !conf.IsDir(dir) {
@@ -571,8 +550,8 @@ func mcp(args []string) int {
 			mcpDie(o.username + " has no features a token could use besides api and mcp")
 		}
 	}
-	if err := mcpEnsureScopeColumns(); err != nil {
-		mcpDie("could not add the mode and allowed_features columns to mcp_tokens, which every token needs now")
+	if !mcpScopeColumnsPresent() {
+		mcpDie("mcp_tokens has no mode and allowed_features columns, which every token needs now, run the 2.0.29 update to add them")
 	}
 
 	raw, prefix, hash, err := mcpNewToken()

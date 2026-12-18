@@ -941,9 +941,6 @@ func (r *restoreJob) restoreDatabase() {
 		if !nonEmptyFile(rows) {
 			continue
 		}
-		if t == "user_passkeys" {
-			db.Cmd(createPasskeysTableSQL).NoErr().Run()
-		}
 		allowed := tableCols(t)
 		if len(allowed) == 0 {
 			r.warn("Table " + t + " doesn't exist here, its rows from the archive are skipped.")
@@ -973,20 +970,6 @@ func (r *restoreJob) restoreDatabase() {
 		}
 	}
 }
-
-// createPasskeysTableSQL is the panel's own definition, the panel makes the table on first use
-const createPasskeysTableSQL = `CREATE TABLE IF NOT EXISTS user_passkeys (
-	id INT AUTO_INCREMENT PRIMARY KEY,
-	user_id INT NOT NULL,
-	credential_id VARCHAR(255) NOT NULL UNIQUE,
-	public_key TEXT NOT NULL,
-	sign_count INT NOT NULL DEFAULT 0,
-	name VARCHAR(100) NOT NULL,
-	created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-	last_used_at TIMESTAMP NULL,
-	backup_eligible TINYINT(1) NULL,
-	INDEX idx_user_id (user_id)
-) ENGINE=InnoDB`
 
 // tableCols lists a panel table's columns in lower case, empty when it doesn't exist
 func tableCols(t string) map[string]bool {
