@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/email/ratelimit.go
 // Description: Configure rate-limiting using postfwd for domains and users.
-// Usage: opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--skip-reload] [--notify]
+// Usage: opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--usage[=<user>]] [--json] [--skip-reload] [--notify]
 // Author: Stefan Pejcic
 // Created: 03.12.2025
-// Last Modified: 23.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -50,7 +50,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "email-ratelimit",
 		Desc:  "Configure rate-limiting using postfwd for domains and users. ",
-		Usage: "opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--skip-reload] [--notify]",
+		Usage: "opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--usage[=<user>]] [--json] [--skip-reload] [--notify]",
 		Run:   ratelimit,
 	})
 }
@@ -58,7 +58,7 @@ func init() {
 const rlOutput = "/usr/local/mail/openmail/postfwd/postfwd.cf"
 
 func rlUsage() {
-	fmt.Println("Usage: opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--notify]")
+	fmt.Println("Usage: opencli email-ratelimit [--username=<user>] [--domain=<domain>] [--all-users] [--delete-user=<user>] [--delete-domain=<domain>] [--usage[=<user>]] [--json] [--notify]")
 	fmt.Println("")
 	fmt.Println("  (no args)                Show current rules file")
 	fmt.Println("  --username=<user>        Remove all rules for user, re-fetch their domains, re-add")
@@ -66,16 +66,18 @@ func rlUsage() {
 	fmt.Println("  --all-users              Wipe file and regenerate rules for all users")
 	fmt.Println("  --delete-user=<user>     Remove all rules for the given user")
 	fmt.Println("  --delete-domain=<domain> Remove the rule for the given domain")
+	fmt.Println("  --usage[=<user>]         Show how much of the hourly limit accounts used, add --json for JSON")
 	fmt.Println("  --skip-reload            Optional flag to NOT reload postfix (used on plan edit)")
 	fmt.Println("  --notify                 Email users whose account reached the hourly limit in the last 30 minutes, once a day")
 	cli.Exit(1)
 }
 
+// rules go by the mailbox that logged in, the sender address is easy to fake and outsiders could use up someone's limit with it
 // rate() counts per attribute value and per rule id, so the first rule tags the request with the account and every domain of it uses the same limit_<user>_rate id to share one counter
 func rlBuildRule(username, limit, domain string) string {
-	sender := "sender=~.+@" + domain + "$ ; protocol_state==RCPT"
+	login := "sasl_username=~.+@" + domain + "$ ; protocol_state==RCPT"
 	return fmt.Sprintf("id=%s ; %s\n                action=set(op_account=%s)\nid=limit_%s_rate ; %s\n                action=rate(op_account/%s/3600/450 4.7.1 sorry, OpenPanel account reached limit of %s emails per hour)\n\n",
-		rlRuleID(username, domain), sender, username, username, sender, limit, limit)
+		rlRuleID(username, domain), login, username, username, login, limit, limit)
 }
 
 func rlRuleID(username, domain string) string {
@@ -105,10 +107,10 @@ func rlRemoveIf(file string, match func(string) bool) string {
 	return out.String()
 }
 
-// rlRemoveDomain drops every rule for the domain, the rate rule id is shared by the account so it goes by the sender
+// rlRemoveDomain drops every rule for the domain, the rate rule id is shared by the account so it goes by the address, older rules have sender instead of sasl_username
 func rlRemoveDomain(file, domain string) string {
 	return rlRemoveIf(file, func(l string) bool {
-		return strings.Contains(l, " ; sender=~.+@"+domain+" ;") || strings.Contains(l, " ; sender=~.+@"+domain+"$ ;")
+		return strings.Contains(l, "=~.+@"+domain+" ;") || strings.Contains(l, "=~.+@"+domain+"$ ;")
 	})
 }
 
@@ -133,7 +135,7 @@ func ratelimit(args []string) int {
 	requireEnterprise("Error: OpenPanel Community edition does not support emails. Please consider purchasing the Enterprise version that allows email management.", 0)
 
 	mode, val := "show", ""
-	skipReload := false
+	skipReload, asJSON := false, false
 	for _, a := range args {
 		switch {
 		case a == "--all-users":
@@ -148,6 +150,12 @@ func ratelimit(args []string) int {
 			mode, val = "delete-domain", strings.TrimPrefix(a, "--delete-domain=")
 		case a == "--notify":
 			mode, skipReload = "notify", true
+		case a == "--usage":
+			mode, skipReload = "usage", true
+		case strings.HasPrefix(a, "--usage="):
+			mode, val, skipReload = "usage", strings.TrimPrefix(a, "--usage="), true
+		case a == "--json":
+			asJSON = true
 		case a == "--skip-reload":
 			skipReload = true
 		case a == "--help" || a == "-h":
@@ -167,6 +175,8 @@ func ratelimit(args []string) int {
 	switch mode {
 	case "show":
 		rlShow()
+	case "usage":
+		return rlUsageReport(val, asJSON)
 	case "notify":
 		rlNotify()
 	case "all-users":

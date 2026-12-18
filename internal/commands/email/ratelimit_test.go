@@ -10,9 +10,9 @@ import (
 func TestRlBuildRuleSharesAccountCounter(t *testing.T) {
 	r := rlBuildRule("stefan", "100", "example.com")
 	for _, want := range []string{
-		"id=limit_stefan_example_com ; sender=~.+@example.com$ ; protocol_state==RCPT\n",
+		"id=limit_stefan_example_com ; sasl_username=~.+@example.com$ ; protocol_state==RCPT\n",
 		"action=set(op_account=stefan)\n",
-		"id=limit_stefan_rate ; sender=~.+@example.com$ ; protocol_state==RCPT\n",
+		"id=limit_stefan_rate ; sasl_username=~.+@example.com$ ; protocol_state==RCPT\n",
 		"action=rate(op_account/100/3600/450 4.7.1 sorry, OpenPanel account reached limit of 100 emails per hour)\n\n",
 	} {
 		if !strings.Contains(r, want) {
