@@ -109,14 +109,16 @@ func Send(recipient, subject, body string, extra ...string) bool {
 			lines[i] = "mail_security_token=" + tok
 		}
 	}
-	tmp := conf.Panel + ".tmp"
 	content := strings.Join(lines, "\n")
 	if len(lines) > 0 {
 		content += "\n"
 	}
-	if os.WriteFile(tmp, []byte(content), 0o644) == nil {
-		os.Rename(tmp, conf.Panel)
-	}
+	// openpanel.config holds secrets (the license key and this mail security token), so it must
+	// stay root-only - a world-readable copy lets any local account read the token and forge
+	// requests to OpenAdmin's /send_email. WriteFileKeep preserves the file's mode via a random
+	// O_EXCL temp, so force 0600 first; the chmod also heals older installs left at 0644.
+	_ = os.Chmod(conf.Panel, 0o600)
+	_ = conf.WriteFileKeep(conf.Panel, content, false)
 
 	domain := sh.Opencli("domain").NoErr().Str()
 	url := fmt.Sprintf("%s://%s:%s/send_email", Proto(domain), domain, AdminPort())
