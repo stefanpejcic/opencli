@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/cluster"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
@@ -647,8 +648,18 @@ func deleteUser(username, withUsers string) bool {
 	os.Remove(reseller.Dir + "/" + username + ".json")
 	// todo: also delete plans assigned only to this user
 	os.RemoveAll("/etc/openpanel/features/" + username)
+	// sqlite gives this id to the next admin, who must not get these passkeys or settings
+	sq("DELETE FROM webauthn_credential WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")
+	sq("DELETE FROM user_pref WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")
 	sq("DELETE FROM user WHERE username='" + e + "';")
 	os.Remove("/var/log/openpanel/admin/activity/" + username + ".log")
+	// a master also drops the account its sso made for this admin on every slave
+	if cluster.Slaves() != "" {
+		var errb strings.Builder
+		if sh.C(cluster.Bin(), "cluster-exec", "forget-admin", username).NoOut().Stderr(&errb).Timeout(time.Minute).Run() != nil {
+			fmt.Println("Warning: could not remove cluster_" + username + " from these servers:\n" + strings.TrimRight(errb.String(), "\n"))
+		}
+	}
 	fmt.Printf("User '%s' deleted successfully.\n", username)
 	sentinel("admin_delete", "Administrator deleted", "Administrator account '"+username+"' has been deleted.")
 	return true
