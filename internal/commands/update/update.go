@@ -145,7 +145,7 @@ Options:
     --check             Check if update is available
     --force             Force update even when autopatch/autoupdate is disabled
     --no-restart        Don't restart OpenPanel/OpenAdmin after the update, flag them as needing a restart instead
-                        (OpenAdmin 2.0.39+ still switches to the new version, that doesn't need a restart)
+                        (from 2.0.39 both still switch to the new version when that doesn't need a restart)
     (no argument)       Update if autopatch/autoupdate is enabled
     --admin             Update OpenAdmin UI only
     --panel             Update OpenPanel UI only
@@ -561,6 +561,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	}
 	u.log("[✔] image " + img + " downloaded successfully")
 
+	previous := panelVersion()
 	u.log("Updating version in /root/.env")
 	if isFile(conf.RootEnv) {
 		lines := strings.Split(conf.Read(conf.RootEnv), "\n")
@@ -582,7 +583,19 @@ func (u *updater) runUpdateImmediately(version string) int {
 		}
 	}
 
-	if u.noRestart {
+	if switched, why := u.switchOpenpanel(img); switched {
+		u.log("[✔] OpenPanel switched to version " + version + " without a restart")
+	} else if why == panelWaiting {
+		u.log("[!] A backup restore or WordPress update is running, OpenPanel switches to version " + version + " when it's done")
+	} else if strings.HasPrefix(why, panelFailed) {
+		// same as a failed pull, nothing else may move to the new version
+		conf.WriteFileKeep(conf.RootEnv, strings.ReplaceAll(conf.Read(conf.RootEnv), `VERSION="`+version+`"`, `VERSION="`+previous+`"`), false)
+		u.err("OpenPanel could not switch to version " + version + " (" + strings.TrimPrefix(why, panelFailed) + "), the previous version keeps running")
+		notify.DeleteTitle("OpenPanel update started")
+		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel "+version+" didn't start, the server still runs the previous version.", u.logFile)
+		u.log("Update failed!")
+		return 1
+	} else if u.noRestart {
 		u.log("[!] Skipping OpenPanel restart, restart the 'openpanel' container to apply the new version")
 		os.WriteFile(openpanelRestartFlag, []byte("Restart needed for OpenPanel service.\n"), 0o644)
 	} else {
@@ -971,16 +984,16 @@ func hasMsgid(p string) bool {
 // ---------------------- UPDATES TRANSLATIONS ONLY, THEN RESTARTS OPENPANEL ---------------------- #
 func (u *updater) updateTranslations() bool {
 	ok := u.updateLocales(true)
-	u.info("Restarting OpenPanel service")
-	if !sh.C("podman", "restart", "openpanel").Quiet().OK() {
-		u.err("Failed to restart the openpanel container")
+	u.info("Reloading OpenPanel")
+	if !reloadOpenpanel() {
+		u.err("Failed to reload OpenPanel")
 		return false
 	}
 	if !ok {
-		u.warn("Some locales failed to update, OpenPanel restarted")
+		u.warn("Some locales failed to update, OpenPanel reloaded")
 		return false
 	}
-	u.info("[✔] Translations updated and OpenPanel restarted")
+	u.info("[✔] Translations updated and OpenPanel reloaded")
 	return true
 }
 
@@ -1000,6 +1013,21 @@ func (u *updater) updateOpenpanel() bool {
 				}
 			}
 			conf.WriteFileKeep(conf.RootEnv, strings.Join(lines, "\n"), false)
+		}
+	}
+	if img := u.imageName() + ":" + panelVersion(); u.pullImage(img) == nil {
+		switched, why := u.switchOpenpanel(img)
+		switch {
+		case switched:
+			redis.DropKey("openpanel_cache_app.get_openpanel_version")
+			u.info("[✔] OpenPanel switched to " + img + " without a restart")
+			return true
+		case why == panelWaiting:
+			u.info("[!] A backup restore or WordPress update is running, OpenPanel switches to " + img + " when it's done")
+			return true
+		case strings.HasPrefix(why, panelFailed):
+			u.updateError("OpenPanel could not switch to " + img + " (" + strings.TrimPrefix(why, panelFailed) + "), the previous version keeps running")
+			return false
 		}
 	}
 	ok := sh.C("podman-compose", "up", "-d", "openpanel", "--force-recreate", "--pull").Dir("/root").OK()
@@ -1159,7 +1187,7 @@ func (u *updater) updateOpencli(noLog bool) {
 	}
 
 	if noLog {
-		sh.C("podman", "restart", "openpanel").Quiet().Run()
+		reloadOpenpanel()
 	}
 }
 
