@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
 
@@ -153,11 +154,11 @@ pattern_to_watch = ^/home/[^/]+/docker-data/volumes/[^/]+_html_data/_data(/.*)?$
 	moduleOn := enablePanelModule()
 	recreated := mountSocket()
 	setupPanelGUI()
-	// openpanel reads enabled_modules on start, a recreate for the mount already covered it
+	// openpanel reads enabled_modules on start, a recreate for the mount already covers it
 	if moduleOn && !recreated {
 		for _, n := range strings.Split(sh.C("podman", "ps", "--format", "{{.Names}}").Str(), "\n") {
 			if n == "openpanel" {
-				sh.C("podman", "restart", "-t", "10", "openpanel").Quiet().Run()
+				podman.ReloadPanel()
 				break
 			}
 		}

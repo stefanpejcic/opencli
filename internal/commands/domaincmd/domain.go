@@ -650,11 +650,11 @@ func (s *state) restartServices(args []string) bool {
 			return true
 		}
 	}
-	s.logDebug("Restarting OpenPanel and Caddy containers")
+	s.logDebug("Reloading OpenPanel")
 	if os.Chdir("/root") != nil {
 		return false
 	}
-	return sh.C("podman", "restart", "openpanel").Quiet().OK()
+	return podman.ReloadPanel()
 }
 
 func (s *state) updateDomain(args []string) int {

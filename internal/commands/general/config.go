@@ -36,8 +36,8 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/podman"
 	"opencli/internal/redis"
-	"opencli/internal/sh"
 	"opencli/internal/text"
 )
 
@@ -176,6 +176,6 @@ func configUpdate(param, value string) {
 	switch param {
 	case "email", "autoupdate", "autopatch", "key", "default_php_version", "max_cpu", "max_ram":
 	default:
-		sh.C("podman", "restart", "openpanel").Quiet().Background()
+		podman.ReloadPanelBackground()
 	}
 }

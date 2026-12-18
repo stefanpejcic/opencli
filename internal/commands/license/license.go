@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -306,23 +307,25 @@ func (l *lic) manageVolumes(enable bool) bool {
 	return changed
 }
 
-// recreates openpanel and restarts OpenAdmin, --no-restart skips OpenAdmin since it can't restart mid-request, new mounts need a recreate since podman restart keeps the old ones
+// reloads openpanel and restarts OpenAdmin, --no-restart skips OpenAdmin since it can't restart mid-request, only new mounts need the container recreated
 func (l *lic) restartServices(volumesChanged bool) {
 	recreate := func() {
+		if !volumesChanged {
+			podman.ReloadPanelBackground()
+			return
+		}
 		if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {
 			sh.Bash("cd /root && podman-compose down openpanel && podman-compose up -d openpanel").Quiet().Background()
 		}
 	}
 	if l.noRestart {
-		if volumesChanged {
-			recreate()
-		}
+		recreate()
 		fmt.Println("Please restart OpenAdmin service to enable new features.")
 		return
 	}
 	sh.C("service", "admin", "restart").NoOut().Run()
 	recreate()
-	fmt.Println("OpenPanel and OpenAdmin are restarted to apply Enterprise features.")
+	fmt.Println("OpenPanel is reloaded and OpenAdmin restarted to apply Enterprise features.")
 }
 
 func toggleEmailModules(enable bool) {

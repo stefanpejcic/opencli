@@ -430,9 +430,9 @@ func srvEnableEmails() {
 		}
 		return lines
 	})
-	fmt.Println("Restarting OpenPanel container to enable email pages..")
+	fmt.Println("Reloading OpenPanel to enable email pages..")
 	if podman.IsRunning("openpanel") {
-		srvRun(sh.C("podman", "restart", "openpanel"))
+		podman.ReloadPanel()
 	} else {
 		podman.EnsureRunning("openpanel", "/root", "openpanel", 0)
 	}

@@ -1,0 +1,89 @@
+package podman
+
+import (
+	"strings"
+	"time"
+
+	"opencli/internal/sh"
+)
+
+const (
+	// written by pid 1 in the container: "<ready|waiting|starting|failed> <number of switches> [reason]", its start time is in the name so one from before a restart doesn't count
+	panelStatusFile = `"/run/openpanel.handover.$(cut -d' ' -f22 /proc/1/stat)"`
+
+	PanelWaiting = "waiting"
+	PanelFailed  = "failed: "
+)
+
+// vars so tests can change them
+var (
+	PanelPodman     = func(args ...string) (string, error) { return sh.C("podman", args...).NoErr().Out() }
+	PanelSwitchWait = 2 * time.Minute
+	PanelHoldWait   = 30 * time.Second
+)
+
+// PanelStatus is empty when the container isn't running or its OpenPanel is older than 2.0.39
+func PanelStatus() (state, count string) {
+	state, count, _ = panelStatusReason()
+	return state, count
+}
+
+func panelStatusReason() (state, count, reason string) {
+	out, err := PanelPodman("exec", "openpanel", "sh", "-c", "cat "+panelStatusFile)
+	if err != nil {
+		return "", "", ""
+	}
+	f := append(strings.SplitN(strings.TrimSpace(out), " ", 3), "", "")
+	return f[0], f[1], f[2]
+}
+
+// signalPanel checks and signals in one go, a HUP while the container is only starting would stop it, and after podman kill it isn't started again
+func signalPanel() bool {
+	_, err := PanelPodman("exec", "openpanel", "sh", "-c", "[ -s "+panelStatusFile+" ] && kill -HUP 1")
+	return err == nil
+}
+
+// StartNewPanel has pid 1 in the container start /openpanel again next to the running one, count is the number of switches before it
+// when false, why is PanelWaiting, PanelFailed plus the reason, or empty when the container has to be restarted
+func StartNewPanel(count string) (switched bool, why string) {
+	if !signalPanel() {
+		return false, ""
+	}
+	start := time.Now()
+	// a failed status from an earlier try stays there until pid 1 gets the signal
+	time.Sleep(500 * time.Millisecond)
+	for time.Since(start) < PanelSwitchWait {
+		s, c, reason := panelStatusReason()
+		switch {
+		case s == "ready" && c != count:
+			return true, ""
+		case s == "failed":
+			return false, PanelFailed + reason
+		case s == "waiting" && time.Since(start) > PanelHoldWait:
+			return false, PanelWaiting
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	return false, PanelFailed + "no answer from the container"
+}
+
+// ReloadPanel makes OpenPanel read its settings again without interrupting users, only panels before 2.0.39 need the container restart
+func ReloadPanel() bool {
+	if state, count := PanelStatus(); state != "" {
+		if switched, why := StartNewPanel(count); switched || why == PanelWaiting {
+			return true
+		}
+	}
+	_, err := PanelPodman("restart", "openpanel")
+	return err == nil
+}
+
+// ReloadPanelBackground is ReloadPanel without waiting for the result
+func ReloadPanelBackground() {
+	if state, _ := PanelStatus(); state != "" {
+		if signalPanel() {
+			return
+		}
+	}
+	sh.C("podman", "restart", "openpanel").Quiet().Background()
+}

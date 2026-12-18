@@ -37,7 +37,6 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
-	"opencli/internal/sh"
 )
 
 func init() {
@@ -96,7 +95,7 @@ func proxyUpdate(newPath string, noRestart bool) {
 	// the redirect lives in caddy, a reload applies it without dropping connections
 	podman.CaddyReload()
 	if !noRestart {
-		sh.C("podman-compose", "restart", "openpanel").Dir("/root").Quiet().Background()
+		podman.ReloadPanelBackground()
 	}
 	fmt.Printf("/%s is now set for accessing the OpenPanel interface.\n", newPath)
 }

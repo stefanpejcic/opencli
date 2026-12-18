@@ -49,6 +49,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/notify"
 	"opencli/internal/ojson"
+	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -585,12 +586,12 @@ func (u *updater) runUpdateImmediately(version string) int {
 
 	if switched, why := u.switchOpenpanel(img); switched {
 		u.log("[✔] OpenPanel switched to version " + version + " without a restart")
-	} else if why == panelWaiting {
+	} else if why == podman.PanelWaiting {
 		u.log("[!] A backup restore or WordPress update is running, OpenPanel switches to version " + version + " when it's done")
-	} else if strings.HasPrefix(why, panelFailed) {
+	} else if strings.HasPrefix(why, podman.PanelFailed) {
 		// same as a failed pull, nothing else may move to the new version
 		conf.WriteFileKeep(conf.RootEnv, strings.ReplaceAll(conf.Read(conf.RootEnv), `VERSION="`+version+`"`, `VERSION="`+previous+`"`), false)
-		u.err("OpenPanel could not switch to version " + version + " (" + strings.TrimPrefix(why, panelFailed) + "), the previous version keeps running")
+		u.err("OpenPanel could not switch to version " + version + " (" + strings.TrimPrefix(why, podman.PanelFailed) + "), the previous version keeps running")
 		notify.DeleteTitle("OpenPanel update started")
 		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel "+version+" didn't start, the server still runs the previous version.", u.logFile)
 		u.log("Update failed!")
@@ -985,7 +986,7 @@ func hasMsgid(p string) bool {
 func (u *updater) updateTranslations() bool {
 	ok := u.updateLocales(true)
 	u.info("Reloading OpenPanel")
-	if !reloadOpenpanel() {
+	if !podman.ReloadPanel() {
 		u.err("Failed to reload OpenPanel")
 		return false
 	}
@@ -1022,11 +1023,11 @@ func (u *updater) updateOpenpanel() bool {
 			redis.DropKey("openpanel_cache_app.get_openpanel_version")
 			u.info("[✔] OpenPanel switched to " + img + " without a restart")
 			return true
-		case why == panelWaiting:
+		case why == podman.PanelWaiting:
 			u.info("[!] A backup restore or WordPress update is running, OpenPanel switches to " + img + " when it's done")
 			return true
-		case strings.HasPrefix(why, panelFailed):
-			u.updateError("OpenPanel could not switch to " + img + " (" + strings.TrimPrefix(why, panelFailed) + "), the previous version keeps running")
+		case strings.HasPrefix(why, podman.PanelFailed):
+			u.updateError("OpenPanel could not switch to " + img + " (" + strings.TrimPrefix(why, podman.PanelFailed) + "), the previous version keeps running")
 			return false
 		}
 	}
@@ -1188,7 +1189,7 @@ func (u *updater) updateOpencli(noLog bool) {
 	}
 
 	if noLog {
-		reloadOpenpanel()
+		podman.ReloadPanel()
 	}
 }
 

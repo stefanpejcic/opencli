@@ -34,12 +34,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opencli/internal/podman"
 )
 
 func TestSwitchOpenpanel(t *testing.T) {
-	origPodman, origWait, origHold := panelPodman, panelSwitchWait, panelHoldWait
-	defer func() { panelPodman, panelSwitchWait, panelHoldWait = origPodman, origWait, origHold }()
-	panelSwitchWait, panelHoldWait = 1500*time.Millisecond, 600*time.Millisecond
+	origPodman, origWait, origHold := podman.PanelPodman, podman.PanelSwitchWait, podman.PanelHoldWait
+	defer func() {
+		podman.PanelPodman, podman.PanelSwitchWait, podman.PanelHoldWait = origPodman, origWait, origHold
+	}()
+	podman.PanelSwitchWait, podman.PanelHoldWait = 1500*time.Millisecond, 600*time.Millisecond
 
 	for name, c := range map[string]struct {
 		status, after, imgLabel, ctrLabel string
@@ -51,15 +55,15 @@ func TestSwitchOpenpanel(t *testing.T) {
 		"old panel":           {"", "", "a", "a", false, "", false},
 		"new packages":        {"ready 0", "", "b", "a", false, "", false},
 		"image without label": {"ready 0", "", "<no value>", "<no value>", false, "", false},
-		"restore running":     {"ready 0", "waiting 0", "a", "a", false, panelWaiting, true},
-		"broken":              {"ready 0", "failed 0 the new version didn't start", "a", "a", false, panelFailed + "the new version didn't start", true},
-		"stuck":               {"ready 0", "starting 0", "a", "a", false, panelFailed + "no answer from the container", true},
+		"restore running":     {"ready 0", "waiting 0", "a", "a", false, podman.PanelWaiting, true},
+		"broken":              {"ready 0", "failed 0 the new version didn't start", "a", "a", false, podman.PanelFailed + "the new version didn't start", true},
+		"stuck":               {"ready 0", "starting 0", "a", "a", false, podman.PanelFailed + "no answer from the container", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, killed, removed := c.status, false, false
-			panelPodman = func(args ...string) (string, error) {
+			podman.PanelPodman = func(args ...string) (string, error) {
 				switch all := strings.Join(args, " "); {
-				case strings.HasPrefix(all, "exec openpanel cat"):
+				case strings.HasPrefix(all, "exec openpanel sh -c cat "):
 					if status == "" {
 						return "", errors.New("no file")
 					}
@@ -72,7 +76,7 @@ func TestSwitchOpenpanel(t *testing.T) {
 					return "tmpid", nil
 				case all == "rm -f tmpid":
 					removed = true
-				case args[0] == "kill":
+				case strings.HasSuffix(all, "kill -HUP 1"):
 					killed, status = true, c.after
 				}
 				return "", nil
