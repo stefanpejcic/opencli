@@ -4,7 +4,7 @@
 // Usage: opencli docker-update [IMAGE] [-y|--yes] [--dry-run] [--no-php-move]
 // Author: Stefan Pejcic
 // Created: 20.08.2026
-// Last Modified: 11.12.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -624,6 +624,55 @@ func (u *updState) planImage(want, image string) {
 	fmt.Println()
 }
 
+// untagOwnCopy removes the image's tag from the account's own store when it's older than the shared one, the own copy wins when a container is created
+func (u *updState) untagOwnCopy(ctx, store, image string) {
+	expected := u.imageID(store, image)
+	if ctx == "root" || store != "shared" || expected == "" {
+		return
+	}
+	if own := podman.Ctx(ctx, "image", "inspect", "--format", "{{.Id}}", image).NoErr().Str(); own == "" || own == expected {
+		return
+	}
+	if podman.Ctx(ctx, "untag", image).Quiet().OK() {
+		u.log(fmt.Sprintf("  removed the older %s from the own image store of %s", image, u.label[ctx]))
+	}
+}
+
+// removeReplaced deletes the images the pulled ones replaced, one that any container still uses stays and sentinel removes it later
+func (u *updState) removeReplaced(replaced map[string]string) {
+	var gone []string
+	for image, id := range replaced {
+		if now := u.imageID("shared", image); now == "" || now == id {
+			continue
+		}
+		// another tag still points at it
+		if u.storePodman("shared", "image", "inspect", "--format", "{{len .RepoTags}}", id).NoErr().Str() != "0" {
+			continue
+		}
+		gone = append(gone, image)
+	}
+	if len(gone) == 0 {
+		return
+	}
+	sort.Strings(gone)
+	images, err := podman.ReadSharedImages()
+	if err != nil {
+		u.log("  old images stay, could not read " + err.Error())
+		return
+	}
+	for _, image := range gone {
+		id := replaced[image]
+		switch {
+		case images.InUse(id):
+			u.log(fmt.Sprintf("old %s (%s) stays, a container still uses it", image, updShort(id)))
+		case images.Remove(id) != nil:
+			u.log(fmt.Sprintf("could not remove the old %s (%s), sentinel tries again later", image, updShort(id)))
+		default:
+			u.log(fmt.Sprintf("removed the old %s (%s)", image, updShort(id)))
+		}
+	}
+}
+
 // waits until php-fpm in the recreated container listens on 9000 or its /run/php socket, a webserver reloaded before that gets connection refused
 func updWaitFPM(ctx, container string) bool {
 	const script = `awk '$2 ~ /:2328$/ && $4 == "0A"' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -q . || awk '$4 == "00010000" && $8 ~ /^\/run\/php\//' /proc/net/unix 2>/dev/null | grep -q .`
@@ -830,8 +879,12 @@ func (u *updState) apply() int {
 		u.log(fmt.Sprintf("moved %s to openpanel/php-fpm for %s", strings.TrimSuffix(u.phpSwapSvcs[ctx], " "), label))
 	}
 
+	replaced := map[string]string{}
 	for _, entry := range u.planPull {
 		store, image, _ := strings.Cut(entry, " ")
+		if id := u.imageID(store, image); store == "shared" && id != "" {
+			replaced[image] = id
+		}
 		u.log(fmt.Sprintf("pull %s into the %s store", image, store))
 		if !u.pullImage(store, image) {
 			u.log(fmt.Sprintf("FAILED to pull %s into the %s store", image, store))
@@ -885,6 +938,21 @@ func (u *updState) apply() int {
 			continue
 		}
 		composeDir := filepath.Dir(podman.ComposeFile(ctx))
+		u.untagOwnCopy(ctx, store, image)
+		if strings.HasPrefix(svc, "php-fpm-") && ctx != "root" {
+			if why := u.phpHandoverBlocker(ctx, svc, cname, store, image); why != "" {
+				u.log(fmt.Sprintf("%s for %s can't be replaced without downtime, %s", svc, label, why))
+			} else {
+				u.log(fmt.Sprintf("replacing %s for %s without downtime", svc, label))
+				if !u.swapPHP(ctx, svc, cname, label) {
+					u.failed++
+				} else if expected, current := u.imageID(store, image), podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str(); expected != "" && current != expected {
+					u.log(fmt.Sprintf("  WARNING: %s for %s still runs %s, not %s - check it with: opencli docker-update %s --dry-run", svc, label, updShort(current), updShort(expected), image))
+					u.failed++
+				}
+				continue
+			}
+		}
 		u.log(fmt.Sprintf("recreating %s for %s", svc, label))
 		// a webserver created with depends_on on this container blocks removing it, so those get removed and started again with it
 		oldID := podman.Ctx(ctx, "inspect", "-f", "{{.Id}}", cname).NoErr().Str()
@@ -925,6 +993,8 @@ func (u *updState) apply() int {
 			}
 		}
 	}
+
+	u.removeReplaced(replaced)
 
 	u.log("=== Update run finished ===")
 

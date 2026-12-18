@@ -4,7 +4,7 @@
 // Usage: opencli php-listen <USERNAME> [port|socket|caddy] [--webserver nginx|apache|openresty]
 // Author: Stefan Pejcic
 // Created: 01.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -249,6 +249,10 @@ parse:
 	fmt.Printf("Switching %s from %s to %s\n", username, current, target)
 
 	result, _ := phplisten.ComposePatch(composeFile)
+	// nginx on port 9000 can't start before php-fpm is up, on the socket it can
+	if changed, _ := phplisten.DependsOnPHP(composeFile, target == "port"); changed {
+		result = "patched"
+	}
 	fmt.Println("- docker-compose.yml: " + result)
 	sockets := "/home/" + context + "/sockets"
 	os.MkdirAll(sockets+"/php", 0o755)

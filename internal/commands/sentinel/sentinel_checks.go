@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -30,7 +30,6 @@
 package sentinel
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/user"
@@ -508,130 +507,13 @@ func diskDetails(pct int) string {
 	return ojson.Compact(ojson.New().Set("kind", "disk").Set("percent", pct).Set("partitions", parts))
 }
 
-type storeLayer struct {
-	ID     string `json:"id"`
-	Parent string `json:"parent"`
-	Layer  string `json:"layer"`
-}
-
-// storeJSON reads one of podman's json lists, a missing file is an empty list
-func storeJSON(f string) ([]storeLayer, error) {
-	b, err := os.ReadFile(f)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var l []storeLayer
-	if err := json.Unmarshal(b, &l); err != nil {
-		return nil, fmt.Errorf("%s: %w", f, err)
-	}
-	return l, nil
-}
-
-// sharedLayers knows which layers each shared image holds and which of them images and containers in the other stores are built on
-type sharedLayers struct {
-	chain  map[string][]string
-	needed map[string]bool
-}
-
-func readSharedLayers(store string, others []string) (*sharedLayers, error) {
-	s := &sharedLayers{chain: map[string][]string{}, needed: map[string]bool{}}
-	parent := map[string]string{}
-	for _, f := range []string{"layers.json", "volatile-layers.json"} {
-		ls, err := storeJSON(store + "/overlay-layers/" + f)
-		if err != nil {
-			return nil, err
-		}
-		for _, l := range ls {
-			parent[l.ID] = l.Parent
-		}
-		for _, o := range others {
-			ls, err := storeJSON(o + "/overlay-layers/" + f)
-			if err != nil {
-				return nil, err
-			}
-			for _, l := range ls {
-				if l.Parent != "" {
-					s.needed[l.Parent] = true
-				}
-			}
-		}
-	}
-	// an image pulled there with every layer already in the shared store has no layer of its own, only its top one named
-	for _, o := range others {
-		ims, err := storeJSON(o + "/overlay-images/images.json")
-		if err != nil {
-			return nil, err
-		}
-		for _, i := range ims {
-			s.needed[i.Layer] = true
-		}
-	}
-	ims, err := storeJSON(store + "/overlay-images/images.json")
-	if err != nil {
-		return nil, err
-	}
-	for _, i := range ims {
-		s.chain[i.ID] = nil
-		for l := i.Layer; l != "" && len(s.chain[i.ID]) < 1000; l = parent[l] {
-			s.chain[i.ID] = append(s.chain[i.ID], l)
-		}
-	}
-	return s, nil
-}
-
-// lastHolder reports whether deleting the image would take away a layer another store needs, no other shared image has it
-func (s *sharedLayers) lastHolder(id string) bool {
-	held := map[string]bool{}
-	for other, ls := range s.chain {
-		if other == id {
-			continue
-		}
-		for _, l := range ls {
-			held[l] = true
-		}
-	}
-	for _, l := range s.chain[id] {
-		if s.needed[l] && !held[l] {
-			return true
-		}
-	}
-	return false
-}
-
-// the shared store has no containers of its own, so "unused" means no containers.json anywhere points at the image
+// the shared store has no containers of its own, so "unused" means no store anywhere points at the image
 func pruneSharedImages() (removed, failed []string, errMsg string) {
 	store := podman.SharedImageStore()
 	if !isDir(store + "/overlay-images") {
 		return
 	}
-	used := map[string]bool{}
-	files := []string{"/var/lib/containers/storage/overlay-containers/containers.json"}
-	g, _ := filepath.Glob("/home/*/docker-data/overlay-containers/containers.json")
-	sort.Strings(g)
-	files = append(files, g...)
-	for _, f := range files {
-		if !isFile(f) {
-			continue
-		}
-		// if one can't be read we don't know what's in use, so don't delete anything
-		var arr []map[string]any
-		if err := json.Unmarshal([]byte(conf.Read(f)), &arr); err != nil {
-			return nil, nil, "could not read " + f
-		}
-		for _, c := range arr {
-			if s, ok := c["image"].(string); ok && s != "" {
-				for _, id := range fields(s) {
-					used[id] = true
-				}
-			}
-		}
-	}
-	others := []string{"/var/lib/containers/storage"}
-	homes, _ := filepath.Glob("/home/*/docker-data")
-	layers, err := readSharedLayers(store, append(others, homes...))
+	images, err := podman.ReadSharedImages()
 	if err != nil {
 		return nil, nil, "could not read " + err.Error()
 	}
@@ -649,25 +531,18 @@ func pruneSharedImages() (removed, failed []string, errMsg string) {
 		}
 		id := strings.TrimPrefix(f[0], "sha256:")
 		names := strings.Join(f[1:], " ")
-		if used[id] {
+		if images.InUse(id) {
 			continue
 		}
 		// just pulled by docker-update or autostart and its containers aren't recreated yet
 		if age, ok := ageSecs(store + "/overlay-images/" + id); ok && age < 1440*60 {
 			continue
 		}
-		// another store's image or container is built on its layers (a common Alpine or Debian base), without them it can't start or be updated
-		if layers.lastHolder(id) {
-			continue
-		}
 		if names == "<none>:<none>" {
 			names = id[:min(12, len(id))]
 		}
-		// skopeo with the shared store's own runroot: podman rmi there used root's runroot, which unmounts every running root container's layer so its next restart fails
-		if tmo(60, "skopeo", "delete", "containers-storage:[overlay@"+store+"+/run/containers/shared-storage]"+id).Quiet().Run() == nil {
-			sh.C("chmod", "-R", "o+rX", store).Quiet().Run()
+		if images.Remove(id) == nil {
 			removed = append(removed, names)
-			delete(layers.chain, id)
 		} else {
 			failed = append(failed, names)
 		}

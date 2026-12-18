@@ -4,7 +4,7 @@
 // Usage: opencli domains-varnish <DOMAIN-NAME> [on|off] [--short]
 // Author: Stefan Pejcic
 // Created: 20.03.2025
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -53,24 +53,43 @@ func init() {
 	})
 }
 
-// sedRange is sed '/pat/,+n s/^/#/' (comment) or s/^#// (uncomment), a match inside a running range doesn't restart it
-func sedRange(file, pat string, n int, comment bool) {
-	conf.SedFile(file, func(lines []string) []string {
-		left := 0
-		for i, l := range lines {
-			if left == 0 && strings.Contains(l, pat) {
-				left = n + 1
+// toggleProxy comments or uncomments the line with pat and the reverse_proxy block after it, however many lines the block has
+func toggleProxy(lines []string, pat string, comment bool) []string {
+	for i, l := range lines {
+		if !strings.Contains(l, pat) {
+			continue
+		}
+		end, depth := -1, 0
+		for j := i + 1; j < len(lines) && end < 0; j++ {
+			depth += strings.Count(lines[j], "{") - strings.Count(lines[j], "}")
+			if depth < 0 {
+				break
 			}
-			if left > 0 {
-				left--
-				if comment {
-					lines[i] = "#" + l
-				} else {
-					lines[i] = strings.TrimPrefix(l, "#")
-				}
+			if depth == 0 && strings.HasSuffix(strings.TrimSpace(lines[j]), "}") {
+				end = j
+			}
+		}
+		if end < 0 {
+			return lines
+		}
+		for j := i; j <= end; j++ {
+			switch {
+			case !comment:
+				lines[j] = strings.TrimPrefix(lines[j], "#")
+			case !strings.HasPrefix(lines[j], "#"):
+				lines[j] = "#" + lines[j]
 			}
 		}
 		return lines
+	}
+	return lines
+}
+
+// setVarnish sends the domain's HTTPS traffic to varnish or straight to the webserver
+func setVarnish(file string, on bool) {
+	conf.SedFile(file, func(lines []string) []string {
+		lines = toggleProxy(lines, "# Handle HTTPS traffic (port 443)", on)
+		return toggleProxy(lines, "# Terminate TLS and pass to Varnish", !on)
 	})
 }
 
@@ -109,15 +128,13 @@ func varnish(args []string) int {
 
 	switch cli.Arg(args, 1) {
 	case "on":
-		sedRange(confFile, "# Handle HTTPS traffic (port 443)", 6, true)
-		sedRange(confFile, "# Terminate TLS and pass to Varnish", 3, false)
+		setVarnish(confFile, true)
 		owner, context := varnishContext(domain)
 		varnishStart(context, short)
 		reloadCaddy()
 		varnishMuPlugin(domain, owner, context)
 	case "off":
-		sedRange(confFile, "# Handle HTTPS traffic (port 443)", 6, false)
-		sedRange(confFile, "# Terminate TLS and pass to Varnish", 3, true)
+		setVarnish(confFile, false)
 		reloadCaddy()
 	default:
 		status := "off"

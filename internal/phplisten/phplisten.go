@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 01.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -249,4 +249,118 @@ func ComposePatch(path string) (string, error) {
 		return "unchanged", nil
 	}
 	return "patched", os.WriteFile(path, []byte(strings.Join(out, "\n")), 0o644)
+}
+
+// DependsOnPHP adds or removes the php-fpm entry in depends_on of nginx, openresty and apache. On the socket they start without php-fpm, and with
+// the entry podman refuses to remove a replaced php-fpm container. On port 9000 nginx doesn't start before php-fpm's name resolves, so it needs it
+func DependsOnPHP(path string, want bool) (bool, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false, err
+	}
+	out, changed := dependsOnPHP(strings.Split(string(b), "\n"), want)
+	if !changed {
+		return false, nil
+	}
+	return true, conf.WriteInPlace(path, strings.Join(out, "\n"))
+}
+
+func dependsOnPHP(lines []string, want bool) ([]string, bool) {
+	lead := func(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+	skip := func(l string) bool {
+		t := strings.TrimSpace(l)
+		return t == "" || strings.HasPrefix(t, "#")
+	}
+	// block is the end of what's nested under line i, a list may start in its key's own column
+	block := func(i, end int) int {
+		last := i + 1
+		for j := i + 1; j < end; j++ {
+			if skip(lines[j]) {
+				continue
+			}
+			if lead(lines[j]) < lead(lines[i]) || (lead(lines[j]) == lead(lines[i]) && !strings.HasPrefix(strings.TrimSpace(lines[j]), "- ")) {
+				break
+			}
+			last = j + 1
+		}
+		return last
+	}
+	isPHP := func(l string) bool {
+		return strings.HasPrefix(strings.TrimLeft(strings.TrimSpace(l), `-"' `), "php-fpm-")
+	}
+	start, changed := -1, false
+	for i, l := range lines {
+		if strings.HasPrefix(l, "services:") {
+			start = i
+		}
+	}
+	if start < 0 {
+		return lines, false
+	}
+	indent := 0
+	for i := start + 1; i < len(lines); i++ {
+		if skip(lines[i]) {
+			continue
+		}
+		n := lead(lines[i])
+		if n == 0 {
+			break
+		}
+		if indent == 0 {
+			indent = n
+		}
+		name := strings.Trim(strings.TrimSuffix(strings.TrimSpace(lines[i]), ":"), `"'`)
+		if n != indent || (name != "nginx" && name != "openresty" && name != "apache") {
+			continue
+		}
+		end, key, dep := block(i, len(lines)), -1, -1
+		for j := i + 1; j < end; j++ {
+			if skip(lines[j]) {
+				continue
+			}
+			if key < 0 {
+				key = lead(lines[j])
+			}
+			if lead(lines[j]) == key && strings.TrimSpace(lines[j]) == "depends_on:" {
+				dep = j
+			}
+		}
+		if key < 0 {
+			continue
+		}
+		if want {
+			if dep < 0 {
+				add := []string{strings.Repeat(" ", key) + "depends_on:", strings.Repeat(" ", key+2) + `- "php-fpm-${DEFAULT_PHP_VERSION:-8.2}"`}
+				lines = append(lines[:end:end], append(add, lines[end:]...)...)
+				changed = true
+			}
+			continue
+		}
+		if dep < 0 {
+			continue
+		}
+		// entries other than php-fpm stay
+		kept, removed, depEnd := []string{}, false, block(dep, end)
+		for j := dep + 1; j < depEnd; {
+			next := j + 1
+			for next < depEnd && (skip(lines[next]) || lead(lines[next]) > lead(lines[j])) {
+				next++
+			}
+			if isPHP(lines[j]) {
+				removed = true
+			} else {
+				kept = append(kept, lines[j:next]...)
+			}
+			j = next
+		}
+		if !removed {
+			continue
+		}
+		if len(kept) > 0 {
+			kept = append([]string{lines[dep]}, kept...)
+		}
+		lines = append(lines[:dep:dep], append(kept, lines[depEnd:]...)...)
+		changed = true
+	}
+	return lines, changed
 }
