@@ -334,7 +334,8 @@ func toggleEmailModules(enable bool) {
 	}
 	mods := strings.TrimRight(strings.Join(vals, "\n"), "\n")
 	if !enable {
-		for _, m := range emailModules {
+		// email_track is only turned on by the admin, but it needs the license like the rest
+		for _, m := range append([]string{"email_track"}, emailModules...) {
 			word := regexp.MustCompile(`\b` + m + `\b`)
 			var lines []string
 			for _, ln := range strings.Split(mods, "\n") {

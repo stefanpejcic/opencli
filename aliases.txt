@@ -36,6 +36,7 @@ opencli email-ratelimit
 opencli email-server
 opencli email-setup
 opencli email-smtp-block
+opencli email-track
 opencli email-usage
 opencli email-webmail
 opencli error

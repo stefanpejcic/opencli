@@ -4,7 +4,7 @@
 // Usage: opencli user-delete <username> [-y]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 16.12.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -122,6 +122,10 @@ func del(args []string) int {
 
 	// 4. wait for all of the above functions to finish
 	wg.Wait()
+
+	// email history, waits for a log sync that could write the file back while the folder was being removed
+	sh.Opencli("email-track", "clear", "--user="+username).Quiet().Run()
+	os.RemoveAll(filepath.Join(conf.UsersDir, username))
 
 	// 5. notify
 	fmt.Printf("User %s deleted successfully.\n", username)
