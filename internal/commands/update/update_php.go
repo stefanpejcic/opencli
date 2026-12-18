@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 11.12.2026
+// Last Modified: 18.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -45,86 +45,113 @@ import (
 )
 
 // ---------------------- PHP: SYNC FILES AND ADD NEW PHP VERSIONS ---------------------- #
-var phpSvcRe = regexp.MustCompile(`^  php-fpm-([0-9][0-9.]*):[[:space:]]*$`)
+var phpSvcRe = regexp.MustCompile(`^ *["']?php-fpm-([0-9][0-9.]*)["']?:[[:space:]]*(#.*)?$`)
+
+func lineIndent(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
+
+// blank lines and comments say nothing about the structure
+func yamlSkip(l string) bool {
+	t := strings.TrimSpace(l)
+	return t == "" || strings.HasPrefix(t, "#")
+}
+
+// servicesSection is the line range under services: and the indent of its service names, files rewritten by a yaml dumper use 4 instead of 2
+func servicesSection(lines []string) (start, end, indent int) {
+	for i, l := range lines {
+		if !strings.HasPrefix(l, "services:") {
+			continue
+		}
+		start, end = i+1, i+1
+		for j := start; j < len(lines); j++ {
+			if yamlSkip(lines[j]) {
+				continue
+			}
+			n := lineIndent(lines[j])
+			if n == 0 {
+				break
+			}
+			if indent == 0 {
+				indent = n
+			}
+			end = j + 1
+		}
+		return
+	}
+	return
+}
+
+type svcBlock struct {
+	name       string
+	start, end int // end is exclusive, blank lines and comments after the block are not part of it
+}
+
+func serviceBlocks(lines []string) []svcBlock {
+	start, end, indent := servicesSection(lines)
+	var out []svcBlock
+	for i := start; i < end; i++ {
+		if yamlSkip(lines[i]) {
+			continue
+		}
+		if lineIndent(lines[i]) <= indent {
+			name, _, _ := strings.Cut(strings.TrimSpace(lines[i]), ":")
+			out = append(out, svcBlock{name: strings.Trim(name, `"'`), start: i})
+		}
+		out[len(out)-1].end = i + 1
+	}
+	return out
+}
+
+func findService(lines []string, svc string) (svcBlock, bool) {
+	for _, b := range serviceBlocks(lines) {
+		if b.name == svc {
+			return b, true
+		}
+	}
+	return svcBlock{}, false
+}
 
 // X.Y for every php-fpm-X.Y service in a compose file
 func phpVersionsInCompose(file string) []string {
+	lines := awkLines(conf.Read(file))
 	var v []string
-	for _, l := range awkLines(conf.Read(file)) {
-		if m := phpSvcRe.FindStringSubmatch(l); m != nil {
+	for _, b := range serviceBlocks(lines) {
+		if m := phpSvcRe.FindStringSubmatch(lines[b.start]); m != nil {
 			v = append(v, m[1])
 		}
 	}
 	return sortUniqV(v)
 }
 
-// svcRe matches the service header, svc is a regex there like in the awk
-func svcRe(svc string) *regexp.Regexp {
-	re, err := regexp.Compile("^  " + svc + ":[ \t]*$")
-	if err != nil {
-		re = regexp.MustCompile("^  " + regexp.QuoteMeta(svc) + ":[ \t]*$")
-	}
-	return re
-}
-
-var (
-	topKeyRe = regexp.MustCompile(`^[^ \t#]`)
-	svcKeyRe = regexp.MustCompile(`^  [^ #]`)
-	blankRe  = regexp.MustCompile(`^[[:space:]]*$`)
-)
-
-// the whole service block, trailing blank lines stripped
-func extractServiceBlock(file, svc string) string {
-	re := svcRe(svc)
-	var out []string
-	f := false
-	for _, l := range awkLines(conf.Read(file)) {
-		if re.MatchString(l) {
-			f = true
-			out = append(out, l)
-			continue
-		}
-		if f && (svcKeyRe.MatchString(l) || topKeyRe.MatchString(l)) {
-			break
-		}
-		if f {
-			out = append(out, l)
-		}
-	}
-	for i := range out {
-		out[i] = strings.ReplaceAll(out[i], "\r", "")
-	}
-	for len(out) > 0 && blankRe.MatchString(out[len(out)-1]) {
-		out = out[:len(out)-1]
-	}
-	if len(out) == 0 {
+// the whole service block from src, indented like dst
+func extractServiceBlock(src, svc, dst string) string {
+	lines := awkLines(conf.Read(src))
+	b, ok := findService(lines, svc)
+	if !ok {
 		return ""
 	}
-	return strings.Join(out, "\n") + "\n"
+	_, _, from := servicesSection(lines)
+	_, _, to := servicesSection(awkLines(conf.Read(dst)))
+	if to == 0 {
+		to = from
+	}
+	var out strings.Builder
+	for _, l := range lines[b.start:b.end] {
+		l = strings.ReplaceAll(l, "\r", "")
+		if strings.TrimSpace(l) != "" {
+			l = strings.Repeat(" ", lineIndent(l)*to/from) + strings.TrimLeft(l, " ")
+		}
+		out.WriteString(l + "\n")
+	}
+	return out.String()
 }
 
 // line after which a new php-fpm block goes: end of the last php-fpm service, or end of services, 0 appends
 func phpInsertLine(file string) int {
-	s, php := false, false
 	last, lastphp := 0, 0
-	for i, l := range awkLines(conf.Read(file)) {
-		nr := i + 1
-		if strings.HasPrefix(l, "services:") {
-			s = true
-			continue
-		}
-		if s && topKeyRe.MatchString(l) {
-			s = false
-		}
-		if s && svcKeyRe.MatchString(l) {
-			php = strings.HasPrefix(l, "  php-fpm-")
-		}
-		// awk's NF, only spaces and tabs split fields
-		if s && strings.Trim(l, " \t") != "" {
-			last = nr
-			if php {
-				lastphp = nr
-			}
+	for _, b := range serviceBlocks(awkLines(conf.Read(file))) {
+		last = b.end
+		if strings.HasPrefix(b.name, "php-fpm-") {
+			lastphp = b.end
 		}
 	}
 	if lastphp != 0 {
@@ -166,7 +193,7 @@ func mergePHPCompose(src, dst string) []string {
 		if contains(have, v) {
 			continue
 		}
-		block := extractServiceBlock(src, "php-fpm-"+v)
+		block := extractServiceBlock(src, "php-fpm-"+v, dst)
 		if block == "" {
 			continue
 		}
@@ -217,81 +244,98 @@ func mergePHPEnv(src, dst string, versions []string) []string {
 }
 
 type volLine struct {
-	nr   int
-	line string
+	end    int // last line of the entry, 1-based
+	indent int
+	source string
+	target string
+	line   string
 }
 
-// volume entries of a service with their line numbers
+// volume entries of a service, the list can be indented under volumes: or start in its column like yaml dumpers write it
 func serviceVolumes(file, svc string) []volLine {
-	re := svcRe(svc)
+	lines := awkLines(conf.Read(file))
+	b, ok := findService(lines, svc)
+	if !ok {
+		return nil
+	}
 	var out []volLine
-	f, v := false, false
-	for i, l := range awkLines(conf.Read(file)) {
-		if re.MatchString(l) {
-			f = true
+	keyIndent, in := -1, false
+	for i := b.start + 1; i < b.end; i++ {
+		l := strings.ReplaceAll(lines[i], "\r", "")
+		if yamlSkip(l) {
 			continue
 		}
-		if f && (svcKeyRe.MatchString(l) || topKeyRe.MatchString(l)) {
-			break
+		n, t := lineIndent(l), strings.TrimSpace(l)
+		if keyIndent < 0 {
+			keyIndent = n
 		}
-		if f && strings.HasPrefix(l, "    volumes:") {
-			v = true
+		item := strings.HasPrefix(t, "- ")
+		if n <= keyIndent && !(in && item) {
+			in = strings.HasPrefix(t, "volumes:")
 			continue
 		}
-		if f && v && len(l) > 4 && strings.HasPrefix(l, "    ") && l[4] != ' ' {
-			v = false
+		if !in {
+			continue
 		}
-		if f && v && strings.HasPrefix(l, "      - ") {
-			out = append(out, volLine{i + 1, strings.ReplaceAll(l, "\r", "")})
+		if item && (len(out) == 0 || n == out[0].indent) {
+			v := volLine{end: i + 1, indent: n, line: t}
+			v.source, v.target = volumeParts(t)
+			out = append(out, v)
+			continue
+		}
+		if len(out) == 0 {
+			continue
+		}
+		// long syntax, type/source/target on their own lines
+		last := &out[len(out)-1]
+		last.end = i + 1
+		if k, v, ok := strings.Cut(t, ":"); ok {
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "source":
+				last.source = v
+			case "target":
+				last.target = v
+			}
 		}
 	}
 	return out
 }
 
-// container side of a volume line, "- ./a:/b:ro" -> /b
-func volumeTarget(l string) string {
-	if i := strings.Index(l, "- "); i >= 0 {
-		l = l[i+2:]
-	}
-	l = strings.NewReplacer(`"`, "", "'", "").Replace(l)
+// host and container side of a volume line, "- ./a:/b:ro" -> ./a and /b
+func volumeParts(l string) (string, string) {
+	l = strings.NewReplacer(`"`, "", "'", "").Replace(strings.TrimSpace(strings.TrimPrefix(l, "-")))
 	f := strings.Split(l, ":")
 	if len(f) < 2 {
-		return l
+		return l, l
 	}
-	return f[1]
+	if k := strings.TrimSpace(f[0]); k == "source" || k == "target" || k == "type" {
+		v := strings.TrimSpace(f[1])
+		switch k {
+		case "source":
+			return v, ""
+		case "target":
+			return "", v
+		}
+		return "", ""
+	}
+	return f[0], f[1]
 }
-
-var volSrcRe = regexp.MustCompile(`^ *- *`)
 
 // adds volumes of svc from src that are missing in dst, only lines containing want
 func mergeServiceMounts(src, dst, svc, want string) []string {
 	var added []string
-	hdr, err := regexp.Compile("^  " + svc + ":[[:space:]]*$")
-	if err != nil {
-		return nil
-	}
-	found := false
-	for _, l := range awkLines(conf.Read(dst)) {
-		if hdr.MatchString(l) {
-			found = true
-		}
-	}
-	if !found {
-		return nil
-	}
 	for _, sv := range serviceVolumes(src, svc) {
-		line := sv.line
-		if !strings.Contains(line, want) {
+		if !strings.Contains(sv.line, want) {
 			continue
 		}
 		vols := serviceVolumes(dst, svc)
 		if len(vols) == 0 {
 			break
 		}
-		target := volumeTarget(line)
 		dup := false
 		for _, dv := range vols {
-			if volumeTarget(dv.line) == target {
+			if dv.target == sv.target {
 				dup = true
 			}
 		}
@@ -299,23 +343,18 @@ func mergeServiceMounts(src, dst, svc, want string) []string {
 			continue
 		}
 		// put it next to mounts from the same dir, else at the end of volumes
-		source := volSrcRe.ReplaceAllString(line, "")
-		source, _, _ = strings.Cut(source, ":")
-		dir := source
-		if i := strings.LastIndex(source, "/"); i >= 0 {
-			dir = source[:i]
+		dir := sv.source
+		if i := strings.LastIndex(dir, "/"); i >= 0 {
+			dir = dir[:i]
 		}
-		at := 0
+		at := vols[len(vols)-1].end
 		for _, dv := range vols {
-			if strings.Contains(dv.line, "- "+dir+"/") {
-				at = dv.nr
+			if strings.HasPrefix(dv.source, dir+"/") {
+				at = dv.end
 			}
 		}
-		if at == 0 {
-			at = vols[len(vols)-1].nr
-		}
-		insertAfterLine(dst, at, line+"\n", false)
-		added = append(added, svc+":"+source)
+		insertAfterLine(dst, at, strings.Repeat(" ", vols[0].indent)+sv.line+"\n", false)
+		added = append(added, svc+":"+sv.source)
 	}
 	return added
 }
