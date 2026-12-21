@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/security/checks_os.go
-// Description: Operating system support end and a newer kernel waiting for a reboot, for opencli security status.
+// Description: Operating system support end, a newer kernel waiting for a reboot and kernel livepatching, for opencli security status.
 // Usage: opencli security status [--json]
 // Author: Stefan Pejcic
 // Created: 07.12.2026
-// Last Modified: 07.12.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/livepatch"
 	"opencli/internal/sh"
 )
 
@@ -155,6 +156,8 @@ func newestKernel() string {
 
 var runningKernel = func() string { return strings.TrimSpace(sh.C("uname", "-r").Timeout(quick).NoErr().Str()) }
 
+var livepatchTool = livepatch.Tool
+
 func osLayer() Layer {
 	l := Layer{ID: "os", Facts: map[string]any{}}
 	name := conf.Get(osRelease, "PRETTY_NAME")
@@ -166,6 +169,10 @@ func osLayer() Layer {
 	l.Facts["kernel_pending"] = pending
 	if pending {
 		l.Facts["kernel_newest"] = newest
+	}
+	lp := livepatchTool()
+	if lp != "" {
+		l.Facts["livepatch"] = lp
 	}
 
 	days := 0
@@ -190,7 +197,7 @@ func osLayer() Layer {
 	}
 
 	switch {
-	case known && days < 0, pending:
+	case known && days < 0, pending && lp == "":
 		l.State = stWarn
 	case known && days < 183:
 		// about six months, the same warning the dashboard shows

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"opencli/internal/livepatch"
 )
 
 func write(t *testing.T, path, body string) {
@@ -213,6 +215,9 @@ func TestOSLayerReportsEOLAndPendingKernel(t *testing.T) {
 	n := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	swap(t, &now, func() time.Time { return n })
 	swap(t, &runningKernel, func() string { return "6.12.0-9.el10.x86_64" })
+	swap(t, &livepatch.Dir, filepath.Join(d, "livepatch"))
+	swap(t, &livepatch.KcareDir, filepath.Join(d, "kcare"))
+	swap(t, &livepatch.Pro, func() bool { return false })
 	fetched := 0
 	swap(t, &eolFetch, func(product, cycle string) (eolInfo, error) {
 		fetched++
@@ -234,6 +239,19 @@ func TestOSLayerReportsEOLAndPendingKernel(t *testing.T) {
 	l = osLayer()
 	if l.State != stWarn || l.Facts["kernel_newest"] != "6.12.0-55.el10.x86_64" || fetched != 1 {
 		t.Fatalf("pending kernel: %+v fetched=%d", l, fetched)
+	}
+	// a livepatch keeps the running kernel patched, the reboot can wait
+	write(t, filepath.Join(d, "livepatch", "kpatch_6_12_0_9_1", "enabled"), "0\n")
+	if l = osLayer(); l.State != stWarn || l.Facts["livepatch"] != nil {
+		t.Fatalf("disabled livepatch: %+v", l)
+	}
+	write(t, filepath.Join(d, "livepatch", "lkp_Ubuntu_6_12_0_9_1", "enabled"), "1\n")
+	if l = osLayer(); l.State != stOn || l.Facts["livepatch"] != "Canonical Livepatch" {
+		t.Fatalf("livepatched pending kernel: %+v", l)
+	}
+	write(t, filepath.Join(d, "kcare", "effective_version"), "")
+	if l = osLayer(); l.Facts["livepatch"] != "KernelCare" {
+		t.Fatalf("kernelcare: %+v", l)
 	}
 }
 

@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 29.11.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,6 +42,7 @@ import (
 	"unsafe"
 
 	"opencli/internal/conf"
+	"opencli/internal/livepatch"
 	"opencli/internal/sh"
 	"opencli/internal/updatelog"
 )
@@ -144,6 +145,8 @@ func installedKernelVersionsRpm() []string {
 	}
 	return sortUniqV(v)
 }
+
+var livepatchTool = livepatch.Tool
 
 func unameR() string { return sh.C("uname", "-r").NoErr().Str() }
 
@@ -290,8 +293,17 @@ func (u *updater) checkRebootRequired() {
 	if pkgs != "" {
 		extra = " (packages: " + pkgs + ")"
 	}
-	u.toLog(sh.Opencli("sentinel", "--action=update", "--severity=warning", "--title=Reboot required",
-		"--message=Server "+hn+" needs a reboot to finish the system update: "+reason+extra+". Reboot from OpenAdmin > Server reboot or with the reboot command when it suits you.").Timeout(60 * time.Second)).Run()
+	severity, tail := "warning", " To patch the kernel without a reboot, see openpanel.com/docs/articles/security/kernel-livepatch/"
+	if newest != "" && newest != running {
+		// a livepatched kernel isn't at risk, the reboot only picks up the rest of the kernel update
+		if lp := livepatchTool(); lp != "" {
+			severity, tail = "info", " "+lp+" keeps the running kernel patched until then."
+		}
+	} else {
+		tail = ""
+	}
+	u.toLog(sh.Opencli("sentinel", "--action=update", "--severity="+severity, "--title=Reboot required",
+		"--message=Server "+hn+" needs a reboot to finish the system update: "+reason+extra+". Reboot from OpenAdmin > Server reboot or with the reboot command when it suits you."+tail).Timeout(60 * time.Second)).Run()
 }
 
 func stdinIsTerminal() bool {
