@@ -4,7 +4,7 @@
 // Usage: opencli license [key|verify|info|delete|<LICENSE_KEY>] [--json] [--no-restart]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 10.12.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -247,8 +247,8 @@ func field(resp, name string) string {
 
 // manageVolumes adds or removes the enterprise mounts in the compose file and reports whether it changed it
 func (l *lic) manageVolumes(enable bool) bool {
+	// /root/.ssh used to be mounted too, nothing in the panel reads it and it handed root's keys to the container
 	vols := []string{
-		"/root/.ssh/:/root/.ssh/:ro",
 		"/usr/local/mail/openmail/:/usr/local/mail/openmail/",
 		"/etc/openpanel/openpanel/conf/knowledge_base_articles.json:/etc/openpanel/openpanel/conf/knowledge_base_articles.json:ro",
 	}
