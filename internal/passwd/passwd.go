@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/passwd/passwd.go
-// Description: Password strength scoring and the weakpass breached password check against Have I Been Pwned.
+// Description: Password strength scoring and the password_breach_check lookup in Have I Been Pwned.
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 20.11.2026
