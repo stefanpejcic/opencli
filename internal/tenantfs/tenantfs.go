@@ -370,6 +370,13 @@ func replace(r *os.Root, base string, content []byte, mode fs.FileMode, ref fs.F
 			}
 		} else {
 			werr = r.Chmod(tmp, mode)
+			// a new file belongs to whoever owns its dir: the OpenPanel container writes accounts' files as the account
+			// (file agent), a root-owned vhost or index.html made here would be read-only for it
+			if st, err := r.Stat("."); werr == nil && err == nil {
+				if sys, ok := st.Sys().(*syscall.Stat_t); ok && sys.Uid != 0 {
+					werr = r.Lchown(tmp, int(sys.Uid), int(sys.Gid))
+				}
+			}
 		}
 	}
 	if werr == nil {
