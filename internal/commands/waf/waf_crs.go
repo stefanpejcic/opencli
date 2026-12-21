@@ -88,7 +88,19 @@ func keepDisabledRulesets() {
 			os.Rename(orig, f)
 			fmt.Println("- Kept ruleset " + filepath.Base(orig) + " disabled")
 		}
+		sh.C("git", "-C", crsDir, "update-index", "--assume-unchanged", "rules/"+filepath.Base(orig)).NoErr().Run()
 	}
+}
+
+// coraza_rules.conf already sets SecDefaultAction for phase 3/4/5, so comment them out in the CRS setup
+func patchCRSSetup() {
+	defRe := regexp.MustCompile(`^(SecDefaultAction "phase:[345])`)
+	conf.SedFile(crsDir+"/crs-setup.conf.example", func(lines []string) []string {
+		for i, l := range lines {
+			lines[i] = defRe.ReplaceAllString(l, "#$1")
+		}
+		return lines
+	})
 }
 
 func pluginDir(name string) string { return pluginsDir + "/" + name + "-rule-exclusions-plugin" }
@@ -112,8 +124,8 @@ func installPlugins() bool {
 	return ok
 }
 
-func updatePlugins() {
-	installPlugins()
+func updatePlugins() bool {
+	ok := installPlugins()
 	dirs, _ := filepath.Glob(pluginsDir + "/*-rule-exclusions-plugin")
 	for _, dir := range dirs {
 		if !conf.IsDir(dir + "/.git") {
@@ -124,8 +136,10 @@ func updatePlugins() {
 			fmt.Println("- Updated plugin " + name)
 		} else {
 			fmt.Println("- Failed to update plugin " + name)
+			ok = false
 		}
 	}
+	return ok
 }
 
 func listPlugins() {
@@ -208,31 +222,36 @@ func listDomainPlugins(domain string) {
 	}
 }
 
-func updateRules() {
+func updateRules() int {
 	if os.Chdir(crsDir+"/") != nil {
 		fmt.Println("Failed to enter modsec directory: /etc/openpanel/caddy/coreruleset/")
-		return
+		return 1
 	}
+	// put back the tracked files we change so git pull doesn't refuse, they're changed again right after
+	sh.C("git", "checkout", "--", "crs-setup.conf.example").NoErr().Run()
 	disabled, _ := filepath.Glob("rules/*.conf.disabled")
-	if len(disabled) == 0 {
-		// no nullglob, so the loop ran once with the pattern itself
-		disabled = []string{"rules/*.conf.disabled"}
-	}
 	for _, f := range disabled {
 		orig := strings.TrimSuffix(f, ".disabled")
 		fmt.Println("- Excluding disabled ruleset " + orig)
-		sh.C("git", "update-index", "--assume-unchanged", orig).Run()
+		sh.C("git", "update-index", "--no-assume-unchanged", orig).NoErr().Run()
+		sh.C("git", "checkout", "--", orig).NoErr().Run()
 	}
 	fmt.Println("Updating OWASP CRS..")
-	if sh.C("git", "pull", "--quiet").Run() != nil {
-		fmt.Println("Update failed.")
-		return
-	}
+	pulled := sh.C("git", "pull", "--quiet").Run() == nil
 	keepDisabledRulesets()
-	fmt.Println("Update successful.")
+	patchCRSSetup()
+	if pulled {
+		fmt.Println("Update successful.")
+	} else {
+		fmt.Println("Update failed.")
+	}
 	fmt.Println("Updating CRS plugins..")
-	updatePlugins()
+	plugins := updatePlugins()
 	applyUpdatedRules()
+	if !pulled || !plugins {
+		return 1
+	}
+	return 0
 }
 
 // download is wget --timeout=15 --tries=3 --inet4-only url -O file
@@ -319,14 +338,7 @@ func enable() int {
 		}
 	}
 
-	// avoid SecDefaultAction collision with coraza_rules.conf (which sets phase:3/4/5)
-	defRe := regexp.MustCompile(`^(SecDefaultAction "phase:[345])`)
-	conf.SedFile(crsDir+"/crs-setup.conf.example", func(lines []string) []string {
-		for i, l := range lines {
-			lines[i] = defRe.ReplaceAllString(l, "#$1")
-		}
-		return lines
-	})
+	patchCRSSetup()
 
 	fmt.Println("Disabling rulesets not used by the stack..")
 	disableUnusedRulesets()

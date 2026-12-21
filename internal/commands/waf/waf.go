@@ -421,7 +421,7 @@ func waf(args []string) int {
 	case "update":
 		switch a2 {
 		case "":
-			updateRules()
+			return updateRules()
 		case "log":
 			if os.Chdir(crsDir) == nil {
 				sh.C("git", "log", "--oneline").Run()
