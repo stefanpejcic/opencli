@@ -555,6 +555,7 @@ mount_program = "/usr/bin/fuse-overlayfs"
 		time.Sleep(2 * time.Second)
 		j.userctl("enable", "--now", "podman.socket").Run()
 	}
+	fsAgent(j.username, true)
 }
 
 func (j *addJob) testPodman() {
@@ -607,6 +608,7 @@ func (j *addJob) hardCleanup() {
 	if uid == "" || !text.IsInt(uid) {
 		return
 	}
+	fsAgent(j.username, false)
 	// stop the manager properly so linger doesn't respawn it
 	sh.C("loginctl", "disable-linger", j.username).Quiet().Run()
 	sh.C("systemctl", "stop", "user@"+uid+".service").Quiet().Run()

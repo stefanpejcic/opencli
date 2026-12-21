@@ -428,6 +428,7 @@ func (j *delJob) deleteSystemUser() {
 	ctx := j.context
 	uid := sysUID(ctx)
 
+	fsAgent(ctx, false)
 	// stop the user's systemd and podman first, with linger on they'd keep /run/user/<uid> alive
 	sh.C("loginctl", "disable-linger", ctx).NoErr().Run()
 	if text.IsInt(uid) {

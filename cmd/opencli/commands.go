@@ -40,6 +40,7 @@ import (
 	_ "opencli/internal/commands/domainsadd"
 	_ "opencli/internal/commands/email"
 	_ "opencli/internal/commands/files"
+	_ "opencli/internal/commands/fsagentcmd"
 	_ "opencli/internal/commands/ftp"
 	_ "opencli/internal/commands/general"
 	_ "opencli/internal/commands/imunify"

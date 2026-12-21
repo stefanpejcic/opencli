@@ -1546,6 +1546,7 @@ func (r *restoreJob) restoreDocker() {
 		if uid := statUID("/home/" + r.context); uid != "" {
 			// context resolution is dynamic based on /home/$CONTEXT's owner uid, nothing to register anymore, just make sure the user's rootless podman.socket is enabled and running (mirrors user-add)
 			sh.C("loginctl", "enable-linger", r.context).Quiet().Run()
+			fsAgent(r.context, true)
 			// enable-linger doesn't block until the user's systemd instance is actually up, and `systemctl --user` fails before user@<uid>.service is active, so wait for it first
 			for w := 0; w < 30; w++ {
 				if sh.C("systemctl", "is-active", "user@"+uid+".service").Quiet().OK() {
