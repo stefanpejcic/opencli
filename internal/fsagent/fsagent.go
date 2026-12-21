@@ -22,6 +22,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"opencli/internal/grant"
 )
 
 // Dir holds one socket per account, <user>.sock, made by openpanel-fsagent@<user>.socket
@@ -42,6 +44,7 @@ type Request struct {
 	Argv  []string `json:"argv,omitempty"`
 	Env   []string `json:"env,omitempty"`
 	Max   int64    `json:"max,omitempty"` // extract: bytes it may write, 0 is no cap
+	Grant string   `json:"gr,omitempty"`  // grant: a login the broker signed
 }
 
 // Stat is what lstat/stat give back, uids already mapped to the host
@@ -195,6 +198,8 @@ type Agent struct {
 	Logf func(string, ...any)
 	// system is the root-run agent of the panel's write dirs outside homes, it gets no exec, chown, links or setuid bits
 	system []sysRoot
+	// grants are the logins the panel showed, with grant.enforce on nothing runs for an account without one
+	grants grant.Set
 }
 
 type sysRoot struct {
@@ -378,6 +383,30 @@ func (a *Agent) handle(c *net.UnixConn) {
 		fds, err := ReadFrame(c, &req)
 		if err != nil {
 			return
+		}
+		if req.Op == "grant" {
+			var resp Response
+			if err := a.addGrant(req.Grant); err != nil {
+				resp.Errno, resp.Msg = errnoOf(err)
+			}
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
+			if WriteFrame(c, resp) != nil {
+				return
+			}
+			continue
+		}
+		if err := a.permit(req); err != nil {
+			var resp Response
+			resp.Errno, resp.Msg = errnoOf(err)
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
+			if WriteFrame(c, resp) != nil {
+				return
+			}
+			continue
 		}
 		if req.Op == "extract" {
 			// like exec its connection isn't reused, the panel closing it stops the extraction

@@ -45,12 +45,16 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"opencli/internal/grant"
 )
 
 const (
 	// Dir is created once at boot and never removed, the panel container mounts it and a recreated dir wouldn't show up there
 	Dir    = "/run/openpanel/broker"
 	Socket = Dir + "/broker.sock"
+	// GrantsFile keeps the registered grants over a broker restart, root only
+	GrantsFile = "/run/openpanel/broker-grants/grants.json"
 	// EnvVar set in the OpenPanel image turns opencli into a client of the socket it names
 	EnvVar = "OPENCLI_BROKER"
 	// PanelUser is the host user the panel container will run as, root is allowed until then
@@ -161,6 +165,10 @@ func peerUID(c net.Conn) (uint32, error) {
 
 // Serve listens on socket until the listener fails, one goroutine per request
 func Serve(socket string, logf func(string, ...any)) error {
+	if err := grant.Ensure(); err != nil {
+		logf("grant keys: %v", err)
+	}
+	Grants.Load(GrantsFile, time.Now())
 	if err := os.MkdirAll(filepath.Dir(socket), 0o750); err != nil {
 		return err
 	}
@@ -214,6 +222,25 @@ func handle(c net.Conn, logf func(string, ...any)) {
 
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	t, p, err := readFrame(c)
+	if err == nil && t == fAuth {
+		var r AuthRequest
+		rep := AuthReply{Err: "bad request"}
+		if json.Unmarshal(p, &r) == nil {
+			rep = Auth(r)
+		}
+		if rep.Err != "" && r.Op != "register" {
+			logf("auth %s for %q refused: %s", r.Op, short(r.User), rep.Err)
+		}
+		if r.Op == "register" && rep.Err == "" {
+			if err := Grants.Save(GrantsFile, time.Now()); err != nil {
+				logf("save grants: %v", err)
+			}
+		}
+		wmu.Lock()
+		_ = writeFrame(c, fAuth, authReply(rep))
+		wmu.Unlock()
+		return
+	}
 	if err != nil || t != fArgs || len(p) > maxArgsBytes {
 		refuse("bad request")
 		return
@@ -227,6 +254,15 @@ func handle(c net.Conn, logf func(string, ...any)) {
 	if len(args) == 0 {
 		refuse("bad request")
 		return
+	}
+
+	// with grants on, a command that names an account's things runs only for an account that logged in
+	if grant.Enforced() {
+		if err := CheckOwner(args, &Grants); err != nil {
+			logf("refused %q: %v", redact(args), err)
+			refuse("refused: " + err.Error())
+			return
+		}
 	}
 
 	// the child checks the allowlist with the binary on disk now, so an opencli update brings new commands without restarting the broker
