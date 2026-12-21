@@ -211,6 +211,7 @@ var SystemDirs = []string{
 	"/etc/bind/zones",
 	"/var/mail",
 	"/var/log/caddy",
+	"/usr/local/mail/openmail/docker-data/dms/config", // default addresses (postfix-regex.cf) and suspended addresses, root 0600 files
 }
 
 // NewSystem serves dirs as root, a missing one is skipped
