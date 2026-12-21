@@ -4,7 +4,7 @@
 // Usage: opencli user-add <USERNAME> <PASSWORD|generate> <EMAIL> "<PLAN_NAME>" [--send-email] [--debug] [--webserver="<nginx|apache|openresty|openlitespeed|litespeed|varnish+nginx|varnish+apache|varnish+openresty|varnish+openlitespeed>"] [--sql=<mysql|mariadb>] [--reseller=<RESELLER_USERNAME>] [--private-note="this user.."] [--no-sentinel]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 16.12.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -88,7 +88,7 @@ type addJob struct {
 	enterprise, plaintextPw                string
 
 	planID, hashed, userID string
-	ports                  [7]string
+	ports                  [5]string
 	sharedStore            string
 	bg                     sync.WaitGroup
 	openpanelDone          chan struct{}
@@ -189,7 +189,7 @@ func add(args []string) int {
 	j.setupPodman()
 
 	// 4. do background stuff while podman setup is running
-	portsDone := make(chan [7]string, 1)
+	portsDone := make(chan [5]string, 1)
 	go func() { portsDone <- addFindPorts() }()
 
 	j.bg.Add(1)
@@ -628,7 +628,7 @@ func (j *addJob) hardCleanup() {
 var addPortLine = regexp.MustCompile(`^[A-Z_]+_PORT=`)
 var addDigits = regexp.MustCompile(`[0-9]+`)
 
-func addFindPorts() [7]string {
+func addFindPorts() [5]string {
 	last, _ := db.Cmd("SELECT server FROM users ORDER BY id DESC LIMIT 1", "-sN").NoErr().Out()
 	min := 32768
 	if last != "" {
@@ -647,8 +647,8 @@ func addFindPorts() [7]string {
 			}
 		}
 	}
-	var p [7]string
-	for i := 1; i <= 7; i++ {
+	var p [5]string
+	for i := 1; i <= 5; i++ {
 		p[i-1] = strconv.Itoa(min + i)
 	}
 	return p
@@ -748,13 +748,11 @@ func randBytes(n int) []byte {
 func (j *addJob) configureEnvironment() {
 	j.log("Configuring environment for '%s'", j.username)
 	P := j.ports
-	port1 := P[0] + ":80"
-	port2 := P[1] + ":3306"
-	port3 := P[2] + ":5432"
-	port4 := P[3] + ":80"
-	port5 := "127.0.0.1:" + P[4] + ":80"
-	port6 := "127.0.0.1:" + P[5] + ":443"
-	port7 := "127.0.0.1:" + P[6] + ":80"
+	mysqlPort := "127.0.0.1:" + P[0] + ":3306"
+	postgresPort := "127.0.0.1:" + P[1] + ":5432"
+	httpPort := "127.0.0.1:" + P[2] + ":80"
+	httpsPort := "127.0.0.1:" + P[3] + ":443"
+	proxyPort := "127.0.0.1:" + P[4] + ":80"
 
 	rootPw := addRandAlnum([]byte(base64.StdEncoding.EncodeToString(randBytes(16))), 24)
 
@@ -781,15 +779,12 @@ func (j *addJob) configureEnvironment() {
 		{q("USERNAME"), `USERNAME="` + j.username + `"`},
 		{q("USER_ID"), `USER_ID="` + j.userID + `"`},
 		{q("CONTEXT"), `CONTEXT="` + j.username + `"`},
-		{q("^HTTP_PORT"), `HTTP_PORT="` + port5 + `"`},
-		{q("HTTPS_PORT"), `HTTPS_PORT="` + port6 + `"`},
-		{q("PGADMIN_PORT"), `PGADMIN_PORT="` + port1 + `"`},
-		{q("POSTGRES_PORT"), `POSTGRES_PORT="127.0.0.1:` + port3 + `"`},
-		{q("PMA_PORT"), `PMA_PORT="` + port4 + `"`},
-		{regexp.MustCompile(`\{PMA_PORT\}`), P[3]},
+		{q("^HTTP_PORT"), `HTTP_PORT="` + httpPort + `"`},
+		{q("HTTPS_PORT"), `HTTPS_PORT="` + httpsPort + `"`},
+		{q("POSTGRES_PORT"), `POSTGRES_PORT="` + postgresPort + `"`},
 		{regexp.MustCompile(`rootpassword`), rootPw},
-		{q("MYSQL_PORT"), `MYSQL_PORT="127.0.0.1:` + port2 + `"`},
-		{q("PROXY_HTTP_PORT"), `PROXY_HTTP_PORT="` + port7 + `"`},
+		{q("MYSQL_PORT"), `MYSQL_PORT="` + mysqlPort + `"`},
+		{q("PROXY_HTTP_PORT"), `PROXY_HTTP_PORT="` + proxyPort + `"`},
 	}
 	sedFile(home+"/.env", func(l string) string {
 		for _, s := range subs {

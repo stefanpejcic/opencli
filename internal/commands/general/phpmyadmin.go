@@ -4,7 +4,7 @@
 // Usage: opencli phpmyadmin [set <domain_name> | ip]
 // Author: Stefan Pejcic
 // Created: 30.03.2026
-// Last Modified: 11.12.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -32,10 +32,8 @@ package general
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -59,8 +57,6 @@ const (
 
 var (
 	pmaDomainRe = regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$`)
-	pmaURIRe    = regexp.MustCompile(`^PMA_ABSOLUTE_URI=.*`)
-	pmaPortRe   = regexp.MustCompile(`^.*"([0-9]+):.*$`)
 )
 
 // grep -A1 "START PHPMYADMIN DOMAIN" | tail -n1 | awk '{print $1}'
@@ -120,84 +116,6 @@ func pmaRemoveBlock() {
 	})
 }
 
-// sets PMA_ABSOLUTE_URI in one .env, the same s|^PMA_ABSOLUTE_URI=.*|...| sed did
-func pmaSetURI(file, value string) {
-	sedFile(file, func(lines []string) []string {
-		for i, l := range lines {
-			lines[i] = pmaURIRe.ReplaceAllLiteralString(l, "PMA_ABSOLUTE_URI="+value)
-		}
-		return lines
-	})
-}
-
-func pmaExistingUsers(domain string) {
-	fmt.Println("Updating PMA_ABSOLUTE_URI for all existing users...")
-	files, _ := filepath.Glob("/home/*/.env")
-	if len(files) == 0 {
-		files = []string{"/home/*/.env"}
-	}
-	for _, file := range files {
-		context := filepath.Base(filepath.Dir(file))
-		if domain == "disable" {
-			pmaSetURI(file, `""`)
-		} else {
-			var ports []string
-			for _, l := range conf.Lines(file) {
-				if strings.HasPrefix(l, "PMA_PORT=") {
-					if m := pmaPortRe.FindStringSubmatch(l); m != nil {
-						l = m[1]
-					}
-					ports = append(ports, l)
-				}
-			}
-			if !conf.Exists(file) {
-				fmt.Fprintf(os.Stderr, "grep: %s: No such file or directory\n", file)
-			}
-			port := strings.TrimRight(strings.Join(ports, "\n"), "\n")
-			if port != "" {
-				pmaSetURI(file, `"https://`+domain+"/"+port+`/"`)
-			}
-		}
-		svcs, _ := podman.ComposeUser(context, "ps", "--services").NoErr().Out()
-		found := false
-		for _, s := range strings.Split(svcs, "\n") {
-			if s == "phpmyadmin" {
-				fmt.Println(s)
-				found = true
-			}
-		}
-		if found {
-			fmt.Println("Restarting running phpmyadmin service for podman context: " + context)
-			podman.ComposeUser(context, "down", "phpmyadmin").Quiet().Run()
-			podman.ComposeUser(context, "up", "-d", "phpmyadmin").Quiet().Run()
-		}
-	}
-}
-
-func pmaNewUsers(domain string) {
-	fmt.Println("Updating PMA_ABSOLUTE_URI in template for new users..")
-	file := "/etc/openpanel/docker/compose/2.0/.env"
-	if domain == "disable" {
-		pmaSetURI(file, `""`)
-	} else {
-		pmaSetURI(file, `"https://`+domain+`/{PMA_PORT}/"`)
-	}
-	// the "ip" path passes "disable" here, so it touches disable.conf like the script always did
-	touch("/etc/openpanel/caddy/domains/" + domain + ".conf")
-	podman.CaddyReload()
-}
-
-func touch(p string) {
-	if f, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
-		f.Close()
-	} else {
-		fmt.Fprintf(os.Stderr, "touch: cannot touch '%s': No such file or directory\n", p)
-		return
-	}
-	now := time.Now()
-	os.Chtimes(p, now, now)
-}
-
 func pmaSetDomain(domain string) {
 	if domain == "" {
 		fmt.Println("Usage: opencli phpmyadmin set <domain>")
@@ -205,8 +123,7 @@ func pmaSetDomain(domain string) {
 	}
 	if domain == "ip" {
 		pmaRemoveBlock()
-		pmaExistingUsers("disable")
-		pmaNewUsers("disable")
+		podman.CaddyReload()
 		fmt.Println("Done")
 		return
 	}
@@ -255,8 +172,7 @@ func pmaSetDomain(domain string) {
 		}
 		fmt.Println("Added new PHPMYADMIN domain block.")
 	}
-	pmaExistingUsers(domain)
-	pmaNewUsers(domain)
+	podman.CaddyReload()
 	fmt.Println("Done")
 }
 
