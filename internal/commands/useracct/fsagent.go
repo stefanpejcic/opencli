@@ -7,7 +7,7 @@ import (
 
 const fsAgentUnit = "/etc/systemd/system/openpanel-fsagent@.socket"
 
-// fsAgent turns the account's file agent socket on or off, a server without the units (before 2.0.39) is left alone
+// fsAgent turns the account's file agent socket on or off, a server without the units (before 2.0.40) is left alone
 func fsAgent(context string, on bool) {
 	if context == "" || !conf.IsFile(fsAgentUnit) {
 		return

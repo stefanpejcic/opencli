@@ -756,6 +756,8 @@ func (t *transferJob) setupRemotePodman() {
 	if !t.ssh("systemctl --user -M " + ctx + "@ is-active podman.socket").Quiet().OK() {
 		t.log("[!] Warning: podman.socket is not active for " + ctx + " on destination, containers may not start")
 	}
+	// the OpenPanel container reaches the account's files through its file agent, a destination without the units is left alone
+	t.ssh("[ -f " + fsAgentUnit + " ] && systemctl enable --now openpanel-fsagent@" + ctx + ".socket || true").Quiet().Run()
 }
 
 func (t *transferJob) restoreFTP() {
