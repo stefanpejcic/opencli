@@ -355,7 +355,7 @@ func (j *addJob) validatePasswordInLists() {
 	if j.password == "generate" {
 		return
 	}
-	j.log("Checking password against weak-password dictionary")
+	j.log("Checking password against Have I Been Pwned")
 	passwd.RequireNotCommon(j.password)
 }
 

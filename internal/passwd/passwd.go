@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/passwd/passwd.go
-// Description: Password strength scoring and the weakpass common password check.
+// Description: Password strength scoring and the weakpass breached password check against Have I Been Pwned.
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 20.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -31,9 +31,9 @@ package passwd
 
 import (
 	"bufio"
-	"compress/gzip"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -101,80 +101,68 @@ func RequireStrength(p string) {
 	}
 }
 
-const (
-	weakDict = "/tmp/weakpass_top1m.txt"
-	weakURL  = "https://weakpass.com/download/50/10_million_password_list_top_1000000.txt.gz"
-)
+// pwnedURL is a var so tests can point it at a local server
+var pwnedURL = "https://api.pwnedpasswords.com/range/"
 
-// WeakEnabled is on unless the admin set weakpass=no
+// the old downloaded list, removed on the next check
+const oldWeakDict = "/tmp/weakpass_top1m.txt"
+
+// WeakEnabled is on unless the admin set password_breach_check=no, weakpass is the name before 2.0.39
 func WeakEnabled() bool {
-	v, _ := conf.Raw(conf.Panel, "weakpass")
+	v, ok := conf.Raw(conf.Panel, "password_breach_check")
+	if !ok {
+		v, _ = conf.Raw(conf.Panel, "weakpass")
+	}
 	return conf.StripQuotes(v) != "no"
 }
 
-// UpdateDict downloads the list if missing or older than 7 days, keeps the old copy on failure
-func UpdateDict() {
-	// find -mtime +7 only matches files 8 full days old
-	if st, err := os.Stat(weakDict); err == nil && st.Size() > 0 && time.Since(st.ModTime()) < 8*24*time.Hour {
-		return
-	}
-	tmp := fmt.Sprintf("%s.tmp.%d", weakDict, os.Getpid())
-	if download(tmp) {
-		os.Rename(tmp, weakDict)
-		return
-	}
-	os.Remove(tmp)
-	fmt.Fprintln(os.Stderr, "[!] Warning: Could not fetch weak-password dictionary.")
-}
-
-func download(dst string) bool {
-	client := &http.Client{Timeout: 5 * time.Minute}
-	resp, err := client.Get(weakURL)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return false
-	}
-	gz, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return false
-	}
-	f, err := os.Create(dst)
-	if err != nil {
-		return false
-	}
-	n, err := io.Copy(f, gz)
-	f.Close()
-	return err == nil && n > 0
-}
-
-// IsCommon is true when the check is on and the password is in the list, case insensitive whole line
+// IsCommon is true when the check is on and the password shows up in Have I Been Pwned, only the first 5 hex of its sha1 leave the server
 func IsCommon(p string) bool {
 	if !WeakEnabled() {
 		return false
 	}
-	UpdateDict()
-	f, err := os.Open(weakDict)
+	os.Remove(oldWeakDict)
+	n, err := pwnedCount(p)
 	if err != nil {
+		// an unreachable API lets the password through, like a missing list did before
+		fmt.Fprintln(os.Stderr, "[!] Warning: Could not check the password against Have I Been Pwned:", err)
 		return false
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 1024*1024)
-	for sc.Scan() {
-		if strings.EqualFold(sc.Text(), p) {
-			return true
-		}
-	}
-	return false
+	return n > 0
 }
 
-// RequireNotCommon exits with an error for a common password
+// pwnedCount is how many breaches the password was seen in, padding rows come back with a count of 0
+func pwnedCount(p string) (int, error) {
+	sum := sha1.Sum([]byte(p))
+	h := strings.ToUpper(hex.EncodeToString(sum[:]))
+	req, err := http.NewRequest("GET", pwnedURL+h[:5], nil)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("User-Agent", "OpenPanel")
+	req.Header.Set("Add-Padding", "true")
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return 0, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		suffix, count, ok := strings.Cut(strings.TrimSpace(sc.Text()), ":")
+		if ok && strings.EqualFold(suffix, h[5:]) {
+			return strconv.Atoi(count)
+		}
+	}
+	return 0, sc.Err()
+}
+
+// RequireNotCommon exits with an error for a breached password
 func RequireNotCommon(p string) {
 	if IsCommon(p) {
-		fmt.Println("ERROR: Password is in the list of common passwords. Use a stronger password or disable the check with: opencli config update weakpass no")
+		fmt.Println("ERROR: Password has appeared in a data breach (Have I Been Pwned), use a different one or disable the check with: opencli config update password_breach_check no")
 		cli.Exit(1)
 	}
 }

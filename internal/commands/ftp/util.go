@@ -131,6 +131,7 @@ func checkPassword(pw, pre string) {
 		fail(p + " must contain at least one special character.")
 	}
 	passwd.RequireStrength(pw)
+	passwd.RequireNotCommon(pw)
 }
 
 const b64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/general/weakpass.go
-// Description: Checks a password from stdin against the weak-password list, exit 1 when it's common.
+// Description: Checks a password from stdin against Have I Been Pwned, exit 1 when it was in a breach.
 // Usage: opencli weakpass [--update]
 // Author: Stefan Pejcic
 // Created: 22.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,7 +42,7 @@ import (
 func init() {
 	cli.Register(&cli.Command{
 		Name:   "weakpass",
-		Desc:   "Checks a password from stdin against the weak-password list, exit 1 when it's common.",
+		Desc:   "Checks a password from stdin against Have I Been Pwned, exit 1 when it was in a breach.",
 		Usage:  "opencli weakpass [--update]",
 		Hidden: true,
 		Run:    weakpass,
@@ -50,10 +50,8 @@ func init() {
 }
 
 func weakpass(args []string) int {
+	// --update used to fetch the list, older panels still call it
 	if len(args) > 0 && args[0] == "--update" {
-		if passwd.WeakEnabled() {
-			passwd.UpdateDict()
-		}
 		return 0
 	}
 	// read -r takes only the first line, without its newline

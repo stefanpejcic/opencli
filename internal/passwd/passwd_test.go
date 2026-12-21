@@ -29,7 +29,12 @@
 
 package passwd
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestScore(t *testing.T) {
 	// expected values come from lib/password_strength.sh run under C.UTF-8
@@ -38,5 +43,28 @@ func TestScore(t *testing.T) {
 		if got := Score(in); got != want {
 			t.Errorf("Score(%q) = %d, want %d", in, got, want)
 		}
+	}
+}
+
+func TestPwnedCount(t *testing.T) {
+	// sha1("password") is 5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/range/5BAA6" || r.Header.Get("Add-Padding") != "true" {
+			w.WriteHeader(400)
+			return
+		}
+		fmt.Fprint(w, "0018A45C4D1DEF81644B54AB7F969B88D65:0\r\n1E4C9B93F3F0682250B6CF8331B7EE68FD8:9659365\r\n")
+	}))
+	defer srv.Close()
+	orig := pwnedURL
+	pwnedURL = srv.URL + "/range/"
+	t.Cleanup(func() { pwnedURL = orig })
+
+	if n, err := pwnedCount("password"); err != nil || n != 9659365 {
+		t.Errorf("password: got %d, %v", n, err)
+	}
+	// a different prefix gets a 400 from the fake server
+	if _, err := pwnedCount("Xk9#pLq2!vRt"); err == nil {
+		t.Error("expected an error for a non-200 answer")
 	}
 }
