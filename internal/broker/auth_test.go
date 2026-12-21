@@ -160,3 +160,31 @@ func TestPasskeyChallenge(t *testing.T) {
 		t.Fatal("grant for a broken assertion")
 	}
 }
+
+func TestAutoUpdateGrant(t *testing.T) {
+	grantSetup(t)
+	homeDir = t.TempDir()
+	lookupContext = func(c string) (account, bool) { return lookupAccount(c) }
+	autoUpdates.m = map[string]time.Time{}
+	dir := filepath.Join(homeDir, "ana", "docker-data/volumes/ana_html_data/_data/backups/ana.example.com")
+	os.MkdirAll(dir, 0o755)
+	if r := Auth(AuthRequest{Op: "autoupdate", User: "ana", Code: "ana.example.com"}); r.Grant != "" {
+		t.Fatal("grant without auto-update on")
+	}
+	os.WriteFile(filepath.Join(dir, "auto-update.json"), []byte(`{"enabled":true,"last_run":0}`), 0o644)
+	if r := Auth(AuthRequest{Op: "autoupdate", User: "ana", Code: "ana.example.com"}); r.Grant == "" {
+		t.Fatalf("%+v", r)
+	}
+	if r := Auth(AuthRequest{Op: "autoupdate", User: "ana", Code: "ana.example.com"}); r.Grant != "" {
+		t.Fatal("twice a day")
+	}
+	// a link out of the home is not followed
+	os.MkdirAll(filepath.Join(homeDir, "bob", "docker-data/volumes/bob_html_data/_data/backups"), 0o755)
+	os.Symlink(dir, filepath.Join(homeDir, "bob", "docker-data/volumes/bob_html_data/_data/backups/x"))
+	if autoUpdateOn("bob", "x") {
+		t.Fatal("followed a link out of the home")
+	}
+	if r := Auth(AuthRequest{Op: "autoupdate", User: "ana", Code: "../x"}); r.Grant != "" {
+		t.Fatal("dotdot")
+	}
+}

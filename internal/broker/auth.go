@@ -8,7 +8,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -56,6 +59,7 @@ type AuthReply struct {
 type account struct {
 	ID       int
 	Username string
+	Ctx      string
 	Hash     string
 	Twofa    bool
 	OTP      string
@@ -64,13 +68,13 @@ type account struct {
 var (
 	// lookupAccount and the others read the panel database, tests replace them
 	lookupAccount = func(username string) (account, bool) {
-		rows := db.Rows("SELECT id, username, password, COALESCE(twofa_enabled,0), COALESCE(otp_secret,'') FROM users WHERE username = '" + db.Escape(username) + "'")
-		if len(rows) != 1 || len(rows[0]) < 5 {
+		rows := db.Rows("SELECT id, username, password, COALESCE(twofa_enabled,0), COALESCE(otp_secret,''), COALESCE(server,'') FROM users WHERE username = '" + db.Escape(username) + "'")
+		if len(rows) != 1 || len(rows[0]) < 6 {
 			return account{}, false
 		}
 		r := rows[0]
 		id, _ := strconv.Atoi(r[0])
-		return account{ID: id, Username: r[1], Hash: r[2], Twofa: r[3] == "1", OTP: r[4]}, true
+		return account{ID: id, Username: r[1], Hash: r[2], Twofa: r[3] == "1", OTP: r[4], Ctx: r[5]}, true
 	}
 	lookupMCP = func(hash string) (string, int, bool) {
 		rows := db.Rows("SELECT u.username, u.id FROM mcp_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = '" + db.Escape(hash) + "' AND (t.expires_at IS NULL OR t.expires_at > NOW())")
@@ -88,6 +92,14 @@ var (
 		k, err := base64.RawURLEncoding.DecodeString(rows[0][1])
 		return rows[0][0], k, err == nil
 	}
+	lookupContext = func(ctx string) (account, bool) {
+		rows := db.Rows("SELECT username FROM users WHERE server = '" + db.Escape(ctx) + "' AND username NOT LIKE 'SUSPENDED\\_%'")
+		if len(rows) != 1 || len(rows[0]) < 1 {
+			return account{}, false
+		}
+		return lookupAccount(rows[0][0])
+	}
+	homeDir        = "/home"
 	loginTokenFile = func(user string) string {
 		return "/etc/openpanel/openpanel/core/users/" + user + "/logintoken.txt"
 	}
@@ -151,6 +163,13 @@ func claimCode(user, code string) bool {
 	return true
 }
 
+// login is a grant's claims for a, kind and how
+func login(a account, kind, by string, t time.Time) grant.Claims {
+	c := grant.New(a.Username, a.ID, kind, by, t)
+	c.Ctx = a.Ctx
+	return c
+}
+
 func sign(c grant.Claims) AuthReply {
 	g, err := grant.Sign(c)
 	if err != nil {
@@ -177,12 +196,12 @@ func Auth(r AuthRequest) AuthReply {
 			return bad
 		}
 		if a.Twofa {
-			rep := sign(grant.New(a.Username, a.ID, grant.Half, "password", t))
+			rep := sign(login(a, grant.Half, "password", t))
 			rep.Twofa = true
 			rep.Legacy = werkzeug.Legacy(a.Hash)
 			return rep
 		}
-		rep := sign(grant.New(a.Username, a.ID, grant.Full, "password", t))
+		rep := sign(login(a, grant.Full, "password", t))
 		rep.Legacy = werkzeug.Legacy(a.Hash)
 		return rep
 	case "twofa":
@@ -198,7 +217,7 @@ func Auth(r AuthRequest) AuthReply {
 			failed(c.User)
 			return bad
 		}
-		return sign(grant.New(a.Username, a.ID, grant.Full, c.By, t))
+		return sign(login(a, grant.Full, c.By, t))
 	case "token":
 		// OpenAdmin's login-as and autologin links: the token it wrote for the account
 		if !userRe.MatchString(r.User) || r.Secret == "" {
@@ -214,7 +233,7 @@ func Auth(r AuthRequest) AuthReply {
 		if !ok {
 			return bad
 		}
-		return sign(grant.New(a.Username, a.ID, grant.Full, "token", t))
+		return sign(login(a, grant.Full, "token", t))
 	case "mcp":
 		if r.Secret == "" || len(r.Secret) > 512 {
 			return bad
@@ -224,7 +243,11 @@ func Auth(r AuthRequest) AuthReply {
 		if !ok {
 			return bad
 		}
-		c := grant.New(user, id, grant.Full, "mcp", t)
+		a, ok := lookupAccount(user)
+		if !ok || a.ID != id {
+			return bad
+		}
+		c := login(a, grant.Full, "mcp", t)
 		c.Exp = t.Add(time.Hour).Unix()
 		return sign(c)
 	case "renew":
@@ -267,7 +290,26 @@ func Auth(r AuthRequest) AuthReply {
 		if !ok || passkey.Verify(key, ad, cd, sig, ch) != nil {
 			return bad
 		}
-		return sign(grant.New(user, r.UserID, grant.Full, "passkey", t))
+		a, ok := lookupAccount(user)
+		if !ok || a.ID != r.UserID {
+			return bad
+		}
+		return sign(login(a, grant.Full, "passkey", t))
+	case "autoupdate":
+		// the daily WordPress auto-update: a short grant for an account that turned it on for the site itself, once a day
+		if !userRe.MatchString(r.User) || !siteRe.MatchString(r.Code) || strings.Contains(r.Code, "..") {
+			return bad
+		}
+		if !autoUpdateOn(r.User, r.Code) || !takeAutoUpdate(r.User) {
+			return bad
+		}
+		a, ok := lookupContext(r.User)
+		if !ok {
+			return bad
+		}
+		c := login(a, grant.Full, "autoupdate", t)
+		c.Exp = t.Add(2 * time.Hour).Unix()
+		return sign(c)
 	case "register":
 		c, err := Grants.Add(r.Grant, t)
 		if err != nil {
@@ -316,4 +358,46 @@ func takeChallenge(ch string) bool {
 	at, ok := challenges.m[ch]
 	delete(challenges.m, ch)
 	return ok && now().Sub(at) <= 5*time.Minute
+}
+
+var siteRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$`)
+
+// autoUpdateOn reads the site's auto-update.json in the account's own home, through a root that can't be left
+func autoUpdateOn(ctx, site string) bool {
+	rt, err := os.OpenRoot(filepath.Join(homeDir, ctx))
+	if err != nil {
+		return false
+	}
+	defer rt.Close()
+	f, err := rt.Open(filepath.Join("docker-data/volumes", ctx+"_html_data", "_data/backups", site, "auto-update.json"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	var st struct {
+		Enabled bool  `json:"enabled"`
+		LastRun int64 `json:"last_run"`
+	}
+	if json.NewDecoder(io.LimitReader(f, 64<<10)).Decode(&st) != nil {
+		return false
+	}
+	return st.Enabled && now().Sub(time.Unix(st.LastRun, 0)) >= 20*time.Hour
+}
+
+var autoUpdates = struct {
+	sync.Mutex
+	m map[string]time.Time
+}{m: map[string]time.Time{}}
+
+func takeAutoUpdate(ctx string) bool {
+	autoUpdates.Lock()
+	defer autoUpdates.Unlock()
+	if at, ok := autoUpdates.m[ctx]; ok && now().Sub(at) < 20*time.Hour {
+		return false
+	}
+	autoUpdates.m[ctx] = now()
+	return true
 }

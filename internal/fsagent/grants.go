@@ -45,7 +45,7 @@ func (a *Agent) addGrant(g string) error {
 	if err != nil {
 		return syscall.EACCES
 	}
-	if u := a.account(); u != "" && c.User != u {
+	if u := a.account(); u != "" && c.Context() != u {
 		return syscall.EACCES
 	}
 	_, err = a.grants.Add(g, time.Now())
@@ -60,7 +60,7 @@ func (a *Agent) permit(r Request) error {
 	}
 	now := time.Now()
 	if u := a.account(); u != "" {
-		if a.grants.Has(u, now) {
+		if a.grants.HasContext(u, now) {
 			return nil
 		}
 		return ErrNoGrant
@@ -78,8 +78,14 @@ func (a *Agent) permit(r Request) error {
 		if !mailConfigOK(c) {
 			return syscall.EACCES
 		}
+		if m := homeFileRE.FindStringSubmatch(c); m != nil {
+			if !a.grants.HasContext(m[1], now) {
+				return ErrNoGrant
+			}
+			continue
+		}
 		if u := systemOwner(c); u != "" {
-			if !a.grants.Has(u, now) {
+			if a.grants.Account(u, now) == "" {
 				return ErrNoGrant
 			}
 			continue
@@ -106,9 +112,6 @@ var (
 
 // systemOwner is the account a path outside homes belongs to, "" for files of all accounts or of a domain nobody owns
 func systemOwner(c string) string {
-	if m := homeFileRE.FindStringSubmatch(c); m != nil {
-		return m[1]
-	}
 	for _, d := range accountDirs {
 		if rest, ok := strings.CutPrefix(c, d); ok {
 			u, _, _ := strings.Cut(rest, "/")

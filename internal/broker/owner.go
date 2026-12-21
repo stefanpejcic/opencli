@@ -91,7 +91,10 @@ func CheckOwner(args []string, set *grant.Set) error {
 		var u string
 		switch r.kind {
 		case "user":
-			u = r.val
+			// a username or the account's system user, both name the same account
+			if u = set.Account(r.val, now()); u == "" {
+				return errors.New("no login for " + short(r.val))
+			}
 		case "domain":
 			d, _, _ := strings.Cut(r.val, "/")
 			if u = domainOwner(d); u == "" {

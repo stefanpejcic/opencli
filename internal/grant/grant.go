@@ -38,6 +38,8 @@ const (
 // Claims is what a grant says
 type Claims struct {
 	User string `json:"u"`
+	// Ctx is the account's system user and home (users.server), what its file agent is named by
+	Ctx  string `json:"c,omitempty"`
 	ID   int    `json:"id"`
 	Kind string `json:"k"`
 	IAt  int64  `json:"iat"`
@@ -239,11 +241,21 @@ func Renewed(c Claims, now time.Time) (Claims, bool) {
 	return c, true
 }
 
+// Context is the account's system user, the username for grants made before it was carried
+func (c Claims) Context() string {
+	if c.Ctx != "" {
+		return c.Ctx
+	}
+	return c.User
+}
+
 // Set is the grants the panel has shown, one per account (the latest), what the broker and the agents check commands against
 type Set struct {
 	mu  sync.Mutex
 	m   map[string]Claims
 	raw map[string]string
+	// ctx maps an account's system user to its username
+	ctx map[string]string
 }
 
 // Add checks g and keeps it, returns its claims
@@ -255,10 +267,11 @@ func (s *Set) Add(g string, now time.Time) (Claims, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.m == nil {
-		s.m, s.raw = map[string]Claims{}, map[string]string{}
+		s.m, s.raw, s.ctx = map[string]Claims{}, map[string]string{}, map[string]string{}
 	}
 	if old, ok := s.m[c.User]; !ok || old.Exp < c.Exp {
 		s.m[c.User], s.raw[c.User] = c, g
+		s.ctx[c.Context()] = c.User
 	}
 	return c, nil
 }
@@ -310,6 +323,28 @@ func (s *Set) Has(user string, now time.Time) bool {
 		return false
 	}
 	return ok
+}
+
+// HasContext is Has for an account named by its system user
+func (s *Set) HasContext(ctx string, now time.Time) bool {
+	s.mu.Lock()
+	u, ok := s.ctx[ctx]
+	s.mu.Unlock()
+	return ok && s.Has(u, now)
+}
+
+// Account returns the username of name, a username or an account's system user, "" when neither has a live grant
+func (s *Set) Account(name string, now time.Time) string {
+	if s.Has(name, now) {
+		return name
+	}
+	s.mu.Lock()
+	u, ok := s.ctx[name]
+	s.mu.Unlock()
+	if ok && s.Has(u, now) {
+		return u
+	}
+	return ""
 }
 
 // Users lists the accounts with a live grant
