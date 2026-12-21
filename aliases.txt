@@ -58,7 +58,6 @@ opencli license
 opencli locale
 opencli php-default
 opencli php-domain
-opencli phpmyadmin
 opencli plan-apply
 opencli plan-create
 opencli plan-delete
