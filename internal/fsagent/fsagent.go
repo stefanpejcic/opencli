@@ -4,6 +4,7 @@
 package fsagent
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +41,7 @@ type Request struct {
 	Time  int64    `json:"t,omitempty"` // chtimes, unix ns
 	Argv  []string `json:"argv,omitempty"`
 	Env   []string `json:"env,omitempty"`
+	Max   int64    `json:"max,omitempty"` // extract: bytes it may write, 0 is no cap
 }
 
 // Stat is what lstat/stat give back, uids already mapped to the host
@@ -63,6 +66,7 @@ type Response struct {
 	Str   string `json:"str,omitempty"`
 	Code  int    `json:"code,omitempty"`
 	HasFD bool   `json:"fd,omitempty"`
+	N     int64  `json:"n,omitempty"` // extract: bytes written
 }
 
 // WriteFrame sends v as a length-prefixed JSON frame, fds ride along as SCM_RIGHTS
@@ -189,6 +193,129 @@ type Agent struct {
 	uids idMap
 	gids idMap
 	Logf func(string, ...any)
+	// system is the root-run agent of the panel's write dirs outside homes, it gets no exec, chown, links or setuid bits
+	system []sysRoot
+}
+
+type sysRoot struct {
+	dir  string
+	root *os.Root
+}
+
+// SystemDirs are what the panel writes outside homes that root's opencli writes too, the panel keeps the same list in core/fsagent
+var SystemDirs = []string{
+	"/etc/openpanel/caddy",
+	"/etc/openpanel/openpanel/core",
+	"/etc/openpanel/openpanel/websites",
+	"/etc/openpanel/ftp/users",
+	"/etc/bind/zones",
+	"/var/mail",
+	"/var/log/caddy",
+}
+
+// NewSystem serves dirs as root, a missing one is skipped
+func NewSystem(dirs []string) (*Agent, error) {
+	a := &Agent{Home: "/", Logf: func(string, ...any) {}, uids: idMap{{0, 0, 1<<32 - 1}}, gids: idMap{{0, 0, 1<<32 - 1}}}
+	for _, d := range dirs {
+		r, err := os.OpenRoot(filepath.Clean(d))
+		if err != nil {
+			continue
+		}
+		a.system = append(a.system, sysRoot{filepath.Clean(d), r})
+	}
+	if len(a.system) == 0 {
+		return nil, errors.New("none of the system dirs exists")
+	}
+	// longest first, so a nested dir wins over its parent
+	slices.SortFunc(a.system, func(x, y sysRoot) int { return len(y.dir) - len(x.dir) })
+	return a, nil
+}
+
+// SystemHomeFiles are the root-owned files in a home the system agent serves, /home/<user>/<name>
+var SystemHomeFiles = []string{"backup.env"}
+
+var homeFileRE = regexp.MustCompile(`^/home/([a-z0-9_][a-z0-9_.-]{0,63})/([^/]+)$`)
+
+// homeFile is a SystemHomeFiles path, the root of its home is opened for the one op and closed after
+func (a *Agent) homeFile(p string) (*os.Root, string, bool) {
+	m := homeFileRE.FindStringSubmatch(p)
+	if m == nil || m[1] == "." || m[1] == ".." || !slices.Contains(SystemHomeFiles, m[2]) {
+		return nil, "", false
+	}
+	r, err := os.OpenRoot("/home/" + m[1])
+	if err != nil {
+		return nil, "", false
+	}
+	return r, m[2], true
+}
+
+// doHomeFile serves one SystemHomeFiles file: stat, readlink and opening it, never a link, fifo or hard linked file
+func (a *Agent) doHomeFile(hr *os.Root, name string, r Request) (resp Response, _ *os.File) {
+	fail := func(err error) (Response, *os.File) {
+		resp.Errno, resp.Msg = errnoOf(err)
+		return resp, nil
+	}
+	fi, err := hr.Lstat(name)
+	switch r.Op {
+	case "stat", "lstat":
+		if err != nil {
+			return fail(err)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 && r.Op == "stat" {
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.ELOOP})
+		}
+		resp.Stat = a.stat(fi.Name(), fi)
+		return resp, nil
+	case "readlink":
+		t, err := hr.Readlink(name)
+		if err != nil {
+			return fail(err)
+		}
+		resp.Str = t
+		return resp, nil
+	case "open":
+		if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.ELOOP})
+		}
+		f, err := hr.OpenFile(name, r.Flag|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, fs.FileMode(r.Mode).Perm())
+		if err != nil {
+			return fail(err)
+		}
+		st, err := f.Stat()
+		sys, ok := st.Sys().(*syscall.Stat_t)
+		if err != nil || !st.Mode().IsRegular() || !ok || sys.Nlink != 1 {
+			f.Close()
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
+		}
+		return resp, f
+	}
+	return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
+}
+
+// resolve finds the root p is in and p relative to it
+func (a *Agent) resolve(p string) (*os.Root, string, error) {
+	if a.system == nil {
+		r, err := a.rel(p)
+		return a.root, r, err
+	}
+	if p == "" || !filepath.IsAbs(p) {
+		return nil, "", syscall.EINVAL
+	}
+	for _, c := range strings.Split(p, "/") {
+		if c == ".." {
+			return nil, "", syscall.EACCES
+		}
+	}
+	c := filepath.Clean(p)
+	for _, sr := range a.system {
+		if c == sr.dir {
+			return sr.root, ".", nil
+		}
+		if r, ok := strings.CutPrefix(c, sr.dir+"/"); ok {
+			return sr.root, r, nil
+		}
+	}
+	return nil, "", syscall.EACCES
 }
 
 // New reads the id maps of the namespace it runs in
@@ -249,6 +376,24 @@ func (a *Agent) handle(c *net.UnixConn) {
 		var req Request
 		fds, err := ReadFrame(c, &req)
 		if err != nil {
+			return
+		}
+		if req.Op == "extract" {
+			// like exec its connection isn't reused, the panel closing it stops the extraction
+			resp := a.extract(req, fds, c)
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
+			WriteFrame(c, resp)
+			return
+		}
+		if req.Op == "exec" {
+			// an exec connection isn't reused, the panel closing it kills the command
+			resp, _ := a.exec(req, fds, c)
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
+			WriteFrame(c, resp)
 			return
 		}
 		resp, out := a.do(req, fds)
@@ -339,20 +484,42 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 		resp.Errno, resp.Msg = errnoOf(err)
 		return resp, nil
 	}
+	if a.system != nil && r.Op != "ping" {
+		if hr, name, ok := a.homeFile(filepath.Clean(r.Path)); ok && !strings.Contains(r.Path, "..") {
+			defer hr.Close()
+			return a.doHomeFile(hr, name, r)
+		}
+	}
 	var p, p2 string
+	var rt, rt2 *os.Root
 	if r.Op != "ping" {
 		var err error
-		if p, err = a.rel(r.Path); err != nil {
+		if rt, p, err = a.resolve(r.Path); err != nil {
 			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: err})
 		}
 		// a symlink's target is only text, the root decides later whether following it stays inside
 		if r.Path2 != "" && r.Op != "symlink" {
-			if p2, err = a.rel(r.Path2); err != nil {
+			if rt2, p2, err = a.resolve(r.Path2); err != nil {
 				return fail(&fs.PathError{Op: r.Op, Path: r.Path2, Err: err})
+			}
+			if rt2 != rt {
+				return fail(&fs.PathError{Op: r.Op, Path: r.Path2, Err: syscall.EXDEV})
 			}
 		}
 	}
-	rt := a.root
+	if a.system != nil {
+		switch r.Op {
+		case "exec", "podman", "dial", "chown", "lchown", "chownr", "chmodr", "symlink", "link":
+			// root runs these, the panel gets only plain file ops
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
+		case "chmod":
+			if fs.FileMode(r.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
+				return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
+			}
+		}
+		// a setuid file made by root here would make the panel root once it runs it
+		r.Mode &^= uint32(fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+	}
 	mode := fs.FileMode(r.Mode)
 	switch r.Op {
 	case "ping":
@@ -426,19 +593,139 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 			return fail(rt.Chown(p, u, g))
 		}
 		return fail(rt.Lchown(p, u, g))
+	case "chownr":
+		// one request for a whole tree, a symlink is changed itself and never followed
+		u, g, err := a.ids(r.UID, r.GID)
+		if err != nil {
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: err})
+		}
+		return fail(walkRoot(rt, p, func(q string, _ fs.DirEntry) { _ = rt.Lchown(q, u, g) }))
+	case "chmodr":
+		return fail(walkRoot(rt, p, func(q string, d fs.DirEntry) {
+			if d.Type()&fs.ModeSymlink == 0 {
+				_ = rt.Chmod(q, mode)
+			}
+		}))
 	case "chtimes":
 		t := time.Unix(0, r.Time)
 		return fail(rt.Chtimes(p, t, t))
 	case "exec":
-		return a.exec(r, fds)
+		return a.exec(r, fds, nil)
+	case "podman":
+		return a.podman()
+	case "dial":
+		// the agent is the account, a planted symlink only reaches sockets the account can reach anyway
+		return a.dial(filepath.Join(a.Home, p))
 	default:
 		return fail(fmt.Errorf("unknown op %q", r.Op))
 	}
 	return resp, nil
 }
 
+// extract unpacks the archive the panel sent as an fd under Path, Argv[0] is tar, tgz or zip, Flag is strip
+func (a *Agent) extract(r Request, fds []int, c *net.UnixConn) (resp Response) {
+	fail := func(err error) Response {
+		resp.Errno, resp.Msg = errnoOf(err)
+		return resp
+	}
+	if a.system != nil {
+		return fail(&fs.PathError{Op: "extract", Path: r.Path, Err: syscall.EPERM})
+	}
+	if len(fds) != 1 || len(r.Argv) != 1 || r.Flag < 0 {
+		return fail(&fs.PathError{Op: "extract", Path: r.Path, Err: syscall.EINVAL})
+	}
+	dest, err := a.rel(r.Path)
+	if err != nil {
+		return fail(&fs.PathError{Op: "extract", Path: r.Path, Err: err})
+	}
+	nfd, err := syscall.Dup(fds[0])
+	if err != nil {
+		return fail(err)
+	}
+	src := os.NewFile(uintptr(nfd), "archive")
+	defer src.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		var b [1]byte
+		c.Read(b[:])
+		cancel()
+	}()
+	b := &budget{ctx: ctx, left: -1}
+	if r.Max > 0 {
+		b.left = r.Max
+	}
+	if err := a.root.MkdirAll(dest, 0o755); err != nil {
+		return fail(err)
+	}
+	switch r.Argv[0] {
+	case "tar", "tgz":
+		err = extractTar(b, a.root, dest, src, r.Argv[0] == "tgz", r.Flag)
+	case "zip":
+		err = extractZip(b, a.root, dest, src, r.Flag)
+	default:
+		err = fmt.Errorf("unknown archive kind %q", r.Argv[0])
+	}
+	resp.N = b.written
+	if err != nil {
+		resp.Errno, resp.Msg = errnoOf(err)
+		if errors.Is(err, errTooLarge) {
+			resp.Errno = int(syscall.EFBIG)
+		}
+		resp.Msg = err.Error()
+	}
+	return resp
+}
+
+// walkRoot calls fn for dir and everything under it, best effort like chown -R
+func walkRoot(rt *os.Root, dir string, fn func(string, fs.DirEntry)) error {
+	if _, err := rt.Lstat(dir); err != nil {
+		return err
+	}
+	return fs.WalkDir(rt.FS(), dir, func(q string, d fs.DirEntry, err error) error {
+		if err == nil {
+			fn(q, d)
+		}
+		return nil
+	})
+}
+
+// podman connects to the account's own rootless podman socket and hands the connection over, the panel can't open /run/user/<uid>
+func (a *Agent) podman() (resp Response, _ *os.File) {
+	dir := os.Getenv("XDG_RUNTIME_DIR")
+	if a.system != nil || dir == "" {
+		resp.Errno, resp.Msg = int(syscall.EPERM), "no podman socket for this agent"
+		return resp, nil
+	}
+	return a.dial(filepath.Join(dir, "podman", "podman.sock"))
+}
+
+// dial connects to a unix socket and hands the connection over
+func (a *Agent) dial(sock string) (resp Response, _ *os.File) {
+	c, err := net.DialTimeout("unix", sock, 30*time.Second)
+	if err != nil {
+		resp.Errno, resp.Msg = errnoOf(err)
+		return resp, nil
+	}
+	defer c.Close()
+	f, err := c.(*net.UnixConn).File()
+	if err != nil {
+		resp.Errno, resp.Msg = errnoOf(err)
+		return resp, nil
+	}
+	return resp, f
+}
+
 // exec runs a tool as the account with the panel's stdin, stdout and stderr, Path is the working directory
-func (a *Agent) exec(r Request, fds []int) (resp Response, _ *os.File) {
+func (a *Agent) exec(r Request, fds []int, c *net.UnixConn) (resp Response, _ *os.File) {
+	if a.system != nil {
+		resp.Errno, resp.Msg = int(syscall.EPERM), "the system agent runs nothing"
+		return resp, nil
+	}
+	if _, err := a.rel(r.Path); err != nil {
+		resp.Errno, resp.Msg = errnoOf(&fs.PathError{Op: "exec", Path: r.Path, Err: err})
+		return resp, nil
+	}
 	if len(r.Argv) == 0 || len(fds) != 3 {
 		resp.Errno, resp.Msg = int(syscall.EINVAL), "exec needs argv and three fds"
 		return resp, nil
@@ -459,7 +746,23 @@ func (a *Agent) exec(r Request, fds []int) (resp Response, _ *os.File) {
 	cmd.Env = append([]string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=" + a.Home, "LANG=C.UTF-8"}, r.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = files[0], files[1], files[2]
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	err := cmd.Run()
+	err := cmd.Start()
+	if err == nil {
+		stop := make(chan struct{})
+		if c != nil {
+			go func(pid int) {
+				var b [1]byte
+				c.Read(b[:])
+				select {
+				case <-stop:
+				default:
+					syscall.Kill(-pid, syscall.SIGKILL)
+				}
+			}(cmd.Process.Pid)
+		}
+		err = cmd.Wait()
+		close(stop)
+	}
 	var ee *exec.ExitError
 	switch {
 	case err == nil:

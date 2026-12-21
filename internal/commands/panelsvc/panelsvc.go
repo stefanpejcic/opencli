@@ -90,6 +90,12 @@ func run(args []string) int {
 		return 2
 	}
 	switch args[0] {
+	case "git-dir":
+		if err := gitDir(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "panel-svc git-dir:", err)
+			return 1
+		}
+		return 0
 	case "caddy-reload":
 		return podman(nil, "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile")
 	case "containers":

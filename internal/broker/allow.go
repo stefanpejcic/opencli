@@ -251,6 +251,7 @@ var panelSvcSpecs = []spec{
 	{pos: []kind{lit("webmail-token"), regexp.MustCompile(`^wmt_[A-Za-z0-9_-]{16,64}$`).MatchString}},
 	{pos: []kind{lit("clamav-scan")}},
 	{pos: []kind{lit("clamav-kill"), num}},
+	{pos: []kind{lit("git-dir"), username}},
 }
 
 // Check returns why args aren't something the panel may run, nil when they are
