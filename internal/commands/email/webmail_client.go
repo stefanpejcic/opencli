@@ -198,6 +198,13 @@ func golubWriteEnv() error {
 	return os.Rename(tmp, golubEnvFile)
 }
 
+// KeyFile is keyFile for panel-svc, which hands the panel tokens made with these keys instead of the keys
+func KeyFile(path string) (string, error) { return keyFile(path) }
+
+// GolubSSOKey and DovecotKey are the keys panel-svc signs and logs in with, only root reads them
+func GolubSSOKey() string { return golubSSOKey }
+func DovecotKey() string  { return dovecotKey }
+
 // keyFile reads a random hex key, making it on first use; O_EXCL so a racing panel can't write a different one
 func keyFile(path string) (string, error) {
 	if b, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(b)) != "" {

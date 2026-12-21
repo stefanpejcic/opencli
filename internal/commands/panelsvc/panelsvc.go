@@ -30,15 +30,25 @@
 package panelsvc
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"time"
 
 	"opencli/internal/broker"
 	"opencli/internal/cli"
+	"opencli/internal/commands/email"
 )
 
 func init() {
@@ -58,6 +68,7 @@ const (
 	checkZone = `f=$(mktemp); cat > "$f"; named-checkzone "$1" "$f"; rc=$?; rm -f "$f"; exit $rc`
 	// sweep unused tokens since autologin.php only reads, the payload holds the master password so it comes on stdin
 	tokenScript = `find /tmp -maxdepth 1 -name 'wmt_*' -mmin +2 -delete 2>/dev/null; umask 077 && cat > "/tmp/$1" && chown www-data:www-data "/tmp/$1"`
+	masterUser  = "openpanel"
 	masterCheck = `h=$(grep "^$1|" /tmp/docker-mailserver/dovecot-masters.cf | cut -d"|" -f2-); [ -n "$h" ] && doveadm pw -t "$h" -p "$2" >/dev/null 2>&1`
 )
 
@@ -74,13 +85,6 @@ func podman(stdin io.Reader, args ...string) int {
 		return 125
 	}
 	return 0
-}
-
-// secret reads a password the panel sent on stdin, one line
-func secret() (string, bool) {
-	b, err := io.ReadAll(io.LimitReader(os.Stdin, 4097))
-	s := strings.TrimRight(string(b), "\n")
-	return s, err == nil && s != "" && len(s) <= 4096 && !strings.ContainsAny(s, "\x00\n")
 }
 
 func run(args []string) int {
@@ -114,22 +118,38 @@ func run(args []string) int {
 		// cat exits 1 for a missing file, podman's own failures are 125-127
 		return podman(nil, "exec", mailserver, "cat", dkimDir+"/"+args[1]+"/mail.txt")
 	case "mail-master":
-		if args[1] == "list" {
-			return podman(nil, "exec", mailserver, "setup", "dovecot-master", "list")
-		}
-		pass, ok := secret()
-		if !ok {
-			fmt.Fprintln(os.Stderr, "panel-svc: password expected on stdin")
-			return 2
-		}
-		if args[1] == "check" {
-			return podman(nil, "exec", mailserver, "sh", "-c", masterCheck, "sh", args[2], pass)
-		}
-		return podman(nil, "exec", mailserver, "setup", "dovecot-master", args[1], args[2], pass)
+		// ensure: the dovecot master user for webmail autologin exists with the key only root reads, the panel never sees it
+		return ensureMaster()
 	case "doveconf":
 		return podman(nil, "exec", mailserver, "doveconf", "-h", args[1])
 	case "webmail-token":
-		return podman(os.Stdin, "exec", "-i", "openadmin_roundcube", "sh", "-c", tokenScript, "sh", args[1])
+		// the payload with the master password is made here, the panel only names the token and the address it checked is the user's
+		pass, err := email.KeyFile(email.DovecotKey())
+		if err != nil || pass == "" {
+			fmt.Fprintln(os.Stderr, "panel-svc: no dovecot master key")
+			return 1
+		}
+		payload, _ := json.Marshal(map[string]string{
+			"email":     args[2],
+			"imap_user": args[2] + "*" + masterUser,
+			"imap_pass": pass,
+			"expires":   time.Now().UTC().Add(30 * time.Second).Format("2006-01-02T15:04:05.000000"),
+		})
+		return podman(bytes.NewReader(payload), "exec", "-i", "openadmin_roundcube", "sh", "-c", tokenScript, "sh", args[1])
+	case "golub-sso":
+		// golub's SSO token for the address, signed here so the panel never holds the key
+		key, err := email.KeyFile(email.GolubSSOKey())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "panel-svc: no golub SSO key")
+			return 1
+		}
+		token, err := golubToken(key, args[1], time.Now())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "panel-svc:", err)
+			return 1
+		}
+		fmt.Println(token)
+		return 0
 	case "clamav-scan":
 		// the first line is clamdscan's pid in the container, the panel kills that one when a scan is cancelled
 		return podman(os.Stdin, "exec", "-i", "clamav", "sh", "-c", `echo "$$"; exec clamdscan --fdpass --no-summary --file-list=/dev/stdin`)
@@ -137,4 +157,39 @@ func run(args []string) int {
 		return podman(nil, "exec", "clamav", "kill", args[1])
 	}
 	return 2
+}
+
+// ensureMaster adds or updates the dovecot master user when its stored hash doesn't match the key, every update writes a new
+// salt and the mailserver then chowns every mailbox, so a matching one is left alone
+func ensureMaster() int {
+	pass, err := email.KeyFile(email.DovecotKey())
+	if err != nil || pass == "" {
+		fmt.Fprintln(os.Stderr, "panel-svc: no dovecot master key")
+		return 1
+	}
+	out, _ := exec.Command("podman", "exec", mailserver, "setup", "dovecot-master", "list").Output()
+	action := "add"
+	if strings.Contains(string(out), masterUser) {
+		if exec.Command("podman", "exec", mailserver, "sh", "-c", masterCheck, "sh", masterUser, pass).Run() == nil {
+			return 0
+		}
+		action = "update"
+	}
+	return podman(nil, "exec", mailserver, "setup", "dovecot-master", action, masterUser, pass)
+}
+
+// golubToken signs email|expires|nonce|lang|theme the way golub verifies it, golub then logs in as email*openpanel
+func golubToken(secret, address string, now time.Time) (string, error) {
+	if len(secret) < 32 {
+		return "", errors.New("golub SSO key is missing or too short")
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	payload := strings.Join([]string{address, strconv.FormatInt(now.Add(30*time.Second).Unix(), 10), hex.EncodeToString(nonce), "", ""}, "|")
+	m := hmac.New(sha256.New, []byte(secret))
+	m.Write([]byte(payload))
+	enc := base64.RawURLEncoding
+	return enc.EncodeToString([]byte(payload)) + "." + enc.EncodeToString(m.Sum(nil)), nil
 }
