@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/broker"
 	"opencli/internal/cli"
 	"opencli/internal/cluster"
 	"opencli/internal/conf"
@@ -450,6 +451,12 @@ func generateCommands(query string) int {
 }
 
 func run(args []string) int {
+	// in the OpenPanel container opencli only forwards to the broker on the host, a container from an older compose without the broker mount still runs it here
+	if sock := os.Getenv(broker.EnvVar); sock != "" {
+		if _, err := os.Stat(path.Dir(sock)); err == nil {
+			return broker.Client(sock, args)
+		}
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "OpenCLI scripts must be run as root user.")
 		return 1

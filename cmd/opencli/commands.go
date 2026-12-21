@@ -32,6 +32,7 @@ package main
 // every command package registers itself in init
 import (
 	_ "opencli/internal/commands/admin"
+	_ "opencli/internal/commands/brokercmd"
 	_ "opencli/internal/commands/crowdsec"
 	_ "opencli/internal/commands/docker"
 	_ "opencli/internal/commands/domaincmd"
@@ -43,6 +44,7 @@ import (
 	_ "opencli/internal/commands/general"
 	_ "opencli/internal/commands/imunify"
 	_ "opencli/internal/commands/license"
+	_ "opencli/internal/commands/panelsvc"
 	_ "opencli/internal/commands/php"
 	_ "opencli/internal/commands/plan"
 	_ "opencli/internal/commands/realtime"

@@ -1515,7 +1515,8 @@ func (u *updater) updateCron() bool {
 		return false
 	}
 	// same as the installer: root-owned 0600, cron picks up the change on its own
-	if !sh.C("install", "-m", "600", "-o", "root", "-g", "root", "/etc/openpanel/cron", "/etc/cron.d/openpanel").OK() {
+	// from the downloaded copy, the OpenPanel container can write /etc/openpanel and root must not install what it put there
+	if !sh.C("install", "-m", "600", "-o", "root", "-g", "root", u.configSrc+"/cron", "/etc/cron.d/openpanel").OK() {
 		u.err("Failed to update /etc/cron.d/openpanel")
 		return false
 	}
