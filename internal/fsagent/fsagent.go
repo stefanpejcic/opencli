@@ -542,8 +542,9 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 		case "exec", "podman", "dial", "chown", "lchown", "chownr", "chmodr", "symlink", "link":
 			// root runs these, the panel gets only plain file ops
 			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
-		case "chmod":
-			if fs.FileMode(r.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
+		case "chmod", "chtimes", "remove", "removeall", "rename":
+			// only what is in a served dir, the dir itself is shared by every account
+			if p == "." || p2 == "." || r.Op == "chmod" && fs.FileMode(r.Mode)&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
 				return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EPERM})
 			}
 		}

@@ -42,6 +42,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/paneldb"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
@@ -135,9 +136,11 @@ func dbPassword(args []string) int {
 	}
 
 	panelUser := "panel"
-	if m := dbpwUserRe.FindStringSubmatch(conf.Read(dbpwContainerCnf)); m != nil {
+	if m := dbpwUserRe.FindStringSubmatch(conf.Read(db.ConfigFile)); m != nil {
 		panelUser = m[1]
 	}
+	// the OpenPanel container has its own user since 2.0.40, it gets its own new password below and never root's
+	ownUser := paneldb.Limited()
 	out, err := dbpwRootSQL(oldPass, "SELECT user, host FROM mysql.user WHERE user IN ('root', '"+db.Escape(panelUser)+"')")
 	if err != nil {
 		fmt.Println("[✘] Failed to list database users.")
@@ -149,7 +152,10 @@ func dbPassword(args []string) int {
 	if p, err := filepath.EvalSymlinks(db.ConfigFile); err == nil {
 		hostCnf = p
 	}
-	files := []string{conf.RootEnv, hostCnf, dbpwContainerCnf}
+	files := []string{conf.RootEnv, hostCnf}
+	if !ownUser {
+		files = append(files, dbpwContainerCnf)
+	}
 	backup := map[string]string{}
 	for _, f := range files {
 		if b, err := os.ReadFile(f); err == nil {
@@ -207,6 +213,14 @@ func dbPassword(args []string) int {
 
 	if db.Value("SELECT 1") != "1" {
 		return rollback("Can't connect with the new password from " + db.ConfigFile)
+	}
+
+	if ownUser {
+		if _, err := paneldb.Ensure(true); err != nil {
+			fmt.Println("[!] OpenPanel's own database user kept its password: " + err.Error())
+		} else {
+			fmt.Println("[✔] New password for OpenPanel's own database user in " + dbpwContainerCnf)
+		}
 	}
 
 	if noRestart {

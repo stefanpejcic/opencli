@@ -41,6 +41,12 @@ type AuthRequest struct {
 	ClientData string `json:"client_data,omitempty"`
 	AuthData   string `json:"auth_data,omitempty"`
 	Sig        string `json:"sig,omitempty"`
+	// changes to an account's login and emailed resets, see creds.go
+	Email      string            `json:"email,omitempty"`
+	Domain     string            `json:"domain,omitempty"`
+	Texts      map[string]string `json:"texts,omitempty"`
+	NewToken   *MCPToken         `json:"new_token,omitempty"`
+	NewPasskey *NewPasskey       `json:"new_passkey,omitempty"`
 }
 
 // AuthReply carries the grant, or why there isn't one
@@ -52,7 +58,9 @@ type AuthReply struct {
 	Legacy bool   `json:"legacy,omitempty"`
 	// Challenge is passkey-begin's, base64url, the login must sign it
 	Challenge string `json:"challenge,omitempty"`
-	Err       string `json:"err,omitempty"`
+	// Secret is a new 2FA key, until it's confirmed
+	Secret string `json:"secret,omitempty"`
+	Err    string `json:"err,omitempty"`
 }
 
 // account is a users row as the broker needs it
@@ -198,11 +206,11 @@ func Auth(r AuthRequest) AuthReply {
 		if a.Twofa {
 			rep := sign(login(a, grant.Half, "password", t))
 			rep.Twofa = true
-			rep.Legacy = werkzeug.Legacy(a.Hash)
+			upgradeHash(a, r.Secret)
 			return rep
 		}
 		rep := sign(login(a, grant.Full, "password", t))
-		rep.Legacy = werkzeug.Legacy(a.Hash)
+		upgradeHash(a, r.Secret)
 		return rep
 	case "twofa":
 		c, err := grant.Parse(r.Grant, t)
@@ -316,8 +324,20 @@ func Auth(r AuthRequest) AuthReply {
 			return bad
 		}
 		return AuthReply{User: c.User, ID: c.ID}
+	case "reset-request", "reset-check", "reset-use":
+		return resetLogin(r, t)
 	}
-	return AuthReply{Err: "unknown op"}
+	return changeLogin(r, t)
+}
+
+// upgradeHash turns an imported cPanel or CyberPanel hash into ours once the password is known
+func upgradeHash(a account, password string) {
+	if !werkzeug.Legacy(a.Hash) {
+		return
+	}
+	if h, err := werkzeug.Generate(password); err == nil {
+		_ = exec1("UPDATE users SET password = " + q(h) + " WHERE id = " + strconv.Itoa(a.ID) + ";\n")
+	}
 }
 
 func authReply(r AuthReply) []byte {

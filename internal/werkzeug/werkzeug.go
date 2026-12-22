@@ -5,10 +5,12 @@ package werkzeug
 import (
 	"crypto/hmac"
 	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha1" //nolint:gosec // only to verify old hashes
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
+	"errors"
 	"hash"
 	"strconv"
 	"strings"
@@ -22,6 +24,24 @@ func Check(pwhash, password string) bool {
 	}
 	got, ok := derive(parts[0], parts[1], password)
 	return ok && hmac.Equal([]byte(got), []byte(strings.ToLower(parts[2])))
+}
+
+// Generate hashes a password the way the panel does, scrypt with werkzeug's own cost
+func Generate(password string) (string, error) {
+	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	for i := range b {
+		b[i] = chars[int(b[i])%len(chars)]
+	}
+	const method = "scrypt:32768:8:1"
+	d, ok := derive(method, string(b), password)
+	if !ok {
+		return "", errors.New("could not hash the password")
+	}
+	return method + "$" + string(b) + "$" + d, nil
 }
 
 func derive(method, salt, password string) (string, bool) {

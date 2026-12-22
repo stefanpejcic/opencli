@@ -219,6 +219,7 @@ func (m *migration) rsyncCmd(args ...string) *sh.Cmd {
 }
 
 func (m *migration) checkInstallSshpass() {
+	requirement.Command("rsync")
 	// If a password is provided, use sshpass for rsync/scp
 	if m.pass != "" {
 		requirement.Command("sshpass")
@@ -500,6 +501,34 @@ func (m *migration) setupRemotePodmanForAllUsers() {
 	}
 }
 
+// .env came from the source, the openpanel user can have another id here; the new accounts need their file agents
+const migrateRemotePanelUser = `if id -u openpanel >/dev/null 2>&1 && grep -q '^OPENPANEL_UID=' /root/.env; then
+    sed -i '/^OPENPANEL_UID=/d; /^OPENPANEL_GID=/d' /root/.env
+    printf 'OPENPANEL_UID="%s"\nOPENPANEL_GID="%s"\n' "$(id -u openpanel)" "$(id -g openpanel)" >> /root/.env
+fi
+if [ -f /etc/systemd/system/openpanel-fsagent@.socket ]; then
+    for h in /home/*/.config/containers; do
+        u=${h#/home/}; u=${u%%/*}
+        id -u "$u" >/dev/null 2>&1 && systemctl enable --now "openpanel-fsagent@$u.socket" >/dev/null 2>&1
+    done
+fi
+[ -f /etc/systemd/system/openpanel-broker.service ] && systemctl restart openpanel-broker openpanel-fsagent-system.socket >/dev/null 2>&1
+`
+
+// the panel's own database user, when the source didn't have it yet
+const migrateRemotePanelDB = `if [ -e /etc/openpanel/openpanel/grant.enforce ] && grep -q OPENPANEL_FSAGENT /root/docker-compose.yml; then
+    for i in $(seq 1 15); do
+        r=$(opencli db-panel-user </dev/null 2>&1 | tail -1)
+        [ "$r" = changed ] && podman restart -t 5 openpanel </dev/null >/dev/null 2>&1
+        case "$r" in changed|present) break ;; esac
+        sleep 2
+    done
+    case "$r" in changed|present) ;; *) echo "[!] OpenPanel has no database login of its own on destination: $r" ;; esac
+elif grep -q OPENPANEL_FSAGENT /root/docker-compose.yml && [ ! -e /etc/openpanel/openpanel/grant.enforce ]; then
+    echo "[!] The destination isn't on the same version as this server, run there: opencli update --force"
+fi
+`
+
 func (m *migration) restartServicesOnTarget() {
 	fmt.Printf("Restarting services on %s server ...\n", m.host)
 	// same root services as on this server
@@ -521,7 +550,7 @@ func (m *migration) restartServicesOnTarget() {
 		rootServices = "openpanel_mysql openpanel_redis openpanel bind9 caddy openadmin_ftp"
 	}
 	// the synced compose changes the config hash and podman-compose then downs the stack and may leave a storage-only openpanel behind, so down and clean up first
-	script := `cd /root && podman-compose down >/dev/null 2>&1
+	script := migrateRemotePanelUser + `cd /root && podman-compose down >/dev/null 2>&1
 for d in /var/lib/containers/storage/overlay/*/merged; do
     mountpoint -q "$d" || [ -z "$(ls -A "$d" 2>/dev/null)" ] || rm -rf "$d"
 done
@@ -535,7 +564,7 @@ for c in ` + rootServices + `; do
     n=$(podman ps -a --filter label=com.docker.compose.service=$c --filter label=io.podman.compose.project=root --format '{{.Names}} {{.State}}' | head -1)
     [[ "$n" == *running* ]] || echo "[!] Service $c is not running on destination: ${n:-missing}"
 done
-`
+` + migrateRemotePanelDB
 	restartOut, _ := sh.C("sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", m.dest(), "bash", "-s").Stdin(script).Combined()
 	if restartOut != "" {
 		fmt.Println(restartOut)
@@ -609,6 +638,10 @@ func (m *migration) run() {
 
 	if !m.force {
 		m.getUsersCountOnDestination()
+	}
+	if m.ssh(requirement.RemoteRsync).Quiet().Run() != nil {
+		fmt.Printf("FATAL ERROR: rsync is missing on %s and could not be installed.\n", m.host)
+		cli.Exit(1)
 	}
 
 	if !m.exUsers {
@@ -694,7 +727,8 @@ func (m *migration) run() {
 	if !m.exOpenpanel {
 		fmt.Println("Syncing /etc/openpanel ...")
 		// the cluster identity stays here, a copy would make the new server a second master with the same key
-		m.rsyncCmd("--exclude=openadmin/cluster/", "/etc/openpanel/", m.dest()+":/etc/openpanel/").Run()
+		// and so do the keys the destination's broker signs logins with, it already has its own
+		m.rsyncCmd("--exclude=openadmin/cluster/", "--exclude=openpanel/grant.*", "/etc/openpanel/", m.dest()+":/etc/openpanel/").Run()
 		m.replaceIPInConfigs()
 
 		fmt.Println("Syncing system cronjobs...")

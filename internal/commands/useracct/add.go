@@ -40,6 +40,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -627,25 +628,23 @@ func (j *addJob) hardCleanup() {
 	sh.C("systemctl", "daemon-reload").Quiet().Run()
 }
 
-var addPortLine = regexp.MustCompile(`^[A-Z_]+_PORT=`)
+var (
+	addPortLine = regexp.MustCompile(`^#?[A-Z_]+_PORT=`)
+	addHomes    = "/home"
+)
 var addDigits = regexp.MustCompile(`[0-9]+`)
 
+// commented ones count too, Varnish uses PROXY_HTTP_PORT once it is turned on
+// addFindPorts takes the five after the highest any account has, a moved account can be the newest one with lower ports than others
 func addFindPorts() [5]string {
-	last, _ := db.Cmd("SELECT server FROM users ORDER BY id DESC LIMIT 1", "-sN").NoErr().Out()
 	min := 32768
-	if last != "" {
-		env := "/home/" + last + "/.env"
-		if conf.IsFile(env) {
-			best, found := -1, false
-			for _, l := range grepLines(env, addPortLine) {
-				for _, d := range addDigits.FindAllString(l, -1) {
-					if n, err := strconv.Atoi(d); err == nil && (!found || n > best) {
-						best, found = n, true
-					}
+	envs, _ := filepath.Glob(addHomes + "/*/.env")
+	for _, env := range envs {
+		for _, l := range grepLines(env, addPortLine) {
+			for _, d := range addDigits.FindAllString(l, -1) {
+				if n, err := strconv.Atoi(d); err == nil && n > min {
+					min = n
 				}
-			}
-			if found {
-				min = best
 			}
 		}
 	}

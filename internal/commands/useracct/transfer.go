@@ -62,6 +62,7 @@ func init() {
 }
 
 type transferJob struct {
+	skippedDomains                                         []string
 	username, host, user, port, pass, identity, knownHosts string
 	force, live, noThrottle                                bool
 	start                                                  time.Time
@@ -150,7 +151,11 @@ func (t *transferJob) runLogged(c *sh.Cmd) {
 	<-done
 }
 
+// a master's opencli asks the whole cluster, it found the domain on this server and the import skipped it
 func (t *transferJob) ssh(args ...string) *sh.Cmd {
+	if len(args) > 0 {
+		args = append([]string{"export OPENCLI_CLUSTER_LOCAL=1;"}, args...)
+	}
 	return sh.C(t.sshCmd[0], append(append([]string{}, t.sshCmd[1:]...), args...)...).StdinReader(os.Stdin)
 }
 
@@ -172,6 +177,7 @@ func (t *transferJob) q(sql string) string {
 
 func transfer(args []string) int {
 	t := &transferJob{user: "root", port: "22", start: time.Now()}
+	os.Setenv("OPENCLI_CLUSTER_LOCAL", "1")
 	for i := 0; i < len(args); {
 		a := args[i]
 		val := cli.Arg(args, i+1)
@@ -260,6 +266,10 @@ func transfer(args []string) int {
 	t.log("Importing sites ...")
 	t.runLogged(t.ssh("bash", "-s").Stdin(bashHeredoc(trImportSites, map[string]string{"mysql_database": db.Database, "USERNAME": t.username})))
 	t.setupRemotePodman()
+	if t.live && len(t.skippedDomains) > 0 {
+		t.log("[✘] ERROR: The account keeps running on this server, some of its domains are taken on " + t.host + ": " + strings.Join(t.skippedDomains, ", "))
+		return 1
+	}
 	t.restoreFTP()
 	t.ssh("systemctl daemon-reload").Run()
 	t.ssh("opencli user-quota --update " + t.username + " >/dev/null 2>&1").Run()
@@ -329,11 +339,16 @@ func transfer(args []string) int {
 
 	elapsed := int64(time.Since(t.start) / time.Second)
 	t.log(fmt.Sprintf("Elapsed time: %dh %dm %ds", elapsed/3600, elapsed%3600/60, elapsed%60))
+	if len(t.skippedDomains) > 0 {
+		t.log("[✘] ERROR: User " + t.username + " was transferred without these domains: " + strings.Join(t.skippedDomains, ", "))
+		return 1
+	}
 	t.log("SUCCESS: Transfer process for user " + t.username + " completed.")
 	return 0
 }
 
 func (t *transferJob) formatCommands() {
+	requirement.Command("rsync")
 	opts := []string{"-azHAX", "--numeric-ids"}
 	port := t.port
 	switch {
@@ -360,6 +375,10 @@ func (t *transferJob) formatCommands() {
 	t.log("Testing SSH connection to " + t.user + "@" + t.host + "...")
 	if t.ssh("echo 'SSH connection established, starting transfer process..'").Quiet().OK() {
 		t.log("SSH connection established, starting transfer process..")
+		if !t.ssh(requirement.RemoteRsync).Quiet().OK() {
+			t.log("[✘] rsync is missing on " + t.host + " and could not be installed there.")
+			cli.Exit(1)
+		}
 		return
 	}
 	t.log("[✘] SSH connection to " + t.host + " failed. Please check credentials or SSH keys.")
@@ -561,6 +580,11 @@ func (t *transferJob) copyUserAccount() {
 
 	t.ssh().Stdin(bashHeredoc(trCopyUser, map[string]string{"CONTEXT": ctx})).Run()
 
+	if !t.ssh("id -u " + ctx).Quiet().OK() {
+		t.log("[✘] ERROR: System user " + ctx + " could not be created on " + t.host + ", aborting.")
+		cli.Exit(1)
+	}
+
 	// Fetch the UID map file locally and remove it from the remote side
 	if f, err := os.OpenFile("/tmp/"+ctx+"_uid_map.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600); err == nil {
 		t.ssh("cat /root/" + ctx + "_uid_map.txt").Stdout(f).Run()
@@ -618,10 +642,42 @@ func (t *transferJob) updateZoneFile(zone string) {
 	conf.WriteInPlace(zone, linesText(out))
 }
 
+// portSed turns trPorts' "old new" lines into one sed script, through a placeholder since a new port can be another one's old
+func portSed(out string) string {
+	var s []string
+	for _, l := range text.Lines(out) {
+		f := strings.Fields(l)
+		if len(f) != 2 || text.Atoi(f[0]) < 1 || text.Atoi(f[1]) < 1 {
+			continue
+		}
+		s = append(s, `s/127\.0\.0\.1:`+f[0]+`\b/127.0.0.1:@`+f[1]+`@/g`)
+	}
+	if len(s) == 0 {
+		return ""
+	}
+	return strings.Join(s, ";") + `;s/127\.0\.0\.1:@([0-9]+)@/127.0.0.1:\1/g`
+}
+
+func subIDLine(user string) string {
+	for _, l := range conf.Lines("/etc/subuid") {
+		if strings.HasPrefix(l, user+":") {
+			return l
+		}
+	}
+	return "-"
+}
+
 func (t *transferJob) rsyncFiles() {
 	ctx := t.context
 	t.log("Syncing files for user " + t.username + " (context: " + ctx + ") ...")
-	out, err := t.rsync("--include=/"+ctx+"/docker-data/volumes/", "--exclude=/"+ctx+"/docker-data/*", "--exclude=/"+ctx+"/sockets/*/*.sock", "--exclude=/"+ctx+"/sockets/*/*.pid", "/home/"+ctx, t.remote("/home/")).Combined()
+	args := []string{}
+	if t.finalSync {
+		// its ports may have been changed there after the first pass
+		args = append(args, "--exclude=/"+ctx+"/.env")
+	} else {
+		t.ssh("cp /home/" + ctx + "/.env /run/openpanel_ports_" + ctx + " || rm -f /run/openpanel_ports_" + ctx).Quiet().Run()
+	}
+	out, err := t.rsync(append(args, "--include=/"+ctx+"/docker-data/volumes/", "--exclude=/"+ctx+"/docker-data/*", "--exclude=/"+ctx+"/sockets/*/*.sock", "--exclude=/"+ctx+"/sockets/*/*.pid", "/home/"+ctx, t.remote("/home/"))...).Combined()
 	t.log(out)
 	if err != nil {
 		t.log("[ERROR] Rsync failed! Output:")
@@ -637,14 +693,17 @@ func (t *transferJob) rsyncFiles() {
 			}
 		}
 		if line := strings.Join(ml, "\n"); line != "" {
-			f := strings.SplitN(text.FirstLine(line), ":", 5)
-			for len(f) < 4 {
+			f := strings.SplitN(text.FirstLine(line), ":", 6)
+			for len(f) < 5 {
 				f = append(f, "")
 			}
-			oldUID, newUID, gid := f[1], f[2], f[3]
-			if oldUID != newUID {
+			oldUID, newUID, gid, oldGID := f[1], f[2], f[3], f[4]
+			if oldUID != newUID || gid != oldGID {
 				t.log("UID changed for " + ctx + " (from " + oldUID + " to " + newUID + "), performing chown on remote host ...")
-				t.ssh("chown -R " + newUID + ":" + gid + " /home/" + ctx + "; [ -f /home/" + ctx + "/backup.env ] && chown -h root:root /home/" + ctx + "/backup.env; [ -f /home/" + ctx + "/.env ] && chgrp -h 33 /home/" + ctx + "/.env && chmod 640 /home/" + ctx + "/.env").Run()
+				// files of services inside the containers belong to the subuid range, with the same range there they are already right
+				all := "chown -R " + newUID + ":" + gid + " /home/" + ctx + "; [ -f /home/" + ctx + "/backup.env ] && chown -h root:root /home/" + ctx + "/backup.env; [ -f /home/" + ctx + "/.env ] && chgrp -h 33 /home/" + ctx + "/.env && chmod 640 /home/" + ctx + "/.env"
+				own := "chown -R --from=" + oldUID + " " + newUID + " /home/" + ctx + "; chown -R --from=:" + oldGID + " :" + gid + " /home/" + ctx
+				t.ssh(`if [ "$(grep '^` + ctx + `:' /etc/subuid)" = '` + subIDLine(ctx) + `' ]; then ` + own + "; else " + all + "; fi").Run()
 			}
 		}
 	} else {
@@ -654,6 +713,10 @@ func (t *transferJob) rsyncFiles() {
 	// the final pass only copies files again, the domains below were imported by the first one
 	if t.finalSync {
 		return
+	}
+	ports := portSed(t.ssh("bash", "-s").Stdin("CONTEXT=" + bashQuote(ctx) + "\n" + trPorts).Str())
+	if ports != "" {
+		t.log("Some ports of the account are taken on " + t.host + ", it gets free ones there.")
 	}
 	if stats := "/var/log/caddy/stats/" + t.username; conf.IsDir(stats) {
 		t.rsync(stats, t.remote("/var/log/caddy/stats/")).Run()
@@ -676,6 +739,11 @@ func (t *transferJob) rsyncFiles() {
 		}
 		domain, docroot, php := f[0], f[1], strings.Join(f[2:], " ")
 		owner := whoOwns(t.ssh("opencli domains-whoowns "+domain).Stdin("").Str(), domain)
+		if owner != "" && owner != t.username && !strings.HasSuffix(owner, "_"+t.username) {
+			t.log("[✘] ERROR: Domain " + domain + " belongs to " + owner + " on the destination server, it was not transferred.")
+			t.skippedDomains = append(t.skippedDomains, domain)
+			continue
+		}
 		if owner == "" {
 			// add domain on remote
 			lf, _ := os.OpenFile(t.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
@@ -687,6 +755,9 @@ func (t *transferJob) rsyncFiles() {
 			}
 			if c := "/etc/openpanel/caddy/domains/" + domain + ".conf"; conf.IsFile(c) {
 				t.rsync(c, t.remote("/etc/openpanel/caddy/domains/")).Run()
+				if ports != "" {
+					t.ssh("sed -i -E " + bashQuote(ports) + " " + c).Run()
+				}
 			}
 			if c := "/var/log/caddy/domlogs/" + domain; conf.IsFile(c) {
 				t.rsync(c, t.remote("/var/log/caddy/domlogs/")).Run()
@@ -701,6 +772,9 @@ func (t *transferJob) rsyncFiles() {
 			if c := "/etc/openpanel/caddy/suspended_domains/" + domain + ".conf"; conf.IsFile(c) {
 				t.ssh("mkdir -p /etc/openpanel/caddy/suspended_domains/").Run()
 				t.rsync(c, t.remote("/etc/openpanel/caddy/suspended_domains/")).Run()
+				if ports != "" {
+					t.ssh("sed -i -E " + bashQuote(ports) + " " + c).Run()
+				}
 			}
 			if c := "/etc/bind/zones/" + domain + ".zone"; conf.IsFile(c) {
 				t.rsync(c, t.remote("/etc/bind/zones/")).Run()
@@ -729,7 +803,7 @@ func (t *transferJob) rsyncFiles() {
 			}
 		}
 	}
-	t.ssh("cd /root && podman-compose up -d bind9 >/dev/null 2>&1; podman exec openpanel_dns rndc reconfig >/dev/null 2>&1").Run()
+	t.ssh(remoteUp("/root", "openpanel_dns:bind9") + "podman exec openpanel_dns rndc reconfig >/dev/null 2>&1").Run()
 	if t.live {
 		sh.C("podman", "exec", "caddy", "caddy", "reload").Quiet().Run()
 	}
@@ -878,10 +952,11 @@ func (t *transferJob) restoreContainers() {
 
 func (t *transferJob) restartServicesOnTarget() {
 	t.log("Reloading services on " + t.host + " server ...")
-	t.ssh("cd /root && podman-compose up -d openpanel bind9 caddy >/dev/null 2>&1; podman exec caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; systemctl restart admin >/dev/null 2>&1").Run()
+	t.ssh(remoteUp("/root", "openpanel:openpanel", "openpanel_dns:bind9", "caddy:caddy") + "podman exec caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; systemctl restart admin >/dev/null 2>&1").Run()
 	if t.startMail {
 		t.log("Reloading mailserver and webmail on " + t.host + " server ...")
-		t.ssh("cd /usr/local/mail/openmail && podman-compose up -d mailserver roundcube >/dev/null 2>&1").Run()
+		t.ssh(remoteUp("/usr/local/mail/openmail", "openadmin_mailserver:mailserver") +
+			"podman ps --format '{{.Names}}' | grep -qE '^openadmin_(roundcube|golub)$' || " + remoteUp("/usr/local/mail/openmail", "openadmin_roundcube:roundcube")).Run()
 	}
 }
 
