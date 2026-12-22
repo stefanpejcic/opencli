@@ -9,7 +9,7 @@ import (
 
 const (
 	// written by pid 1 in the container: "<ready|waiting|starting|failed> <number of switches> [reason]", its start time is in the name so one from before a restart doesn't count
-	panelStatusFile = `"/run/openpanel.handover.$(cut -d' ' -f22 /proc/1/stat)"`
+	PanelStatusFile = `"/run/openpanel.handover.$(cut -d' ' -f22 /proc/1/stat)"`
 
 	PanelWaiting = "waiting"
 	PanelFailed  = "failed: "
@@ -29,7 +29,7 @@ func PanelStatus() (state, count string) {
 }
 
 func panelStatusReason() (state, count, reason string) {
-	out, err := PanelPodman("exec", "openpanel", "sh", "-c", "cat "+panelStatusFile)
+	out, err := PanelPodman("exec", "openpanel", "sh", "-c", "cat "+PanelStatusFile)
 	if err != nil {
 		return "", "", ""
 	}
@@ -39,7 +39,7 @@ func panelStatusReason() (state, count, reason string) {
 
 // signalPanel checks and signals in one go, a HUP while the container is only starting would stop it, and after podman kill it isn't started again
 func signalPanel() bool {
-	_, err := PanelPodman("exec", "openpanel", "sh", "-c", "[ -s "+panelStatusFile+" ] && kill -HUP 1")
+	_, err := PanelPodman("exec", "openpanel", "sh", "-c", "[ -s "+PanelStatusFile+" ] && kill -HUP 1")
 	return err == nil
 }
 
