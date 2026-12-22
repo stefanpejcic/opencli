@@ -660,6 +660,8 @@ func srvConfirmClean() {
 			fmt.Println("Installation aborted.")
 			cli.Exit(1)
 		}
+		// running containers would stay on the deleted folders, compose up leaves them as they are
+		sh.C("podman", "rm", "-f", "-t", "10", "--ignore", "openadmin_mailserver", "openadmin_roundcube", "openadmin_golub").Timeout(60 * time.Second).Quiet().Run()
 		srvEmptyDir(target)
 	}
 }
@@ -756,6 +758,8 @@ func srvInstall() {
 
 	// https://github.com/stefanpejcic/OpenPanel/discussions/1186
 	os.MkdirAll(mailDir+"/docker-data/dms/config/", 0o755)
+	// the running agent's sandbox was set up without this folder and has it read-only, its socket starts it again
+	sh.C("systemctl", "stop", "openpanel-fsagent-system.service").Quiet().Run()
 	if err := os.Rename(mailDir+"/dovecot.cf", mailDir+"/docker-data/dms/config/dovecot.cf"); err != nil {
 		cli.Errf("mv: cannot stat '%s/dovecot.cf': No such file or directory", mailDir)
 	}
