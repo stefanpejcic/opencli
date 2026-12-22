@@ -622,6 +622,7 @@ func (r *run) checkServices() {
 		case "docker", "podman":
 			r.checkServiceStatus("podman.socket", "Podman not active — user websites down!")
 		case "panel":
+			r.checkPanelHelpers()
 			r.redisDockerContainerStatus()
 			r.dockerContainersStatus("openpanel", "OpenPanel container not running!")
 		case "named":

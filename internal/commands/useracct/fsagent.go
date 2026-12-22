@@ -1,6 +1,8 @@
 package useracct
 
 import (
+	"os"
+
 	"opencli/internal/conf"
 	"opencli/internal/sh"
 )
@@ -17,4 +19,7 @@ func fsAgent(context string, on bool) {
 		return
 	}
 	sh.C("systemctl", "disable", "--now", "openpanel-fsagent@"+context+".socket", "openpanel-fsagent@"+context+".service").Quiet().Run()
+	// systemd keeps the socket file, and lists the agent as failed because its user is gone
+	sh.C("systemctl", "reset-failed", "openpanel-fsagent@"+context+".socket", "openpanel-fsagent@"+context+".service").Quiet().Run()
+	_ = os.Remove("/run/openpanel/fs/" + context + ".sock")
 }
