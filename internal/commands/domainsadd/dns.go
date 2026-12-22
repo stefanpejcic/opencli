@@ -171,6 +171,7 @@ func dns(args []string) int {
 			d.fetchIP()
 			d.create(cli.Arg(args, 1))
 			d.addSubdomains(cli.Arg(args, 1))
+			return 0
 		case "reload":
 			dom := cli.Arg(args, 1)
 			if dom != "" {
