@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -565,7 +566,9 @@ func (j *addJob) mailTask(t addTask) {
 			return nil
 		})
 	}
-	// the backup container can't follow the mail_data symlink, so it gets the real mail dir mounted too
+	// the backup container can't follow the mail_data symlink, so it gets the real mail dir mounted too; the mail server
+	// makes a domain's dir only with its first mail, and a missing mount source keeps the backup container from starting
+	ensureMailDir(backups.MailDir(j.ctx, j.domain))
 	if backups.MountAdd(j.ctx, backups.MailDir(j.ctx, j.domain), "/backup/emails/"+j.domain) {
 		backups.ServiceReload(j.user, j.ctx)
 	} else {
@@ -674,4 +677,20 @@ func (j *addJob) torStart(t addTask) {
 		t.log("Starting Tor")
 		sh.Opencli("domains-add-bg", "compose", j.ctx, "up", "-d", "tor").Quiet().Background()
 	}
+}
+
+// ensureMailDir makes a domain's mail dir like the mail server does, root:mail 2755, a dir that's there is left as it is
+func ensureMailDir(dir string) {
+	if _, err := os.Lstat(dir); err == nil {
+		return
+	}
+	if os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	if g, err := user.LookupGroup("mail"); err == nil {
+		if gid, err := strconv.Atoi(g.Gid); err == nil {
+			os.Lchown(dir, 0, gid)
+		}
+	}
+	os.Chmod(dir, 0o2755)
 }
