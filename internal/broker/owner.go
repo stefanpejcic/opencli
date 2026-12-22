@@ -78,10 +78,23 @@ func exempt(cmd string, a []string, i int) bool {
 // newDomainOK lists commands that may name a domain nobody owns yet
 var newDomainOK = map[string]bool{"domains-add": true}
 
-func domainOwner(d string) string { return owner.Domain(d) }
+var domainOwner = owner.Domain
+
+// freshOwner skips the cache, CheckOwner asks it again when a cached owner refused, the domain may have moved since
+var freshOwner = owner.Fresh
 
 // CheckOwner refuses a command that names things of more than one account, or of one without a live grant
 func CheckOwner(args []string, set *grant.Set) error {
+	err := checkOwner(args, set, domainOwner)
+	if err != nil && err.Error() != "not allowed" {
+		if err2 := checkOwner(args, set, freshOwner); err2 == nil {
+			return nil
+		}
+	}
+	return err
+}
+
+func checkOwner(args []string, set *grant.Set, domainOwner func(string) string) error {
 	rs, err := refs(args)
 	if err != nil {
 		return err

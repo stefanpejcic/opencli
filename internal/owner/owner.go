@@ -39,7 +39,27 @@ func Domain(d string) string {
 	if ok && time.Since(e.at) < TTL {
 		return e.user
 	}
+	return refresh(d)
+}
+
+// Fresh asks the database again, for an answer the cache may hold from before a domain moved
+func Fresh(d string) string {
+	d = strings.ToLower(strings.TrimSuffix(d, "."))
+	if d == "" || len(d) > 253 {
+		return ""
+	}
+	return refresh(d)
+}
+
+// refresh looks d up and keeps an owner, not a missing one: a domain added a moment later is found at once
+func refresh(d string) string {
 	u := Lookup(d)
+	if u == "" {
+		cache.Lock()
+		delete(cache.m, d)
+		cache.Unlock()
+		return ""
+	}
 	cache.Lock()
 	if len(cache.m) > 10000 {
 		cache.m = map[string]entry{}
