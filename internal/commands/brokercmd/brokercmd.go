@@ -37,6 +37,7 @@ import (
 
 	"opencli/internal/broker"
 	"opencli/internal/cli"
+	"opencli/internal/mail"
 )
 
 func init() {
@@ -74,6 +75,8 @@ func run(args []string) int {
 		return 0
 	}
 	l := log.New(os.Stderr, "", 0)
+	// the panel sends its emails with the token in openpanel.config and can only read that file
+	mail.EnsureToken()
 	if err := broker.Serve(broker.Socket, l.Printf); err != nil {
 		l.Printf("broker stopped: %v", err)
 		return 1

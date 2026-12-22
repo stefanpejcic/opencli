@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"os"
 	"strings"
 	"time"
 
@@ -56,6 +57,7 @@ func StartNewPanel(count string) (switched bool, why string) {
 		s, c, reason := panelStatusReason()
 		switch {
 		case s == "ready" && c != count:
+			clearRestartFlag()
 			return true, ""
 		case s == "failed":
 			return false, PanelFailed + reason
@@ -67,6 +69,11 @@ func StartNewPanel(count string) (switched bool, why string) {
 	return false, PanelFailed + "no answer from the container"
 }
 
+// clearRestartFlag drops OpenAdmin's "restart needed" notice, emptied and not deleted since the container mounts the file
+func clearRestartFlag() {
+	_ = os.Truncate("/root/openpanel_restart_needed", 0)
+}
+
 // ReloadPanel makes OpenPanel read its settings again without interrupting users, only panels before 2.0.39 need the container restart
 func ReloadPanel() bool {
 	if state, count := PanelStatus(); state != "" {
@@ -75,6 +82,9 @@ func ReloadPanel() bool {
 		}
 	}
 	_, err := PanelPodman("restart", "openpanel")
+	if err == nil {
+		clearRestartFlag()
+	}
 	return err == nil
 }
 

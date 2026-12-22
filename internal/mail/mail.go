@@ -91,6 +91,41 @@ func Proto(domain string) string {
 	return "http"
 }
 
+// configPath is a var so tests can change it
+var configPath = conf.Panel
+
+// SetToken puts tok in openpanel.config, OpenAdmin takes /send_email only with it, that proves the request is local
+func SetToken(tok string) {
+	lines := conf.Lines(configPath)
+	if len(lines) == 0 {
+		return
+	}
+	for i, l := range lines {
+		if strings.HasPrefix(l, "mail_security_token=") {
+			lines[i] = "mail_security_token=" + tok
+		}
+	}
+	// the license key is in there too, no account may read it: 0640 for the group of the OpenPanel container's user when there is one, else 0600
+	if g, err := user.LookupGroup("openpanel"); err == nil {
+		gid, _ := strconv.Atoi(g.Gid)
+		_ = os.Chown(configPath, 0, gid)
+		_ = os.Chmod(configPath, 0o640)
+	} else {
+		_ = os.Chmod(configPath, 0o600)
+	}
+	_ = conf.WriteFileKeep(configPath, strings.Join(lines, "\n")+"\n", false)
+}
+
+// EnsureToken makes the first token, the OpenPanel container can only read the file
+func EnsureToken() {
+	for _, l := range conf.Lines(configPath) {
+		if v, ok := strings.CutPrefix(l, "mail_security_token="); ok && len(strings.TrimSpace(v)) < 32 {
+			SetToken(token(64))
+			return
+		}
+	}
+}
+
 // Send emails one recipient through OpenAdmin, true only when it says the mail was sent
 func Send(recipient, subject, body string, extra ...string) bool {
 	if recipient == "" {
@@ -103,30 +138,7 @@ func Send(recipient, subject, body string, extra ...string) bool {
 		return ""
 	}
 	tok := token(64)
-	// the one-time token in openpanel.config proves the request is local
-	lines := conf.Lines(conf.Panel)
-	for i, l := range lines {
-		if strings.HasPrefix(l, "mail_security_token=") {
-			lines[i] = "mail_security_token=" + tok
-		}
-	}
-	content := strings.Join(lines, "\n")
-	if len(lines) > 0 {
-		content += "\n"
-	}
-	// openpanel.config holds secrets (the license key and this mail security token), so no other
-	// account may read it - a world-readable copy lets any local account read the token and forge
-	// requests to OpenAdmin's /send_email. WriteFileKeep keeps the file's mode, so set it first:
-	// root:openpanel 0640 where the OpenPanel container runs as the openpanel user (it reads the
-	// file at start, 0600 kept it from starting), root 0600 otherwise; it also heals 0644 installs.
-	if g, err := user.LookupGroup("openpanel"); err == nil {
-		gid, _ := strconv.Atoi(g.Gid)
-		_ = os.Chown(conf.Panel, 0, gid)
-		_ = os.Chmod(conf.Panel, 0o640)
-	} else {
-		_ = os.Chmod(conf.Panel, 0o600)
-	}
-	_ = conf.WriteFileKeep(conf.Panel, content, false)
+	SetToken(tok)
 
 	domain := sh.Opencli("domain").NoErr().Str()
 	url := fmt.Sprintf("%s://%s:%s/send_email", Proto(domain), domain, AdminPort())

@@ -219,16 +219,7 @@ func (r *run) emailNotification(title, message, items string) {
 		return
 	}
 	tok := token64()
-	var b strings.Builder
-	for _, l := range conf.Lines(confFile) {
-		if strings.HasPrefix(l, "mail_security_token=") {
-			l = "mail_security_token=" + tok
-		}
-		b.WriteString(l + "\n")
-	}
-	if os.WriteFile(confFile+".tmp", []byte(b.String()), 0o644) == nil {
-		os.Rename(confFile+".tmp", confFile)
-	}
+	mail.SetToken(tok)
 
 	domain := sh.Opencli("domain").Stderr(r.out).Str()
 	url := fmt.Sprintf("%s://%s:%s/send_email", mail.Proto(domain), domain, mail.AdminPort())
