@@ -320,7 +320,7 @@ func (l *lic) restartServices(volumesChanged bool) {
 			return
 		}
 		if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {
-			sh.Bash("cd /root && podman-compose down openpanel && podman-compose up -d openpanel").Quiet().Background()
+			podman.RecreatePanelBackground()
 		}
 	}
 	if l.noRestart {

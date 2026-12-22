@@ -464,7 +464,8 @@ func (m *migration) restoreRunningContainersForAllUsers() {
 			continue
 		}
 		fmt.Printf("Starting containers for context: %s (%d/%d)...\n", username, current, total)
-		m.ssh("remote_uid=$(stat -c '%u' /home/" + username + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose -f /home/" + username + "/docker-compose.yml down >/dev/null 2>&1; CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose -f /home/" + username + "/docker-compose.yml up -d " + containers).StdinReader(os.Stdin).Run()
+		// from the home and not with -f: newer podman-compose also reads .env of the folder it runs in, from /root that gave accounts the panel's database password
+		m.ssh("cd /home/" + username + " || exit 1; remote_uid=$(stat -c '%u' /home/" + username + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose down >/dev/null 2>&1; CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose up -d " + containers).StdinReader(os.Stdin).Run()
 	}
 }
 
@@ -502,7 +503,13 @@ func (m *migration) setupRemotePodmanForAllUsers() {
 }
 
 // .env came from the source, the openpanel user can have another id here; the new accounts need their file agents
-const migrateRemotePanelUser = `if id -u openpanel >/dev/null 2>&1 && grep -q '^OPENPANEL_UID=' /root/.env; then
+// SRC_UID and SRC_GID are the panel user's ids on the source, rsync copies ids as numbers
+const migrateRemotePanelUser = `if id -u openpanel >/dev/null 2>&1; then
+    nu=$(id -u openpanel); ng=$(id -g openpanel)
+    [ -n "$SRC_UID" ] && [ "$SRC_UID" != "$nu" ] && find /etc/openpanel /var/log/openpanel -xdev -uid "$SRC_UID" -exec chown -h "$nu" {} + 2>/dev/null
+    [ -n "$SRC_GID" ] && [ "$SRC_GID" != "$ng" ] && find /etc/openpanel /var/log/openpanel -xdev -gid "$SRC_GID" -exec chgrp -h "$ng" {} + 2>/dev/null
+fi
+if id -u openpanel >/dev/null 2>&1 && grep -q '^OPENPANEL_UID=' /root/.env; then
     sed -i '/^OPENPANEL_UID=/d; /^OPENPANEL_GID=/d' /root/.env
     printf 'OPENPANEL_UID="%s"\nOPENPANEL_GID="%s"\n' "$(id -u openpanel)" "$(id -g openpanel)" >> /root/.env
 fi
@@ -514,6 +521,49 @@ if [ -f /etc/systemd/system/openpanel-fsagent@.socket ]; then
 fi
 [ -f /etc/systemd/system/openpanel-broker.service ] && systemctl restart openpanel-broker openpanel-fsagent-system.socket >/dev/null 2>&1
 `
+
+// migrateMysqlImage prints the image line and MARIADB_VERSION of openpanel_mysql
+const migrateMysqlImage = `awk '/^  openpanel_mysql:/{p=1; next} /^  [^ #]/{p=0} p&&/^ *image:/{print; exit}' /root/docker-compose.yml; grep '^MARIADB_VERSION=' /root/.env | head -1`
+
+// the imported system tables are the source's version, so they're brought up to the destination's
+const migrateUpgradeDB = `for i in $(seq 1 45); do podman exec openpanel_mysql sh -c 'mariadb -uroot -p"$MYSQL_ROOT_PASSWORD" -e "select 1"' </dev/null >/dev/null 2>&1 && break; sleep 1; done
+podman exec openpanel_mysql sh -c 'mariadb-upgrade --force -uroot -p"$MYSQL_ROOT_PASSWORD"' </dev/null >/dev/null 2>&1 || echo "[!] The panel database could not be upgraded on destination, run there: podman exec openpanel_mysql sh -c 'mariadb-upgrade --force -uroot -p\"\$MYSQL_ROOT_PASSWORD\"'"
+`
+
+var mariadbVersionRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)-MariaDB`)
+
+// mariadbNewer is true when version string a is a newer major.minor than b
+func mariadbNewer(a, b string) bool {
+	x, y := mariadbVersionRe.FindStringSubmatch(a), mariadbVersionRe.FindStringSubmatch(b)
+	if x == nil || y == nil {
+		return false
+	}
+	for i := 1; i <= 2; i++ {
+		n, _ := strconv.Atoi(x[i])
+		o, _ := strconv.Atoi(y[i])
+		if n != o {
+			return n > o
+		}
+	}
+	return false
+}
+
+// keepMysqlImage makes the script that puts the destination's own image line back into the copied compose file
+func keepMysqlImage(saved string) string {
+	image, version, _ := strings.Cut(strings.TrimRight(saved, "\n"), "\n")
+	if !strings.Contains(image, "image:") {
+		return ""
+	}
+	s := `IMG=` + shellSingle(image) + ` awk '/^  openpanel_mysql:/{p=1; print; next} /^  [^ #]/{p=0} p&&/^ *image:/{print ENVIRON["IMG"]; p=0; next} {print}' /root/docker-compose.yml > /root/.compose.migrate && [ -s /root/.compose.migrate ] && cat /root/.compose.migrate > /root/docker-compose.yml; rm -f /root/.compose.migrate
+sed -i '/^MARIADB_VERSION=/d' /root/.env
+`
+	if version != "" {
+		s += "printf '%s\\n' " + shellSingle(version) + " >> /root/.env\n"
+	}
+	return s
+}
+
+func shellSingle(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // the panel's own database user, when the source didn't have it yet
 const migrateRemotePanelDB = `if [ -e /etc/openpanel/openpanel/grant.enforce ] && grep -q OPENPANEL_FSAGENT /root/docker-compose.yml; then
@@ -550,7 +600,9 @@ func (m *migration) restartServicesOnTarget() {
 		rootServices = "openpanel_mysql openpanel_redis openpanel bind9 caddy openadmin_ftp"
 	}
 	// the synced compose changes the config hash and podman-compose then downs the stack and may leave a storage-only openpanel behind, so down and clean up first
-	script := migrateRemotePanelUser + `cd /root && podman-compose down >/dev/null 2>&1
+	uid, _ := sh.C("id", "-u", "openpanel").Quiet().Out()
+	gid, _ := sh.C("id", "-g", "openpanel").Quiet().Out()
+	script := "SRC_UID=" + shellSingle(strings.TrimSpace(uid)) + "; SRC_GID=" + shellSingle(strings.TrimSpace(gid)) + "\n" + migrateRemotePanelUser + `cd /root && podman-compose down >/dev/null 2>&1
 for d in /var/lib/containers/storage/overlay/*/merged; do
     mountpoint -q "$d" || [ -z "$(ls -A "$d" 2>/dev/null)" ] || rm -rf "$d"
 done
@@ -564,7 +616,7 @@ for c in ` + rootServices + `; do
     n=$(podman ps -a --filter label=com.docker.compose.service=$c --filter label=io.podman.compose.project=root --format '{{.Names}} {{.State}}' | head -1)
     [[ "$n" == *running* ]] || echo "[!] Service $c is not running on destination: ${n:-missing}"
 done
-` + migrateRemotePanelDB
+` + migrateUpgradeDB + migrateRemotePanelDB
 	restartOut, _ := sh.C("sshpass", "-e", "ssh", "-o", "StrictHostKeyChecking=no", m.dest(), "bash", "-s").Stdin(script).Combined()
 	if restartOut != "" {
 		fmt.Println(restartOut)
@@ -622,7 +674,7 @@ func (m *migration) replaceIPInConfigs() {
 		return
 	}
 	fmt.Printf("Replacing %s with %s in stack and Caddy configuration ...\n", m.currentIP, m.remoteIP)
-	m.ssh("for f in /root/docker-compose.yml /root/.env /etc/openpanel/caddy/Caddyfile /etc/openpanel/caddy/redirects.conf /etc/openpanel/openpanel/conf/openpanel.config; do [ -f $f ] && sed -E -i " + shellQuote(m.ipSedExpr()) + " $f; done").Run()
+	m.ssh("for f in /root/docker-compose.yml /root/.env /etc/openpanel/caddy/Caddyfile /etc/openpanel/caddy/redirects.conf /etc/openpanel/openpanel/conf/openpanel.config /etc/openpanel/docker/container_hosts; do [ -f $f ] && sed -E -i " + shellQuote(m.ipSedExpr()) + " $f; done").Run()
 }
 
 func (m *migration) run() {
@@ -773,8 +825,19 @@ func (m *migration) run() {
 
 	if !m.exStack {
 		fmt.Println("Syncing /root/docker-compose.yml and /root/.env ...")
+		// a data dir can't go back to an older MariaDB, so a destination with a newer one keeps its image
+		version := `podman exec openpanel_mysql mariadbd --version`
+		own, _ := sh.Bash(version).Quiet().Out()
+		keep := ""
+		if mariadbNewer(m.ssh(version+" </dev/null").Str(), own) {
+			keep = keepMysqlImage(m.ssh(migrateMysqlImage).Str())
+		}
 		m.rsyncCmd("/root/docker-compose.yml", m.dest()+":/root/").Run()
 		m.rsyncCmd("/root/.env", m.dest()+":/root/").Run()
+		if keep != "" {
+			fmt.Println("The destination has a newer MariaDB, it keeps that version.")
+			m.ssh("bash -s").Stdin(keep).Run()
+		}
 	}
 
 	m.replaceIPInConfigs()
@@ -796,6 +859,10 @@ func (m *migration) run() {
 	m.refreshQuotas()                       // recalculate users usage on dest
 
 	m.sendMigrationSummary()
+	if len(m.errors) > 0 {
+		fmt.Printf("FATAL ERROR: Migration to %s finished with %d error(s): %s\n", m.host, len(m.errors), strings.Join(m.errors, "; "))
+		cli.Exit(1)
+	}
 	fmt.Println("[OK] Sync complete")
 	fmt.Printf("SUCCESS: Migration to %s completed.\n", m.host)
 }

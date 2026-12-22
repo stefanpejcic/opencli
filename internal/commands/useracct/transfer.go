@@ -946,7 +946,8 @@ func (t *transferJob) restoreContainers() {
 			continue
 		}
 		t.log("Starting containers inside podman context on remote server ...")
-		t.ssh("remote_uid=$(stat -c '%u' /home/" + ctx + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose -f /home/" + ctx + "/docker-compose.yml down >/dev/null 2>&1; CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose -f /home/" + ctx + "/docker-compose.yml up -d " + containers + " >/dev/null 2>&1").Run()
+		// from the home and not with -f: newer podman-compose also reads .env of the folder it runs in, from /root that gave accounts the panel's database password
+		t.ssh("cd /home/" + ctx + " || exit 1; remote_uid=$(stat -c '%u' /home/" + ctx + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose down >/dev/null 2>&1; CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose up -d " + containers + " >/dev/null 2>&1").Run()
 	}
 }
 

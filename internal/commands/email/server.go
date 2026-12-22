@@ -511,6 +511,11 @@ func srvHasLine(file, prefix string) bool {
 	return false
 }
 
+// srvUnresolvedHosts is true while compose.yml still has the ${VAR:+alt} values podman-compose passes on as text, webmail can't log in with those
+func srvUnresolvedHosts(compose string) bool {
+	return strings.Contains(compose, "ROUNDCUBEMAIL_DEFAULT_HOST=${OVERRIDE_HOSTNAME:+")
+}
+
 func srvComposeKeys(host, port, smtpHost, smtpPort string) {
 	if !conf.IsFile(srvCompose) {
 		return
@@ -574,6 +579,9 @@ func srvSetSSL() {
 		hc, ok := hostcert.Find(cur)
 		if !ok {
 			fmt.Printf("WARNING: SSL files don’t exist for domain %s, will not be configured for mailserver!\n", cur)
+			if srvUnresolvedHosts(conf.Read(srvCompose)) {
+				srvComposeKeys("mailserver", "", "mailserver", "")
+			}
 			return
 		}
 		cert, key := hc.CertFile, hc.KeyFile

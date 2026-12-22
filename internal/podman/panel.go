@@ -88,6 +88,18 @@ func ReloadPanel() bool {
 	return err == nil
 }
 
+// recreatePanel replaces only the panel's container. podman-compose first takes down everything the panel depends on when the compose file
+// was edited, --no-deps or not, so it gets a podman that skips stop and rm: the database and redis keep running.
+const recreatePanel = `w=$(mktemp /root/.podman-XXXXXX) && printf '#!/bin/sh\ncase "$1" in stop|rm) exit 0 ;; esac\nexec podman "$@"\n' > "$w" && chmod 700 "$w" || exit 1
+podman rm -f -t 10 openpanel
+cd /root && podman-compose --podman-path "$w" up -d openpanel
+rm -f "$w"`
+
+// RecreatePanelBackground is for changed mounts and ports, a reload doesn't apply those
+func RecreatePanelBackground() {
+	sh.Bash(recreatePanel).Quiet().Background()
+}
+
 // ReloadPanelBackground is ReloadPanel without waiting for the result
 func ReloadPanelBackground() {
 	if state, _ := PanelStatus(); state != "" {

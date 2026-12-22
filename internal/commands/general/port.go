@@ -165,7 +165,7 @@ func portUpdate(newPort string, noRestart bool) {
 	openFirewallPort(newPort)
 	podman.CaddyReload()
 	if !noRestart {
-		sh.Bash("podman-compose down openpanel && podman-compose up -d openpanel").Dir("/root").Quiet().Background()
+		podman.RecreatePanelBackground()
 	}
 	fmt.Printf("%s is now set for accessing the OpenPanel interface.\n", newPort)
 }
