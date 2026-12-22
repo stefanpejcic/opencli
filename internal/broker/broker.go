@@ -228,7 +228,7 @@ func handle(c net.Conn, logf func(string, ...any)) {
 		if json.Unmarshal(p, &r) == nil {
 			rep = Auth(r)
 		}
-		if rep.Err != "" && r.Op != "register" {
+		if rep.Err != "" && r.Op != "register" && r.Op != "autoupdate" {
 			logf("auth %s for %q refused: %s", r.Op, short(r.User), rep.Err)
 		}
 		if r.Op == "register" && rep.Err == "" {
