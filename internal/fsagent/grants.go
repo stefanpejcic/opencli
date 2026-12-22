@@ -181,7 +181,7 @@ func isPanelKey(c string) bool {
 	return false
 }
 
-// panelDomains are the server's hostname and the domain of its own the panel may have
+// panelDomains are the server's hostname, its IP (it has a certificate too, for a server without a domain) and the domain of its own the panel may have
 func panelDomains() []string {
 	b, err := os.ReadFile(caddyfile)
 	if err != nil {
@@ -191,9 +191,9 @@ func panelDomains() []string {
 	in := false
 	for _, l := range strings.Split(string(b), "\n") {
 		switch {
-		case strings.Contains(l, "# START HOSTNAME DOMAIN #"), strings.Contains(l, "# START USERPANEL DOMAIN #"):
+		case strings.Contains(l, "# START HOSTNAME DOMAIN #"), strings.Contains(l, "# START USERPANEL DOMAIN #"), strings.Contains(l, "# START HOSTNAME IP #"):
 			in = true
-		case strings.Contains(l, "# END HOSTNAME DOMAIN #"), strings.Contains(l, "# END USERPANEL DOMAIN #"):
+		case strings.Contains(l, "# END HOSTNAME DOMAIN #"), strings.Contains(l, "# END USERPANEL DOMAIN #"), strings.Contains(l, "# END HOSTNAME IP #"):
 			in = false
 		case in:
 			if m := siteLine.FindStringSubmatch(l); m != nil {

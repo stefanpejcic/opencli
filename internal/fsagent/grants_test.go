@@ -303,9 +303,9 @@ func TestPanelReadsOnlyItsOwnKey(t *testing.T) {
 	old := caddyfile
 	caddyfile = filepath.Join(t.TempDir(), "Caddyfile")
 	t.Cleanup(func() { caddyfile = old })
-	os.WriteFile(caddyfile, []byte("ana.example.com {\n}\n# START HOSTNAME DOMAIN #\nserver.example.net {\n    reverse_proxy localhost:2087\n}\nhttp://other.example.net {\n}\n# END HOSTNAME DOMAIN #\n# START USERPANEL DOMAIN #\npanel.example.net {\n}\n# END USERPANEL DOMAIN #\nbob.example.com {\n}\n"), 0o644)
+	os.WriteFile(caddyfile, []byte("ana.example.com {\n}\n# START HOSTNAME IP #\n192.0.2.10 {\n  tls {\n  }\n}\n# END HOSTNAME IP #\n# START HOSTNAME DOMAIN #\nserver.example.net {\n    reverse_proxy localhost:2087\n}\nhttp://other.example.net {\n}\n# END HOSTNAME DOMAIN #\n# START USERPANEL DOMAIN #\npanel.example.net {\n}\n# END USERPANEL DOMAIN #\nbob.example.com {\n}\n"), 0o644)
 	acme, custom := sslDir+"/acme-v02.api.letsencrypt.org-directory/", sslDir+"/custom/"
-	for _, p := range []string{acme + "server.example.net/server.example.net.key", custom + "panel.example.net/key.pem", custom + "server.example.net/server.example.net.key"} {
+	for _, p := range []string{acme + "server.example.net/server.example.net.key", acme + "192.0.2.10/192.0.2.10.key", custom + "panel.example.net/key.pem", custom + "server.example.net/server.example.net.key"} {
 		if err := a.permit(Request{Op: "open", Path: p}); err != nil {
 			t.Errorf("%s: %v", p, err)
 		}
@@ -313,7 +313,7 @@ func TestPanelReadsOnlyItsOwnKey(t *testing.T) {
 			t.Errorf("%s can be changed", p)
 		}
 	}
-	for _, d := range []string{"ana.example.com", "bob.example.com", "other.example.net", "x.server.example.net"} {
+	for _, d := range []string{"ana.example.com", "bob.example.com", "other.example.net", "x.server.example.net", "192.0.2.11"} {
 		if a.permit(Request{Op: "open", Path: acme + d + "/" + d + ".key"}) == nil || a.permit(Request{Op: "open", Path: custom + d + "/key.pem"}) == nil {
 			t.Errorf("key of %s is readable", d)
 		}
