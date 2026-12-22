@@ -788,6 +788,7 @@ func srvInstall() {
 	if srvStart() {
 		// domains added before the mailserver have no DKIM key yet
 		sh.Opencli("email-server", "dkim").Quiet().Background()
+		srvMasterLogin()
 	}
 
 	// apply CSF port changes after all mailserver networks have been created
@@ -795,6 +796,18 @@ func srvInstall() {
 		srvSection("RELOADING FIREWALL")
 		srvRun(sh.C("csf", "-r"))
 	}
+}
+
+// srvMasterLogin makes the master user webmail logins from OpenPanel use, the panel makes it only when it starts
+func srvMasterLogin() {
+	key, err := keyFile(dovecotKey)
+	for i := 0; err == nil && i < 15; i++ {
+		if ensureDovecotMaster(key) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	fmt.Println("Warning: webmail logins from OpenPanel are not ready, restart OpenPanel once the mail server runs: podman restart openpanel")
 }
 
 // srvOwner is `echo "$out" | awk -F "Owner of 'X': " '{print $2}'`, the separator is a regex
