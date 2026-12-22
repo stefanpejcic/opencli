@@ -41,3 +41,27 @@ func TestPinHost(t *testing.T) {
 		t.Errorf("own extra_hosts\n%s", read())
 	}
 }
+
+func TestAddRoundcubeDB(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "compose.yml")
+	for name, c := range map[string]struct{ in, want string }{
+		"ours":      {"  roundcube:\n    volumes:\n      - ./roundcube-plugins/autologin.php:/var/www/html/public_html/autologin.php:ro\n    ports:\n", "  roundcube:\n    volumes:\n      - ./roundcube-plugins/autologin.php:/var/www/html/public_html/autologin.php:ro\n      - ./docker-data/roundcube/db:/var/roundcube/db\n    ports:\n"},
+		"re-dumped": {"    volumes:\n    - ./roundcube-plugins/autologin.php:/var/www/html/public_html/autologin.php:ro\n", "    volumes:\n    - ./roundcube-plugins/autologin.php:/var/www/html/public_html/autologin.php:ro\n    - ./docker-data/roundcube/db:/var/roundcube/db\n"},
+		"own path":  {"      - /data/rc:/var/roundcube/db\n      - ./a/autologin.php:/var/www/html/public_html/autologin.php:ro\n", ""},
+		"custom":    {"  roundcube:\n    image: mine\n", ""},
+	} {
+		os.WriteFile(f, []byte(c.in), 0o644)
+		added := AddRoundcubeDB(f)
+		b, _ := os.ReadFile(f)
+		want := c.want
+		if want == "" {
+			want = c.in
+		}
+		if string(b) != want || added != (c.want != "") {
+			t.Errorf("%s: added %v\n%s", name, added, b)
+		}
+		if AddRoundcubeDB(f) {
+			t.Errorf("%s: added twice", name)
+		}
+	}
+}

@@ -85,9 +85,15 @@ func wmClient(args []string) int {
 		from = "roundcube"
 	}
 
-	setWebmailClient(to)
 	// both listen on 8080, so the old one has to be gone first; plain podman, compose down and --force-recreate would take the mailserver with them
 	sh.C("podman", "stop", "-t", "10", "openadmin_"+from).Quiet().Run()
+	if err := keepRoundcubeDB(); err != nil {
+		// removing roundcube now would lose its contacts and settings
+		sh.C("podman", "start", "openadmin_"+from).Quiet().Run()
+		fmt.Printf("Error: %v. The webmail client was not changed.\n", err)
+		return 1
+	}
+	setWebmailClient(to)
 	podman.ForceRemove("openadmin_" + from)
 	podman.ForceRemove("openadmin_" + to)
 	up := []string{"up", "-d", "--no-deps", to}

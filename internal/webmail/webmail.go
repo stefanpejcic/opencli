@@ -106,3 +106,32 @@ func ownHosts(lines []string, i int) bool {
 	}
 	return false
 }
+
+// roundcubeDBMount keeps roundcube's sqlite database (contacts, identities, settings) on the host, in the container it's gone with the container
+const roundcubeDBMount = "./docker-data/roundcube/db:/var/roundcube/db"
+
+// HasRoundcubeDB tells if the database is on the host
+func HasRoundcubeDB(compose string) bool {
+	return strings.Contains(conf.Read(compose), ":/var/roundcube/db")
+}
+
+// AddRoundcubeDB adds the database mount under roundcube's autologin.php one, false when there's nothing to add or no such line to go by
+func AddRoundcubeDB(compose string) bool {
+	if HasRoundcubeDB(compose) {
+		return false
+	}
+	added := false
+	conf.SedFile(compose, func(lines []string) []string {
+		var out []string
+		for _, l := range lines {
+			out = append(out, l)
+			item := strings.TrimLeft(l, " ")
+			if !added && strings.HasPrefix(item, "- ") && strings.Contains(item, "autologin.php:/var/www/html/public_html/autologin.php") {
+				out = append(out, l[:len(l)-len(item)]+"- "+roundcubeDBMount)
+				added = true
+			}
+		}
+		return out
+	})
+	return added
+}

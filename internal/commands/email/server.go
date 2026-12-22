@@ -759,6 +759,9 @@ func srvInstall() {
 
 	// https://github.com/stefanpejcic/OpenPanel/discussions/1186
 	os.MkdirAll(mailDir+"/docker-data/dms/config/", 0o755)
+	if err := keepRoundcubeDB(); err != nil {
+		fmt.Printf("Warning: %v\n", err)
+	}
 	// the running agent's sandbox was set up without this folder and has it read-only, its socket starts it again
 	sh.C("systemctl", "stop", "openpanel-fsagent-system.service").Quiet().Run()
 	if err := os.Rename(mailDir+"/dovecot.cf", mailDir+"/docker-data/dms/config/dovecot.cf"); err != nil {
