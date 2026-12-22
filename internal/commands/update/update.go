@@ -1496,6 +1496,9 @@ func (u *updater) holdContainers() func() {
 // ---------------------- RUNS CHECK OR STARTS UPDATE ---------------------- #
 func run(args []string) int {
 	u := &updater{out: os.Stdout, errw: os.Stderr}
+	// started from a systemd unit, podman would keep the containers recreated here in it and they'd be killed when it ends
+	os.Unsetenv("INVOCATION_ID")
+	os.Unsetenv("NOTIFY_SOCKET")
 
 	// re-entered by runUpdateLocked while it holds the lock
 	if to := os.Getenv("OPENPANEL_UPDATE_TO"); to != "" {
