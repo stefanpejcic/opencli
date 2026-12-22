@@ -308,7 +308,9 @@ func (j *delJob) deleteCaddyFiles() {
 	os.Remove("/etc/openpanel/caddy/suspended_domains/" + j.domain + ".conf")
 	if podman.IsRunning("caddy") {
 		j.log("Caddy is running, reloading configuration")
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload ").Quiet().Background()
+		// waited for: Caddy keeps the domain's log file open until a reload drops it, a log removed before that and a
+		// domain added back in the meantime left Caddy writing into the deleted file, the new access.log stayed empty
+		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload ").Timeout(90 * time.Second).Quiet().Run()
 	}
 	os.RemoveAll("/var/log/caddy/domlogs/" + j.domain)
 	os.Remove("/var/log/caddy/stats/" + j.user + "/" + j.domain + ".html")

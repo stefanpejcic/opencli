@@ -205,16 +205,16 @@ func (j *delJob) deleteFromDB() {
 	}
 	storage, _ := conf.Raw(conf.AdminINI, "email_storage_location")
 	storage = text.Xargs(storage)
-	var paths []string
+	var paths, domlogs []string
 	waflog.Purge(strings.Split(urls, ",")...)
 	for _, d := range strings.Split(urls, ",") {
 		if strings.HasPrefix(storage, "/") && storage != "user_dir" {
 			paths = append(paths, storage+"/"+d)
 		}
+		domlogs = append(domlogs, "/var/log/caddy/domlogs/"+d)
 		paths = append(paths,
 			"/etc/openpanel/caddy/domains/"+d+".conf",
 			"/etc/openpanel/caddy/suspended_domains/"+d+".conf",
-			"/var/log/caddy/domlogs/"+d,
 			"/etc/openpanel/caddy/ssl/custom/"+d,
 			"/etc/bind/zones/"+d+".zone",
 		)
@@ -249,8 +249,12 @@ func (j *delJob) deleteFromDB() {
 	for _, p := range paths {
 		os.RemoveAll(p)
 	}
-	// reload webserver and dns
-	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().Background()
+	// reload webserver and dns; the domain logs go only after the reload: Caddy keeps a log open until a reload drops it,
+	// and a domain added back before that left it writing into the deleted file
+	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
+	for _, p := range domlogs {
+		os.RemoveAll(p)
+	}
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Background()
 }
 
