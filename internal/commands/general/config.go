@@ -4,7 +4,7 @@
 // Usage: opencli config <get|update> <setting_name> [new_value]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 22.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -165,6 +165,9 @@ func configUpdate(param, value string) {
 	}
 	conf.WriteFileKeep(conf.Panel, out, false)
 	fmt.Printf("Updated %s to %s\n", param, value)
+	if (param == "usage_stats" || param == "usage_stats_share") && value != "on" {
+		forgetUsageID()
+	}
 
 	// the panel caches these for hours, drop them so the change shows up right away
 	switch param {
@@ -174,7 +177,7 @@ func configUpdate(param, value string) {
 		redis.DropKey("openpanel_cache_how_to_links_for_dashboard_page")
 	}
 	switch param {
-	case "email", "autoupdate", "autopatch", "key", "default_php_version", "max_cpu", "max_ram":
+	case "email", "autoupdate", "autopatch", "key", "default_php_version", "max_cpu", "max_ram", "usage_stats_share":
 	default:
 		podman.ReloadPanelBackground()
 	}

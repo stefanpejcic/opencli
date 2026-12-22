@@ -4,7 +4,7 @@
 // Usage: opencli user-login <username> [--open|--delete]
 // Author: Stefan Pejcic
 // Created: 27.01.2026
-// Last Modified: 20.11.2026
+// Last Modified: 22.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -190,7 +190,8 @@ func login(args []string) int {
 		os.WriteFile(tokenFile, []byte(token+"\n"), 0o644)
 	}
 
-	loginURL := loginOpenPanelURL() + "login_autologin?admin_token=" + loginURLEncode(token) + "&username=" + loginURLEncode(username)
+	// support=1 marks an admin's visit, the panel leaves those out of its usage stats
+	loginURL := loginOpenPanelURL() + "login_autologin?admin_token=" + loginURLEncode(token) + "&username=" + loginURLEncode(username) + "&support=1"
 	fmt.Println(loginURL)
 	if openFlag {
 		if sh.Has("xdg-open") {
