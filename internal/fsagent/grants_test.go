@@ -297,3 +297,25 @@ func TestOpenRefusesDirs(t *testing.T) {
 		t.Errorf("system: %+v", resp)
 	}
 }
+
+func TestPanelReadsOnlyItsOwnKey(t *testing.T) {
+	a := systemWithAna(t)
+	old := caddyfile
+	caddyfile = filepath.Join(t.TempDir(), "Caddyfile")
+	t.Cleanup(func() { caddyfile = old })
+	os.WriteFile(caddyfile, []byte("ana.example.com {\n}\n# START HOSTNAME DOMAIN #\nserver.example.net {\n    reverse_proxy localhost:2087\n}\nhttp://other.example.net {\n}\n# END HOSTNAME DOMAIN #\n# START USERPANEL DOMAIN #\npanel.example.net {\n}\n# END USERPANEL DOMAIN #\nbob.example.com {\n}\n"), 0o644)
+	acme, custom := sslDir+"/acme-v02.api.letsencrypt.org-directory/", sslDir+"/custom/"
+	for _, p := range []string{acme + "server.example.net/server.example.net.key", custom + "panel.example.net/key.pem", custom + "server.example.net/server.example.net.key"} {
+		if err := a.permit(Request{Op: "open", Path: p}); err != nil {
+			t.Errorf("%s: %v", p, err)
+		}
+		if a.permit(Request{Op: "open", Path: p, Flag: wr}) == nil || a.permit(Request{Op: "rename", Path: p, Path2: custom + "ana.example.com/fullchain.pem"}) == nil {
+			t.Errorf("%s can be changed", p)
+		}
+	}
+	for _, d := range []string{"ana.example.com", "bob.example.com", "other.example.net", "x.server.example.net"} {
+		if a.permit(Request{Op: "open", Path: acme + d + "/" + d + ".key"}) == nil || a.permit(Request{Op: "open", Path: custom + d + "/key.pem"}) == nil {
+			t.Errorf("key of %s is readable", d)
+		}
+	}
+}

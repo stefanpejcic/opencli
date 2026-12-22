@@ -1,6 +1,7 @@
 package fsagent
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -151,7 +152,8 @@ func (a *Agent) anyLogin(now time.Time) error {
 	return nil
 }
 
-// permitSSL lets the panel see which certificates exist and read them, never a key and never a change
+// permitSSL lets the panel see which certificates exist and read them, never a change and no key but the one of the
+// panel's own domain, which it serves HTTPS with
 func permitSSL(r Request, c string) error {
 	switch r.Op {
 	case "stat", "lstat":
@@ -160,9 +162,53 @@ func permitSSL(r Request, c string) error {
 		if b := filepath.Base(c); readOnly(r) && (strings.HasSuffix(b, ".crt") || b == "fullchain.pem") {
 			return nil
 		}
+		if readOnly(r) && isPanelKey(c) {
+			return nil
+		}
 	}
 	return syscall.EACCES
 }
+
+// isPanelKey is for where the panel looks for its key, the domain comes from the Caddyfile that only root writes
+func isPanelKey(c string) bool {
+	for _, d := range panelDomains() {
+		custom := filepath.Join(sslDir, "custom", d)
+		if c == filepath.Join(custom, "key.pem") || c == filepath.Join(custom, d+".key") ||
+			c == filepath.Join(sslDir, "acme-v02.api.letsencrypt.org-directory", d, d+".key") {
+			return true
+		}
+	}
+	return false
+}
+
+// panelDomains are the server's hostname and the domain of its own the panel may have
+func panelDomains() []string {
+	b, err := os.ReadFile(caddyfile)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	in := false
+	for _, l := range strings.Split(string(b), "\n") {
+		switch {
+		case strings.Contains(l, "# START HOSTNAME DOMAIN #"), strings.Contains(l, "# START USERPANEL DOMAIN #"):
+			in = true
+		case strings.Contains(l, "# END HOSTNAME DOMAIN #"), strings.Contains(l, "# END USERPANEL DOMAIN #"):
+			in = false
+		case in:
+			if m := siteLine.FindStringSubmatch(l); m != nil {
+				out = append(out, m[1])
+			}
+		}
+	}
+	return out
+}
+
+// caddyfile is a var for the tests
+var caddyfile = "/etc/openpanel/caddy/Caddyfile"
+
+// siteLine is "example.net {" at the start of a line, not one with a scheme or a directive in a block
+var siteLine = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)(?::[0-9]+)?\s*\{`)
 
 const (
 	coreUsersDir  = "/etc/openpanel/openpanel/core/users"
