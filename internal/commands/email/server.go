@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/ojson"
@@ -299,7 +300,7 @@ func srvStatus() {
 		if err != nil {
 			st = "down"
 		}
-		fmt.Printf("Container: %s (not responding)\n", st)
+		fmt.Printf("Container: %s\n", color.Red(st+" (not responding)"))
 		return
 	}
 	// uptime

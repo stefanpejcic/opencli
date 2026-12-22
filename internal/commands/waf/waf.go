@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
@@ -164,13 +165,13 @@ func checkStatus() {
 	module := wafModule()
 	switch {
 	case image && module:
-		fmt.Println("CorazaWAF is ENABLED")
+		fmt.Println("CorazaWAF is " + color.Green("ENABLED"))
 	case image:
-		fmt.Println("CorazaWAF is DISABLED: 'waf' module is not enabled in OpenAdmin > Settings > Modules.)")
+		fmt.Println("CorazaWAF is " + color.Red("DISABLED") + ": 'waf' module is not enabled in OpenAdmin > Settings > Modules.)")
 	case module:
-		fmt.Println("CorazaWAF is DISABLED: 'waf' module is enabled, but Caddy is not using " + customImage)
+		fmt.Println("CorazaWAF is " + color.Red("DISABLED") + ": 'waf' module is enabled, but Caddy is not using " + customImage)
 	default:
-		fmt.Println("CorazaWAF is DISABLED")
+		fmt.Println("CorazaWAF is " + color.Red("DISABLED"))
 	}
 }
 

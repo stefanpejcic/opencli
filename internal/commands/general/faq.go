@@ -35,9 +35,18 @@ import (
 	"strings"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+)
+
+var (
+	faqGreen  = color.Code("\033[0;32m")
+	faqBlue   = color.Code("\033[0;34m")
+	faqRed    = color.Code("\033[0;31m")
+	faqPurple = color.Code("\033[0;35m")
+	faqNC     = color.Code("\033[0m")
 )
 
 func init() {
@@ -48,14 +57,6 @@ func init() {
 		Run:   faq,
 	})
 }
-
-const (
-	faqGreen  = "\033[0;32m"
-	faqBlue   = "\033[0;34m"
-	faqRed    = "\033[0;31m"
-	faqPurple = "\033[0;35m"
-	faqNC     = "\033[0m"
-)
 
 var (
 	faqSchemeRe = regexp.MustCompile(`^https?://`)

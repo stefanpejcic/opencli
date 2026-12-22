@@ -46,6 +46,7 @@ import (
 	"opencli/internal/broker"
 	"opencli/internal/cli"
 	"opencli/internal/cluster"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
 )
@@ -397,7 +398,7 @@ var specialCommands = [][3]string{
 }
 
 func generateCommands(query string) int {
-	const green, reset = "\033[0;32m", "\033[0m"
+	green, reset := color.Code("\033[0;32m"), color.Code("\033[0m")
 	if st, err := os.Stat(scriptsDir); err != nil || !st.IsDir() {
 		fmt.Fprintf(os.Stderr, "Error: Scripts directory '%s' not found.\n", scriptsDir)
 		return 1

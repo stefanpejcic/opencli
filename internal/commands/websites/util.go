@@ -37,13 +37,14 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/color"
 	"opencli/internal/sh"
 )
 
-const (
-	colGreen  = "\033[0;32m"
-	colYellow = "\033[0;33m"
-	colReset  = "\033[0m"
+var (
+	colGreen  = color.Code("\033[0;32m")
+	colYellow = color.Code("\033[0;33m")
+	colReset  = color.Code("\033[0m")
 )
 
 func umask() os.FileMode {

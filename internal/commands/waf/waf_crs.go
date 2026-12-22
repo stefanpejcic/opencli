@@ -45,6 +45,7 @@ import (
 	"unsafe"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -157,7 +158,7 @@ func listPlugins() {
 		if conf.IsFile(pluginDir(name) + "/plugins/" + name + "-rule-exclusions-before.conf") {
 			status = "installed"
 		}
-		fmt.Printf("%-14s %-10s %d\n", name, status, count)
+		fmt.Printf("%-14s %s %d\n", name, color.State(status == "installed", fmt.Sprintf("%-10s", status)), count)
 	}
 }
 

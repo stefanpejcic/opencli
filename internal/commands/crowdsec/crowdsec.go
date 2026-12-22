@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
@@ -701,9 +702,9 @@ func status(asJSON bool) int {
 	}
 	say := func(what string, on bool) {
 		if on {
-			fmt.Println(what + " is running.")
+			fmt.Println(what + " is " + color.Green("running") + ".")
 		} else {
-			fmt.Println(what + " is not running.")
+			fmt.Println(what + " is " + color.Red("not running") + ".")
 		}
 	}
 	say("CrowdSec "+version, run)

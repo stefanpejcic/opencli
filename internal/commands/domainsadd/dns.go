@@ -40,10 +40,16 @@ import (
 	"unsafe"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
+)
+
+var (
+	dnsGreen = color.Code("\033[0;32m")
+	dnsReset = color.Code("\033[0m")
 )
 
 func init() {
@@ -56,8 +62,6 @@ func init() {
 }
 
 const (
-	dnsGreen = "\033[0;32m"
-	dnsReset = "\033[0m"
 	dnsZones = "/etc/bind/zones/"
 )
 

@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/completion"
 	"opencli/internal/conf"
 	"opencli/internal/notify"
@@ -54,6 +55,15 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/updatelog"
+)
+
+var (
+	red    = color.Code("\033[0;31m")
+	green  = color.Code("\033[0;32m")
+	yellow = color.Code("\033[1;33m")
+	blue   = color.Code("\033[0;34m")
+	cyan   = color.Code("\033[0;36m")
+	nc     = color.Code("\033[0m")
 )
 
 const usageLine = "opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]"
@@ -81,14 +91,6 @@ const (
 )
 
 // ---------------------- COLOR CODES ---------------------- #
-const (
-	red    = "\033[0;31m"
-	green  = "\033[0;32m"
-	yellow = "\033[1;33m"
-	blue   = "\033[0;34m"
-	cyan   = "\033[0;36m"
-	nc     = "\033[0m" // no color/restart
-)
 
 // var so tests can change it
 var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"

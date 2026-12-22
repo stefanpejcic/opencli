@@ -48,12 +48,20 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
+)
+
+var (
+	sslGreen  = color.Code("\033[0;32m")
+	sslYellow = color.Code("\033[0;33m")
+	sslRed    = color.Code("\033[0;31m")
+	sslReset  = color.Code("\033[0m")
 )
 
 func init() {
@@ -64,13 +72,6 @@ func init() {
 		Run:   ssl,
 	})
 }
-
-const (
-	sslGreen  = "\033[0;32m"
-	sslYellow = "\033[0;33m"
-	sslRed    = "\033[0;31m"
-	sslReset  = "\033[0m"
-)
 
 var (
 	sslCustomRe  = regexp.MustCompile(`tls\s+/.*?/fullchain\.pem\s+/.*?/key\.pem`)

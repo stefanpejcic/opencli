@@ -40,6 +40,7 @@ import (
 	"unicode/utf8"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
@@ -131,7 +132,7 @@ func list(args []string) int {
 		return 0
 	}
 	l := &listCtx{json: jsonOut}
-	l.useColor = isTTY(os.Stdout) && os.Getenv("NO_COLOR") == ""
+	l.useColor = color.On
 	l.printUsers()
 	return 0
 }

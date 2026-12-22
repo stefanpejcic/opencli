@@ -45,10 +45,17 @@ import (
 
 	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+)
+
+var (
+	green = color.Code("\033[0;32m")
+	red   = color.Code("\033[0;31m")
+	reset = color.Code("\033[0m")
 )
 
 func init() {
@@ -64,9 +71,6 @@ const (
 	whmcsURL    = "https://api.openpanel.com/enterprise/index.php"
 	composeFile = "/root/docker-compose.yml"
 	service     = "openpanel"
-	green       = "\033[0;32m"
-	red         = "\033[0;31m"
-	reset       = "\033[0m"
 )
 
 var emailModules = []string{
