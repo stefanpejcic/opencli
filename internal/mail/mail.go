@@ -37,6 +37,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/user"
 	"regexp"
 	"strconv"
 	"strings"
@@ -113,11 +114,18 @@ func Send(recipient, subject, body string, extra ...string) bool {
 	if len(lines) > 0 {
 		content += "\n"
 	}
-	// openpanel.config holds secrets (the license key and this mail security token), so it must
-	// stay root-only - a world-readable copy lets any local account read the token and forge
-	// requests to OpenAdmin's /send_email. WriteFileKeep preserves the file's mode via a random
-	// O_EXCL temp, so force 0600 first; the chmod also heals older installs left at 0644.
-	_ = os.Chmod(conf.Panel, 0o600)
+	// openpanel.config holds secrets (the license key and this mail security token), so no other
+	// account may read it - a world-readable copy lets any local account read the token and forge
+	// requests to OpenAdmin's /send_email. WriteFileKeep keeps the file's mode, so set it first:
+	// root:openpanel 0640 where the OpenPanel container runs as the openpanel user (it reads the
+	// file at start, 0600 kept it from starting), root 0600 otherwise; it also heals 0644 installs.
+	if g, err := user.LookupGroup("openpanel"); err == nil {
+		gid, _ := strconv.Atoi(g.Gid)
+		_ = os.Chown(conf.Panel, 0, gid)
+		_ = os.Chmod(conf.Panel, 0o640)
+	} else {
+		_ = os.Chmod(conf.Panel, 0o600)
+	}
 	_ = conf.WriteFileKeep(conf.Panel, content, false)
 
 	domain := sh.Opencli("domain").NoErr().Str()
