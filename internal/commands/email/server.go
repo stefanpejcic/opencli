@@ -32,6 +32,7 @@ package email
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -530,6 +531,28 @@ func srvComposeKeys(host, port, smtpHost, smtpPort string) {
 	}
 }
 
+// srvPublicIP is the server's public IPv4, or the address it reaches the internet from when the lookup doesn't answer
+func srvPublicIP() string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, u := range []string{"https://ip.openpanel.com", "https://ifconfig.me/ip"} {
+		resp, err := client.Get(u)
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+		resp.Body.Close()
+		if ip := net.ParseIP(strings.TrimSpace(string(b))); ip != nil && ip.To4() != nil {
+			return ip.String()
+		}
+	}
+	c, err := net.Dial("udp4", "1.1.1.1:53")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
 func srvSetSSL() {
 	cur, _ := sh.Opencli("domain").Out()
 	if cur == srvDefaultDom || (srvIPRe.MatchString(cur) && !srvPrivRe.MatchString(cur)) {
@@ -544,6 +567,7 @@ func srvSetSSL() {
 		srvSedLine(srvEnv, "SRS_DOMAINNAME", "", true)
 		// podman-compose doesn't interpolate ${VAR:+alt} conditionals like docker compose does, so hardcode the resolved roundcube values in the compose file too
 		srvComposeKeys("mailserver", "", "mailserver", "")
+		wm.PinHost(srvCompose, "", "")
 	} else {
 		fmt.Println("Configuring mailserver for TLS/SSL authentication with domain")
 		hc, ok := hostcert.Find(cur)
@@ -580,6 +604,7 @@ func srvSetSSL() {
 			}
 		}
 		srvComposeKeys("ssl://"+cur, "993", "ssl://"+cur, "465")
+		wm.PinHost(srvCompose, cur, srvPublicIP())
 	}
 	// new containers resolve the mail hostname through this file
 	sh.Opencli("docker-hosts").Quiet().Run()

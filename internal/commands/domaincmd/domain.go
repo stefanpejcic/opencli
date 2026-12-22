@@ -47,6 +47,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
+	wm "opencli/internal/webmail"
 )
 
 func init() {
@@ -433,39 +434,6 @@ func golubComposeKeys(host, tls string) {
 	}
 }
 
-// roundcube and golub connect to the hostname, so it's pinned to the public IP in the compose file
-func (s *state) setRoundcubeExtraHost(host string) {
-	conf.SedFile(mailserverCompose, func(lines []string) []string {
-		var out []string
-		skip := 0
-		for _, l := range lines {
-			if skip > 0 {
-				skip--
-				continue
-			}
-			if strings.HasSuffix(l, "extra_hosts: # opencli domain") {
-				skip = 1
-				continue
-			}
-			out = append(out, l)
-		}
-		return out
-	})
-	if host == "" || s.serverIP == "" {
-		return
-	}
-	conf.SedFile(mailserverCompose, func(lines []string) []string {
-		var out []string
-		for _, l := range lines {
-			out = append(out, l)
-			if strings.Contains(l, "container_name: openadmin_roundcube") || strings.Contains(l, "container_name: openadmin_golub") {
-				out = append(out, "    extra_hosts: # opencli domain", `      - "`+host+":"+s.serverIP+`"`)
-			}
-		}
-		return out
-	})
-}
-
 // caddy requests the cert right after the reload, it usually lands within seconds
 func (s *state) waitForHostnameCert(crt, key string) bool {
 	s.logDebug("Waiting up to 60s for Caddy to issue SSL certificate for " + s.newHostname)
@@ -515,7 +483,7 @@ func (s *state) configureMailserver() {
 			subKey(mailserverCompose, "ROUNDCUBEMAIL_SMTP_SERVER", "mailserver")
 			subKey(mailserverCompose, "ROUNDCUBEMAIL_SMTP_PORT", "")
 			golubComposeKeys("mailserver", "none")
-			s.setRoundcubeExtraHost("")
+			wm.PinHost(mailserverCompose, "", "")
 		}
 	} else {
 		s.logDebug("Configuring mailserver for TLS/SSL authentication with domain")
@@ -557,7 +525,7 @@ func (s *state) configureMailserver() {
 			subKey(mailserverCompose, "ROUNDCUBEMAIL_SMTP_SERVER", "ssl://"+h)
 			subKey(mailserverCompose, "ROUNDCUBEMAIL_SMTP_PORT", "465")
 			golubComposeKeys(h, "implicit")
-			s.setRoundcubeExtraHost(h)
+			wm.PinHost(mailserverCompose, h, s.serverIP)
 		}
 	}
 

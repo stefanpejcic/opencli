@@ -18,3 +18,26 @@ func TestService(t *testing.T) {
 		}
 	}
 }
+
+func TestPinHost(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "compose.yml")
+	base := "services:\n  roundcube:\n    image: r\n    container_name: openadmin_roundcube\n    hostname: localhost\n\n  golub:\n    container_name: openadmin_golub\n    restart: always\n"
+	pin := "    extra_hosts: # opencli domain\n      - \"srv.example.com:192.0.2.1\"\n"
+	want := "services:\n  roundcube:\n    image: r\n    container_name: openadmin_roundcube\n" + pin + "    hostname: localhost\n\n  golub:\n    container_name: openadmin_golub\n" + pin + "    restart: always\n"
+	read := func() string { b, _ := os.ReadFile(f); return string(b) }
+	os.WriteFile(f, []byte(base), 0o644)
+	for range 2 { // a second run replaces the pin
+		if PinHost(f, "srv.example.com", "192.0.2.1"); read() != want {
+			t.Fatalf("got\n%s", read())
+		}
+	}
+	if PinHost(f, "", ""); read() != base {
+		t.Errorf("not removed\n%s", read())
+	}
+	// the admin's own extra_hosts stay, only golub gets the pin
+	own := "services:\n  roundcube:\n    container_name: openadmin_roundcube\n    restart: always\n    extra_hosts:\n      - \"a:192.0.2.9\"\n  golub:\n    container_name: openadmin_golub\n"
+	os.WriteFile(f, []byte(own), 0o644)
+	if PinHost(f, "srv.example.com", "192.0.2.1"); read() != own+pin {
+		t.Errorf("own extra_hosts\n%s", read())
+	}
+}
