@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,7 @@ import (
 const fAuth byte = 'G'
 
 // AuthRequest is what the panel asks for: a login (password, twofa, token, mcp), a fresh grant (renew) or that a grant
-// it holds counts for commands (register)
+// it holds counts for commands (register) or no longer counts (revoke)
 type AuthRequest struct {
 	Op     string `json:"op"`
 	User   string `json:"user,omitempty"`
@@ -126,9 +127,14 @@ var failures = struct {
 const (
 	maxFailures   = 20
 	failureWindow = 10 * time.Minute
+	// revokeLater is how long a logged out login still counts, revokeSelf the one that changed the password
+	revokeLater = 10 * time.Minute
+	revokeSelf  = time.Minute
 )
 
+// tooMany and failed count per account: MySQL finds Ana for ana, so the case can't make it another one
 func tooMany(user string) bool {
+	user = strings.ToLower(user)
 	failures.Lock()
 	defer failures.Unlock()
 	cut := now().Add(-failureWindow)
@@ -143,6 +149,7 @@ func tooMany(user string) bool {
 }
 
 func failed(user string) {
+	user = strings.ToLower(user)
 	failures.Lock()
 	defer failures.Unlock()
 	failures.m[user] = append(failures.m[user], now())
@@ -163,7 +170,8 @@ func claimCode(user, code string) bool {
 			delete(usedCodes.m, k)
 		}
 	}
-	k := user + "|" + code
+	// the check trims the code too, " 123456" is the same one
+	k := strings.ToLower(user) + "|" + strings.TrimSpace(code)
 	if _, ok := usedCodes.m[k]; ok {
 		return false
 	}
@@ -175,7 +183,7 @@ func claimCode(user, code string) bool {
 func login(a account, kind, by string, t time.Time) grant.Claims {
 	c := grant.New(a.Username, a.ID, kind, by, t)
 	c.Ctx = a.Ctx
-	return c
+	return grant.After(c)
 }
 
 func sign(c grant.Claims) AuthReply {
@@ -241,6 +249,10 @@ func Auth(r AuthRequest) AuthReply {
 		if !ok {
 			return bad
 		}
+		// one login per token, the panel can't delete it. Two at once: only the one that removed it gets in
+		if err := os.Remove(loginTokenFile(r.User)); err != nil {
+			return bad
+		}
 		return sign(login(a, grant.Full, "token", t))
 	case "mcp":
 		if r.Secret == "" || len(r.Secret) > 512 {
@@ -260,7 +272,8 @@ func Auth(r AuthRequest) AuthReply {
 		return sign(c)
 	case "renew":
 		c, err := grant.ParseFull(r.Grant, t)
-		if err != nil {
+		// a token's and the auto-update's are short on purpose, a login that is ending gets no more time
+		if err != nil || c.By == "mcp" || c.By == "autoupdate" || grant.Ending(c) {
 			return bad
 		}
 		// an account that was renamed or deleted gets no new grant
@@ -318,6 +331,21 @@ func Auth(r AuthRequest) AuthReply {
 		c := login(a, grant.Full, "autoupdate", t)
 		c.Exp = t.Add(2 * time.Hour).Unix()
 		return sign(c)
+	case "revoke":
+		// whoever holds a grant may end its login. "later" lets what a logged out page started finish
+		c, err := grant.ParseSigned(r.Grant, t)
+		if err != nil {
+			return bad
+		}
+		at := t
+		if r.Code == "later" {
+			at = t.Add(revokeLater)
+		}
+		if err := grant.RevokeSID(c.SID, at, t); err != nil {
+			log.Printf("revoke a login of %s: %v", c.User, err)
+			return AuthReply{Err: "broker could not save"}
+		}
+		return AuthReply{User: c.User, ID: c.ID}
 	case "register":
 		c, err := Grants.Add(r.Grant, t)
 		if err != nil {

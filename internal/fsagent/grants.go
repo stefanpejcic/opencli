@@ -3,6 +3,7 @@ package fsagent
 import (
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -70,97 +71,211 @@ func (a *Agent) permit(r Request) error {
 		paths = append(paths, r.Path2)
 	}
 	for _, p := range paths {
-		c := filepath.Clean(p)
-		// OpenAdmin's login-as token, the broker reads it for a login, the panel never
-		if strings.HasPrefix(c, "/etc/openpanel/openpanel/core/users/") && filepath.Base(c) == "logintoken.txt" {
-			return syscall.EACCES
-		}
-		if !mailConfigOK(c) {
-			return syscall.EACCES
-		}
-		if m := homeFileRE.FindStringSubmatch(c); m != nil {
-			if !a.grants.HasContext(m[1], now) {
-				return ErrNoGrant
-			}
-			continue
-		}
-		if u := systemOwner(c); u != "" {
-			if a.grants.Account(u, now) == "" {
-				return ErrNoGrant
-			}
-			continue
-		}
-		// files of all accounts: read before anyone logged in (the login page), written only with some login
-		if !readOnly(r) && len(a.grants.Users(now)) == 0 {
-			return ErrNoGrant
+		if err := a.permitPath(r, filepath.Clean(p), now); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// accountDirs hold a folder per account, domainDirs a file or folder per domain
-var (
-	accountDirs = []string{"/etc/openpanel/openpanel/core/users/", "/etc/openpanel/ftp/users/"}
-	domainDirs  = []string{
-		"/etc/openpanel/caddy/domains/", "/etc/openpanel/caddy/suspended_domains/", "/etc/openpanel/caddy/ssl/",
-		"/etc/bind/zones/backups/", "/etc/bind/zones/", "/var/mail/", "/var/log/caddy/domlogs/",
-		"/var/log/caddy/coraza_waf/", "/var/log/caddy/stats/", "/etc/openpanel/openpanel/websites/",
+// permitPath is permit for one path of the system agent. Writes are refused unless a rule here allows them
+func (a *Agent) permitPath(r Request, c string, now time.Time) error {
+	write := !readOnly(r)
+	if m := homeFileRE.FindStringSubmatch(c); m != nil {
+		if !a.grants.HasContext(m[1], now) {
+			return ErrNoGrant
+		}
+		return nil
 	}
-	// a domain's file: example.com.conf, example.com.zone.20261117091147, example.com.json, example.com.log
-	domainSuffix = regexp.MustCompile(`\.(conf|zone|json|log)(\.[0-9A-Za-z.]+)?$`)
-)
-
-// systemOwner is the account a path outside homes belongs to, "" for files of all accounts or of a domain nobody owns
-func systemOwner(c string) string {
-	for _, d := range accountDirs {
-		if rest, ok := strings.CutPrefix(c, d); ok {
-			u, _, _ := strings.Cut(rest, "/")
-			if u != "" && u != "." && u != ".." {
-				return u
+	if under(c, mailConfigDir) {
+		// the default addresses are the one shared file the panel writes, in place
+		switch {
+		case write && (c != mailDefaults || r.Op != "open"), c != mailConfigDir && !slices.Contains(mailConfigFiles, strings.TrimPrefix(c, mailConfigDir+"/")):
+			return syscall.EACCES
+		case write:
+			return a.anyLogin(now)
+		}
+		return nil
+	}
+	if under(c, sslDir) {
+		return permitSSL(r, c)
+	}
+	if u := accountOf(c); u != "" {
+		// OpenAdmin's login-as token, the broker reads it for a login, the panel never
+		if under(c, coreUsersDir) && filepath.Base(c) == "logintoken.txt" {
+			return syscall.EACCES
+		}
+		// root's FTP server takes uids and homes from here
+		if write && under(c, ftpUsersDir) {
+			return syscall.EACCES
+		}
+		if a.grants.Account(u, now) == "" {
+			return ErrNoGrant
+		}
+		return nil
+	}
+	names, ok := domainsOf(c)
+	switch {
+	case ok:
+		u, err := firstOwner(names)
+		if err != nil {
+			return err
+		}
+		if u != "" {
+			if a.grants.Account(u, now) == "" {
+				return ErrNoGrant
 			}
-			return ""
+			return nil
 		}
+		// nobody's: whether it's there is all the panel asks
+		if r.Op == "stat" || r.Op == "lstat" {
+			return nil
+		}
+		return syscall.EACCES
+	case write && r.Op == "mkdirall" && c == cacheSpeedDir:
+		return a.anyLogin(now)
+	case write:
+		return syscall.EACCES
+	case wafSharedLog.MatchString(c):
+		return a.anyLogin(now)
 	}
-	for _, d := range domainDirs {
-		rest, ok := strings.CutPrefix(c, d)
-		if !ok {
-			continue
-		}
-		name, _, _ := strings.Cut(rest, "/")
-		if name == "" || !strings.Contains(name, ".") {
-			return ""
-		}
-		if u := owner.Domain(name); u != "" {
-			return u
-		}
-		if base := domainSuffix.ReplaceAllString(name, ""); base != name {
-			return owner.Domain(base)
-		}
-		return ""
-	}
-	return ""
+	// files of all accounts, read before anyone logged in as well (the login page)
+	return nil
 }
 
-const mailConfigDir = "/usr/local/mail/openmail/docker-data/dms/config"
-
-// mailConfigFiles are the mail server files the panel uses, the rest of that dir (every mailbox's password hash) it never gets
-var mailConfigFiles = []string{"postfix-regex.cf", "postfix-send-access.cf", "postfix-receive-access.cf"}
-
-func mailConfigOK(c string) bool {
-	rest, ok := strings.CutPrefix(c, mailConfigDir+"/")
-	if !ok {
-		return true
+// anyLogin is for what isn't one account's: some login has to be live
+func (a *Agent) anyLogin(now time.Time) error {
+	if len(a.grants.Users(now)) == 0 {
+		return ErrNoGrant
 	}
-	if strings.Contains(rest, "/") {
-		return false
-	}
-	// a temp file of an atomic write starts with the name
-	for _, f := range mailConfigFiles {
-		if strings.HasPrefix(strings.TrimPrefix(rest, "."), f) {
-			return true
+	return nil
+}
+
+// permitSSL lets the panel see which certificates exist and read them, never a key and never a change
+func permitSSL(r Request, c string) error {
+	switch r.Op {
+	case "stat", "lstat":
+		return nil
+	case "open":
+		if b := filepath.Base(c); readOnly(r) && (strings.HasSuffix(b, ".crt") || b == "fullchain.pem") {
+			return nil
 		}
 	}
-	return false
+	return syscall.EACCES
+}
+
+const (
+	coreUsersDir  = "/etc/openpanel/openpanel/core/users"
+	ftpUsersDir   = "/etc/openpanel/ftp/users"
+	sslDir        = "/etc/openpanel/caddy/ssl"
+	websitesDir   = "/etc/openpanel/openpanel/websites"
+	cacheSpeedDir = websitesDir + "/cache_speed"
+	mailConfigDir = "/usr/local/mail/openmail/docker-data/dms/config"
+	mailDefaults  = mailConfigDir + "/postfix-regex.cf"
+)
+
+// mailConfigFiles are the mail server files the panel reads, the rest of that dir (every mailbox's password hash) it never gets
+var mailConfigFiles = []string{"postfix-regex.cf", "postfix-send-access.cf", "postfix-receive-access.cf"}
+
+// accountDirs hold a folder per account, domainDirs a folder per domain, domainFileDirs files named after one
+var (
+	accountDirs    = []string{coreUsersDir, ftpUsersDir, "/var/log/caddy/stats"}
+	domainDirs     = []string{"/var/mail", "/var/log/caddy/domlogs"}
+	domainFileDirs = []string{"/etc/openpanel/caddy/domains", "/etc/openpanel/caddy/suspended_domains", "/etc/bind/zones/backups", "/etc/bind/zones", "/var/log/caddy/coraza_waf"}
+	// example.com.conf, example.com.zone.20261117091147, example.com.log.2.gz
+	domainSuffix = regexp.MustCompile(`\.(conf|zone|json|log)(\.|$)`)
+	// wafSharedLog and its rotated copies hold every domain's entries
+	wafSharedLog = regexp.MustCompile(`^/var/log/caddy/coraza_waf/all\.log(\.[0-9]+(\.gz)?)?$`)
+)
+
+func under(c, dir string) bool { return c == dir || strings.HasPrefix(c, dir+"/") }
+
+// entry is the name right under one of dirs that c is or is in, "" for none
+func entry(c string, dirs []string) (dir, name string) {
+	for _, d := range dirs {
+		if rest, ok := strings.CutPrefix(c, d+"/"); ok {
+			name, _, _ = strings.Cut(rest, "/")
+			return d, name
+		}
+	}
+	return "", ""
+}
+
+// accountOf is the account whose folder c is or is in
+func accountOf(c string) string {
+	_, u := entry(c, accountDirs)
+	// core/users/.gitkeep, no account starts with a dot
+	if strings.HasPrefix(u, ".") {
+		return ""
+	}
+	return u
+}
+
+// domainsOf lists the domains c may belong to, the likeliest first. ok is false for a path that isn't one domain's
+func domainsOf(c string) (names []string, ok bool) {
+	if _, n := entry(c, domainDirs); n != "" {
+		return []string{n}, true
+	}
+	if wafSharedLog.MatchString(c) {
+		return nil, false
+	}
+	if d, n := entry(c, domainFileDirs); n != "" && c != "/etc/bind/zones/backups" && filepath.Dir(c) == d {
+		return withoutSuffix(n), true
+	}
+	if rest, found := strings.CutPrefix(c, websitesDir+"/"); found && c != cacheSpeedDir {
+		// history is by day and only opencli's
+		if n := strings.TrimPrefix(rest, "cache_speed/"); !strings.Contains(n, "/") {
+			for _, site := range withoutSuffix(n) {
+				// a site in a folder is example.com_blog
+				names = append(names, site)
+				for i := strings.LastIndexByte(site, '_'); i > 0; i = strings.LastIndexByte(site[:i], '_') {
+					names = append(names, site[:i])
+				}
+			}
+		}
+		return names, true
+	}
+	return nil, false
+}
+
+// withoutSuffix is every domain a file name can stand for, the longest first: .zone and .log are also fine inside a domain
+func withoutSuffix(name string) []string {
+	var out []string
+	m := domainSuffix.FindAllStringIndex(name, -1)
+	for i := len(m) - 1; i >= 0; i-- {
+		out = append(out, name[:m[i][0]])
+	}
+	return out
+}
+
+// firstOwner is the owner of the first of names somebody owns. An unanswered lookup refuses, it could be another account's
+func firstOwner(names []string) (string, error) {
+	for _, n := range names {
+		if !strings.Contains(n, ".") {
+			continue
+		}
+		u, err := owner.Domain(n)
+		if err != nil {
+			return "", syscall.EIO
+		}
+		if u != "" {
+			return u, nil
+		}
+	}
+	return "", nil
+}
+
+// ownDir splits a path inside an account's or a domain's folder into the folder and the rest. The files in it may be the
+// account's, so a link there must not lead to the folder next to it
+func ownDir(c string) (dir, rest string, ok bool) {
+	for _, dirs := range [][]string{accountDirs, domainDirs} {
+		if d, n := entry(c, dirs); n != "" {
+			dir = d + "/" + n
+			rest, ok = strings.CutPrefix(c, dir+"/")
+			return dir, rest, ok
+		}
+	}
+	return "", "", false
 }
 
 func readOnly(r Request) bool {

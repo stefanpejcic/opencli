@@ -38,6 +38,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/grant"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -123,6 +124,7 @@ func rename(args []string) int {
 	}
 	renameMoveData(oldName, newName, context) // before anything reads the new paths
 	redis.DropUserCache(userID, oldName, newName)
+	grant.RevokeLogins(oldName)
 
 	// postfwd ratelimit rules use usernames
 	sh.C("bash", "-c", sh.Self()+" email-ratelimit --delete-user="+oldName+" && "+sh.Self()+" email-ratelimit --username="+newName).Quiet().Background()

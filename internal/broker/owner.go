@@ -94,10 +94,14 @@ func CheckOwner(args []string, set *grant.Set) error {
 	return err
 }
 
-func checkOwner(args []string, set *grant.Set, domainOwner func(string) string) error {
+func checkOwner(args []string, set *grant.Set, domainOwner func(string) (string, error)) error {
 	rs, err := refs(args)
 	if err != nil {
 		return err
+	}
+	// without it the list has every account's emails
+	if (args[0] == "email-track" || args[0] == "email-ratelimit") && len(rs) == 0 {
+		return errors.New(args[0] + " needs an account")
 	}
 	owner := ""
 	for _, r := range rs {
@@ -110,7 +114,11 @@ func checkOwner(args []string, set *grant.Set, domainOwner func(string) string) 
 			}
 		case "domain":
 			d, _, _ := strings.Cut(r.val, "/")
-			if u = domainOwner(d); u == "" {
+			// no answer isn't the same as no owner, a taken domain would pass as a new one
+			if u, err = domainOwner(d); err != nil {
+				return errors.New("the owner of " + short(d) + " could not be looked up")
+			}
+			if u == "" {
 				if newDomainOK[args[0]] {
 					continue
 				}
@@ -124,7 +132,10 @@ func checkOwner(args []string, set *grant.Set, domainOwner func(string) string) 
 				}
 				return errors.New("bad address")
 			}
-			if u = domainOwner(d); u == "" {
+			if u, err = domainOwner(d); err != nil {
+				return errors.New("the owner of " + short(d) + " could not be looked up")
+			}
+			if u == "" {
 				return errors.New("domain of " + short(r.val) + " has no owner")
 			}
 		}

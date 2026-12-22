@@ -262,12 +262,22 @@ func handle(c net.Conn, logf func(string, ...any)) {
 		return
 	}
 
+	var stdout io.Writer = lockedWriter{&wmu, c, fStdout}
+	var filter *ownLines
 	// with grants on, a command that names an account's things runs only for an account that logged in
 	if grant.Enforced() {
 		if err := CheckOwner(args, &Grants); err != nil {
 			logf("refused %q: %v", redact(args), err)
 			refuse("refused: " + err.Error())
 			return
+		}
+		if listsAll(args) {
+			if filter, err = newOwnLines(stdout, &Grants); err != nil {
+				logf("refused %q: %v", redact(args), err)
+				refuse("refused: " + err.Error())
+				return
+			}
+			stdout = filter
 		}
 	}
 
@@ -284,7 +294,7 @@ func handle(c net.Conn, logf func(string, ...any)) {
 	cmd.Dir = "/"
 	// own process group so a cancelled request takes its children with it, Background() ones use setsid and stay
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stdout = lockedWriter{&wmu, c, fStdout}
+	cmd.Stdout = stdout
 	cmd.Stderr = lockedWriter{&wmu, c, fStderr}
 	// a grandchild that kept our pipes open mustn't hold the answer back
 	cmd.WaitDelay = 3 * time.Second
@@ -346,6 +356,9 @@ func handle(c net.Conn, logf func(string, ...any)) {
 		}
 	}
 	close(done)
+	if filter != nil {
+		filter.Flush()
+	}
 	b := make([]byte, 4)
 	binary.BigEndian.PutUint32(b, uint32(code))
 	wmu.Lock()

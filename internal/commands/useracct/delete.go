@@ -47,6 +47,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/domlog"
+	"opencli/internal/grant"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -195,6 +196,7 @@ func (j *delJob) deleteFromDB() {
 
 	// 3. terminate redis sessions
 	redis.DropUserSessions(j.userID)
+	grant.RevokeLogins(j.username)
 	redis.DropUserCache(j.userID, j.username)
 	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
 	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")

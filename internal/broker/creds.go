@@ -35,6 +35,7 @@ import (
 	"encoding/base32"
 	"encoding/base64"
 	"encoding/hex"
+	"log"
 	"net/mail"
 	"regexp"
 	"strconv"
@@ -113,6 +114,19 @@ func setPassword(id int, password string, passkeysToo bool) bool {
 	return true
 }
 
+// revokeUser ends an account's logins, the password is already changed so a failure is only logged
+func revokeUser(user, keep string, t time.Time) {
+	if err := grant.RevokeUser(user, keep, t.Add(revokeSelf), t); err != nil {
+		log.Printf("revoke the logins of %s: %v", user, err)
+	}
+}
+
+// ownsNow asks the database and not the cache, a domain can move between accounts
+func ownsNow(user, domain string) bool {
+	u, err := owner.Fresh(domain)
+	return err == nil && u == user
+}
+
 func goodPassword(p string) bool { return p != "" && len(p) <= 4096 && !strings.ContainsRune(p, 0) }
 
 func goodName(n string) bool {
@@ -142,6 +156,12 @@ func changeLogin(r AuthRequest, t time.Time) AuthReply {
 		if !setPassword(a.ID, r.Secret, false) {
 			return broken
 		}
+		// every login made with the old password ends, the caller's own once the panel has logged and mailed the change
+		own := ""
+		if c, err := grant.ParseFull(r.Grant, t); err == nil {
+			own = c.SID
+		}
+		revokeUser(a.Username, own, t)
 	case "set-email":
 		if m, err := mail.ParseAddress(r.Email); err != nil || m.Address != r.Email || len(r.Email) > 255 || !clean(r.Email) {
 			return bad
@@ -210,8 +230,7 @@ func changeLogin(r AuthRequest, t time.Time) AuthReply {
 			return broken
 		}
 	case "php-version":
-		// owner.Fresh, a domain can move between accounts
-		if !domain(r.Domain) || !phpRe.MatchString(r.Code) || owner.Fresh(r.Domain) != a.Username {
+		if !domain(r.Domain) || !phpRe.MatchString(r.Code) || !ownsNow(a.Username, r.Domain) {
 			return bad
 		}
 		if exec1("UPDATE domains SET php_version = "+q(r.Code)+" WHERE domain_url = "+q(r.Domain)+" AND user_id = "+id+";\n") != nil {
@@ -333,6 +352,7 @@ func resetLogin(r AuthRequest, t time.Time) AuthReply {
 		if !setPassword(p.id, r.Code, true) {
 			return AuthReply{Err: "broker could not save"}
 		}
+		revokeUser(p.user, "", t)
 		return AuthReply{User: p.user, ID: p.id}
 	}
 	return AuthReply{Err: "unknown op"}

@@ -52,6 +52,7 @@ type Claims struct {
 var (
 	ErrBad     = errors.New("grant: not valid")
 	ErrExpired = errors.New("grant: expired")
+	ErrRevoked = errors.New("grant: revoked")
 )
 
 var (
@@ -71,6 +72,10 @@ func Enforced() bool {
 func Ensure() error {
 	mu.Lock()
 	defer mu.Unlock()
+	// made before the agents start: Landlock only lets them read a dir that was there
+	if err := os.MkdirAll(filepath.Dir(RevokedFile), 0o755); err != nil {
+		return err
+	}
 	return ensureLocked()
 }
 
@@ -173,8 +178,17 @@ func publicKey() (ed25519.PublicKey, error) {
 	return pub, nil
 }
 
-// Parse checks a grant's signature and expiry and returns what it says, any kind
+// Parse checks a grant's signature, expiry and that it wasn't revoked, and returns what it says, any kind
 func Parse(g string, now time.Time) (Claims, error) {
+	c, err := ParseSigned(g, now)
+	if err == nil && Revoked(c, now) {
+		return Claims{}, ErrRevoked
+	}
+	return c, err
+}
+
+// ParseSigned is Parse without the revoked check, only for revoking a grant
+func ParseSigned(g string, now time.Time) (Claims, error) {
 	var c Claims
 	if len(g) > 2048 {
 		return c, ErrBad
@@ -249,11 +263,17 @@ func (c Claims) Context() string {
 	return c.User
 }
 
-// Set is the grants the panel has shown, one per account (the latest), what the broker and the agents check commands against
+// login is one kept grant
+type login struct {
+	c   Claims
+	raw string
+}
+
+// Set is the grants the panel has shown, every login of an account, what the broker and the agents check commands against
 type Set struct {
-	mu  sync.Mutex
-	m   map[string]Claims
-	raw map[string]string
+	mu sync.Mutex
+	// m is username, then SID
+	m map[string]map[string]login
 	// ctx maps an account's system user to its username
 	ctx map[string]string
 }
@@ -267,22 +287,47 @@ func (s *Set) Add(g string, now time.Time) (Claims, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.m == nil {
-		s.m, s.raw, s.ctx = map[string]Claims{}, map[string]string{}, map[string]string{}
+		s.m, s.ctx = map[string]map[string]login{}, map[string]string{}
 	}
-	if old, ok := s.m[c.User]; !ok || old.Exp < c.Exp {
-		s.m[c.User], s.raw[c.User] = c, g
+	if s.m[c.User] == nil {
+		s.m[c.User] = map[string]login{}
+	}
+	for sid, l := range s.m[c.User] {
+		if now.Unix() >= l.c.Exp {
+			delete(s.m[c.User], sid)
+		}
+	}
+	if old, ok := s.m[c.User][c.SID]; !ok || old.c.Exp < c.Exp {
+		s.m[c.User][c.SID] = login{c, g}
 		s.ctx[c.Context()] = c.User
 	}
 	return c, nil
+}
+
+// live reports whether user has a login that hasn't expired or been revoked, s.mu is held
+func (s *Set) live(user string, now time.Time) bool {
+	for sid, l := range s.m[user] {
+		if now.Unix() >= l.c.Exp {
+			delete(s.m[user], sid)
+		} else if !Revoked(l.c, now) {
+			return true
+		}
+	}
+	if len(s.m[user]) == 0 {
+		delete(s.m, user)
+	}
+	return false
 }
 
 // Save writes the live grants to path (0600), so a restart keeps them
 func (s *Set) Save(path string, now time.Time) error {
 	s.mu.Lock()
 	var list []string
-	for u, c := range s.m {
-		if now.Unix() < c.Exp {
-			list = append(list, s.raw[u])
+	for _, logins := range s.m {
+		for _, l := range logins {
+			if now.Unix() < l.c.Exp && !Revoked(l.c, now) {
+				list = append(list, l.raw)
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -316,32 +361,25 @@ func (s *Set) Load(path string, now time.Time) {
 func (s *Set) Has(user string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.m[user]
-	if ok && now.Unix() >= c.Exp {
-		delete(s.m, user)
-		delete(s.raw, user)
-		return false
-	}
-	return ok
+	return s.live(user, now)
 }
 
 // HasContext is Has for an account named by its system user
 func (s *Set) HasContext(ctx string, now time.Time) bool {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	u, ok := s.ctx[ctx]
-	s.mu.Unlock()
-	return ok && s.Has(u, now)
+	return ok && s.live(u, now)
 }
 
 // Account returns the username of name, a username or an account's system user, "" when neither has a live grant
 func (s *Set) Account(name string, now time.Time) string {
-	if s.Has(name, now) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.live(name, now) {
 		return name
 	}
-	s.mu.Lock()
-	u, ok := s.ctx[name]
-	s.mu.Unlock()
-	if ok && s.Has(u, now) {
+	if u, ok := s.ctx[name]; ok && s.live(u, now) {
 		return u
 	}
 	return ""
@@ -352,11 +390,9 @@ func (s *Set) Users(now time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []string
-	for u, c := range s.m {
-		if now.Unix() < c.Exp {
+	for u := range s.m {
+		if s.live(u, now) {
 			out = append(out, u)
-		} else {
-			delete(s.m, u)
 		}
 	}
 	return out

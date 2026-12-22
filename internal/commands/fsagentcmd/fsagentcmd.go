@@ -37,6 +37,7 @@ import (
 	"opencli/internal/grant"
 	"opencli/internal/landlock"
 	"os"
+	"path/filepath"
 	"regexp"
 	"syscall"
 	"time"
@@ -147,7 +148,7 @@ func systemRules() []landlock.Rule {
 	r = append(r, landlock.Rule{Path: "/home", Access: landlock.Edit}, landlock.Rule{Path: "/dev/null", Access: landlock.Edit})
 	for _, p := range []string{"/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/hosts",
 		"/etc/resolv.conf", "/etc/localtime", "/etc/ssl", "/etc/pki", "/etc/crypto-policies", "/etc/my.cnf", "/etc/my.cnf.d", "/etc/mysql", "/etc/openpanel/mysql",
-		"/etc/alternatives", grant.PubFile, grant.EnforceFile} {
+		"/etc/alternatives", grant.PubFile, grant.EnforceFile, filepath.Dir(grant.RevokedFile)} {
 		r = append(r, landlock.Rule{Path: p, Access: landlock.Read})
 	}
 	return r

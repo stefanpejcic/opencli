@@ -551,6 +551,25 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 		// a setuid file made by root here would make the panel root once it runs it
 		r.Mode &^= uint32(fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
 	}
+	if a.system != nil && r.Op != "ping" {
+		// the files in a mailbox are the account's: go through the domain's own folder, a link in it then can't leave it
+		in1, q1, ok1 := ownDir(filepath.Clean(r.Path))
+		in2, q2, ok2 := ownDir(filepath.Clean(r.Path2))
+		if ok1 && r.Path2 != "" && r.Op == "rename" && (!ok2 || in1 != in2) || !ok1 && ok2 {
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path2, Err: syscall.EXDEV})
+		}
+		if ok1 {
+			if sub, err := rt.OpenRoot(strings.TrimSuffix(p, "/"+q1)); err == nil {
+				defer sub.Close()
+				rt, p = sub, q1
+				if ok2 {
+					p2 = q2
+				}
+			} else if !(errors.Is(err, fs.ErrNotExist) && r.Op == "mkdirall") {
+				return fail(err)
+			}
+		}
+	}
 	mode := fs.FileMode(r.Mode)
 	switch r.Op {
 	case "ping":
@@ -559,6 +578,11 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 		f, err := rt.OpenFile(p, r.Flag, mode)
 		if err != nil {
 			return fail(err)
+		}
+		// the panel could openat its way from a dir fd to the rest of the host, readdir lists one
+		if fi, err := f.Stat(); err != nil || fi.IsDir() {
+			f.Close()
+			return fail(&fs.PathError{Op: r.Op, Path: r.Path, Err: syscall.EISDIR})
 		}
 		return resp, f
 	case "stat", "lstat":
@@ -592,6 +616,26 @@ func (a *Agent) do(r Request, fds []int) (resp Response, out *os.File) {
 				continue // gone between the read and the stat
 			}
 			resp.Ents = append(resp.Ents, *a.stat(e.Name(), fi))
+		}
+	case "hasdir":
+		// stops at the first folder, a full readdir is slow on big upload dirs
+		d, err := rt.Open(p)
+		if err != nil {
+			return fail(err)
+		}
+		defer d.Close()
+		for {
+			ents, err := d.ReadDir(256)
+			if slices.ContainsFunc(ents, fs.DirEntry.IsDir) {
+				resp.Code = 1
+				return resp, nil
+			}
+			if err == io.EOF {
+				return resp, nil
+			}
+			if err != nil {
+				return fail(err)
+			}
 		}
 	case "readlink":
 		s, err := rt.Readlink(p)

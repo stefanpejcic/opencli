@@ -1,8 +1,11 @@
 package broker
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +16,7 @@ import (
 
 func grantSetup(t *testing.T) {
 	d := t.TempDir()
-	grant.KeyFile, grant.PubFile = filepath.Join(d, "k"), filepath.Join(d, "p")
+	grant.KeyFile, grant.PubFile, grant.RevokedFile = filepath.Join(d, "k"), filepath.Join(d, "p"), filepath.Join(d, "revoked", "list.json")
 	if err := grant.Ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +30,13 @@ func grantSetup(t *testing.T) {
 		"ana": {ID: 1, Username: "ana", Hash: hash},
 		"bob": {ID: 2, Username: "bob", Hash: hash, Twofa: true, OTP: "JBSWY3DPEHPK3PXP"},
 	}
-	lookupAccount = func(u string) (account, bool) { a, ok := accounts[u]; return a, ok }
-	owner.Lookup = func(d string) string {
-		return map[string]string{"ana.example.com": "ana", "bob.example.com": "bob"}[d]
+	// MySQL ignores the case
+	lookupAccount = func(u string) (account, bool) { a, ok := accounts[strings.ToLower(u)]; return a, ok }
+	owner.Lookup = func(d string) (string, error) {
+		if strings.HasPrefix(d, "broken") {
+			return "", errors.New("no database")
+		}
+		return map[string]string{"ana.example.com": "ana", "bob.example.com": "bob"}[d], nil
 	}
 	tok := filepath.Join(d, "ana-token")
 	os.WriteFile(tok, []byte("tok123\n"), 0o600)
@@ -89,6 +96,9 @@ func TestAuthTokenRenew(t *testing.T) {
 	if r := Auth(AuthRequest{Op: "token", User: "ana", Secret: "tok123"}); r.Grant == "" {
 		t.Fatalf("%+v", r)
 	}
+	if r := Auth(AuthRequest{Op: "token", User: "ana", Secret: "tok123"}); r.Grant != "" {
+		t.Fatal("a token used twice")
+	}
 	if r := Auth(AuthRequest{Op: "token", User: "bob", Secret: "tok123"}); r.Grant != "" {
 		t.Fatal("token of another account")
 	}
@@ -139,6 +149,11 @@ func TestCheckOwner(t *testing.T) {
 		{"files-fix_permissions", "bob"},
 		{"user-backup", "--account", "bob"},
 		{"email-ratelimit", "--usage=bob"},
+		{"email-track", "list", "--json"},
+		{"email-ratelimit", "--json"},
+		{"email-track", "list", "--user=bob"},
+		{"domains-add", "broken.example.com", "ana"},
+		{"email-setup", "email", "add", "info@broken.example.com", "pw"},
 	} {
 		if err := CheckOwner(bad, &Grants); err == nil {
 			t.Errorf("%q allowed", bad)
@@ -186,5 +201,148 @@ func TestAutoUpdateGrant(t *testing.T) {
 	}
 	if r := Auth(AuthRequest{Op: "autoupdate", User: "ana", Code: "../x"}); r.Grant != "" {
 		t.Fatal("dotdot")
+	}
+}
+
+func TestGuessLimitIgnoresCase(t *testing.T) {
+	grantSetup(t)
+	for i := 0; i < maxFailures; i++ {
+		u := "ana"
+		if i%2 == 0 {
+			u = "ANA"
+		}
+		Auth(AuthRequest{Op: "password", User: u, Secret: "wrong"})
+	}
+	if r := Auth(AuthRequest{Op: "password", User: "Ana", Secret: "mysecret123"}); r.Err != "too many attempts" {
+		t.Fatalf("another case got new guesses: %+v", r)
+	}
+}
+
+func TestCodeWithSpacesIsTheSameCode(t *testing.T) {
+	grantSetup(t)
+	h := Auth(AuthRequest{Op: "password", User: "bob", Secret: "mysecret123"})
+	code, _ := totp.Code("JBSWY3DPEHPK3PXP", time.Now())
+	if r := Auth(AuthRequest{Op: "twofa", Grant: h.Grant, Code: code}); r.Err != "" {
+		t.Fatalf("%+v", r)
+	}
+	if r := Auth(AuthRequest{Op: "twofa", Grant: h.Grant, Code: " " + code}); r.Grant != "" {
+		t.Fatal("a code used twice")
+	}
+}
+
+func TestShortGrantsAreNotRenewed(t *testing.T) {
+	grantSetup(t)
+	for _, by := range []string{"mcp", "autoupdate"} {
+		g, _ := grant.Sign(grant.New("ana", 1, grant.Full, by, time.Now()))
+		if r := Auth(AuthRequest{Op: "renew", Grant: g}); r.Grant != "" {
+			t.Errorf("%s renewed", by)
+		}
+	}
+}
+
+func TestRevoke(t *testing.T) {
+	grantSetup(t)
+	start := time.Now()
+	at := start
+	now = func() time.Time { return at }
+	saved := exec1
+	exec1 = func(string) error { return nil }
+	t.Cleanup(func() { now, exec1 = time.Now, saved })
+	login := func() string {
+		r := Auth(AuthRequest{Op: "password", User: "ana", Secret: "mysecret123"})
+		if r.Grant == "" {
+			t.Fatalf("login: %+v", r)
+		}
+		return r.Grant
+	}
+	ok := func(g string) bool { _, err := grant.ParseFull(g, at); return err == nil }
+
+	// logout: still good for what runs, not renewed, over after 10 minutes, the other login stays
+	a, b := login(), login()
+	if r := Auth(AuthRequest{Op: "revoke", Grant: a, Code: "later"}); r.Err != "" {
+		t.Fatalf("%+v", r)
+	}
+	if !ok(a) || Auth(AuthRequest{Op: "renew", Grant: a}).Grant != "" || Auth(AuthRequest{Op: "renew", Grant: b}).Grant == "" {
+		t.Fatal("later")
+	}
+	at = start.Add(revokeLater)
+	if ok(a) || !ok(b) {
+		t.Fatal("after the grace")
+	}
+	// now, for good even when asked for later again
+	Auth(AuthRequest{Op: "revoke", Grant: b})
+	Auth(AuthRequest{Op: "revoke", Grant: b, Code: "later"})
+	if ok(b) {
+		t.Fatal("revoked login still works")
+	}
+	if r := Auth(AuthRequest{Op: "revoke", Grant: "g1.e30.x"}); r.Err == "" {
+		t.Fatal("revoked with a made up grant")
+	}
+
+	// a password change ends the others at once, its own login a minute later, and commands stop
+	c, d := login(), login()
+	if r := Auth(AuthRequest{Op: "register", Grant: c}); r.Err != "" {
+		t.Fatal(r.Err)
+	}
+	if r := Auth(AuthRequest{Op: "set-password", Grant: d, Secret: "another"}); r.Err != "" {
+		t.Fatalf("%+v", r)
+	}
+	if ok(c) || !ok(d) || Auth(AuthRequest{Op: "register", Grant: c}).Err == "" {
+		t.Fatal("password change")
+	}
+	if CheckOwner([]string{"domains-delete", "ana.example.com"}, &Grants) == nil {
+		t.Fatal("a command ran on a revoked login")
+	}
+	// the login right after it, in the same second, is a new one
+	if e := login(); !ok(e) {
+		t.Fatal("login after the change")
+	}
+	at = at.Add(revokeSelf)
+	if ok(d) {
+		t.Fatal("the login that changed the password never ended")
+	}
+
+	// an emailed reset ends all of them
+	f := login()
+	resetsBefore := resetsOn
+	resetsOn = func() bool { return true }
+	t.Cleanup(func() { resetsOn = resetsBefore })
+	resets.m[tokenHash("tok")] = pendingReset{1, "ana", at}
+	if r := Auth(AuthRequest{Op: "reset-use", Secret: "tok", Code: "newpass"}); r.Err != "" {
+		t.Fatalf("%+v", r)
+	}
+	if ok(f) {
+		t.Fatal("login from before the reset")
+	}
+}
+
+func TestOwnLines(t *testing.T) {
+	grantSetup(t)
+	owner.LookupAll = func() ([][]string, error) {
+		return [][]string{{"ana.example.com", "ana"}, {"bob.example.com", "bob"}}, nil
+	}
+	g, _ := grant.Sign(grant.New("ana", 1, grant.Full, "password", time.Now()))
+	Auth(AuthRequest{Op: "register", Grant: g})
+	var b bytes.Buffer
+	o, err := newOwnLines(&b, &Grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := "* info@ana.example.com ( 0 / ~ ) [0%]\n* x@bob.example.com ( 0 / ~ ) [0%]\n* a@bob.example.com ana@ana.example.com\nWarning: old\ny@bob.example.com REJECT\nInfo@Ana.example.com REJECT"
+	for _, p := range strings.SplitAfter(in, "e") {
+		o.Write([]byte(p))
+	}
+	o.Flush()
+	if want := "* info@ana.example.com ( 0 / ~ ) [0%]\nWarning: old\nInfo@Ana.example.com REJECT"; b.String() != want {
+		t.Fatalf("%q", b.String())
+	}
+	owner.LookupAll = func() ([][]string, error) { return nil, errors.New("no database") }
+	if _, err := newOwnLines(&b, &Grants); err == nil {
+		t.Fatal("listed without knowing the owners")
+	}
+	for args, want := range map[string]bool{"email-setup email list": true, "email-setup alias list": true, "email-setup email restrict list send": true, "email-setup email restrict add send a@b.c": false, "domains-add list": false} {
+		if listsAll(strings.Fields(args)) != want {
+			t.Errorf("%s", args)
+		}
 	}
 }
