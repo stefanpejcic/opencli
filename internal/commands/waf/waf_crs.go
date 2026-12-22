@@ -348,14 +348,7 @@ func enable() int {
 
 	// 2. enable module
 	fmt.Println("Enabling WAF module..")
-	conf.SedFile(conf.Panel, func(lines []string) []string {
-		for i, l := range lines {
-			if strings.HasPrefix(l, "enabled_modules=") && !strings.Contains(l, "waf") {
-				lines[i] = l + ",waf"
-			}
-		}
-		return lines
-	})
+	conf.SetModule("waf", true)
 
 	// 3. set image to openpanel/caddy-coraza
 	fmt.Println("Setting container image 'openpanel/caddy-coraza'..")
@@ -416,9 +409,6 @@ func stdinIsTerminal() bool {
 
 var (
 	activeRe = regexp.MustCompile(`SecRuleEngine (On|DetectionOnly)`)
-	wafRe1   = regexp.MustCompile(`\b,waf\b`)
-	wafRe2   = regexp.MustCompile(`\bwaf,`)
-	wafRe3   = regexp.MustCompile(`\bwaf\b`)
 )
 
 func disable(flag string) {
@@ -455,14 +445,7 @@ func disable(flag string) {
 
 	// 2. disable module
 	fmt.Println("Disabling WAF module...")
-	conf.SedFile(conf.Panel, func(lines []string) []string {
-		for i, l := range lines {
-			l = wafRe1.ReplaceAllString(l, "")
-			l = wafRe2.ReplaceAllString(l, "")
-			lines[i] = wafRe3.ReplaceAllString(l, "")
-		}
-		return lines
-	})
+	conf.SetModule("waf", false)
 
 	// 3. disable WAF for ALL user domains
 	if len(confs) == 0 {

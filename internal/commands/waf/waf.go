@@ -152,7 +152,7 @@ func checkDomain(domain string) {
 
 // grep -qi "waf" on the whole openpanel.config
 func wafModule() bool {
-	return strings.Contains(strings.ToLower(conf.Read(conf.Panel)), "waf")
+	return conf.ModuleEnabled("waf")
 }
 
 func checkStatus() {

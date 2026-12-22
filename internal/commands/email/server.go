@@ -414,24 +414,12 @@ func srvService(action, name, typ, realName string) {
 
 func srvEnableEmails() {
 	srvSection("CHECKING ENABLED MODULES")
-	v, _ := conf.Raw(conf.Panel, "enabled_modules")
-	if i := strings.Index(v, "="); i >= 0 {
-		v = v[:i]
-	}
-	if strings.Contains(v, "emails") {
+	if conf.ModuleEnabled("emails") {
 		fmt.Println("'emails' module is already in enabled modules.")
 		return
 	}
-	newModules := v + ",emails"
 	fmt.Println("'emails' module is not enabled. Enabling..")
-	conf.SedFile(conf.Panel, func(lines []string) []string {
-		for i, l := range lines {
-			if strings.HasPrefix(l, "enabled_modules=") {
-				lines[i] = "enabled_modules=" + newModules
-			}
-		}
-		return lines
-	})
+	conf.SetModule("emails", true)
 	fmt.Println("Reloading OpenPanel to enable email pages..")
 	if podman.IsRunning("openpanel") {
 		podman.ReloadPanel()
