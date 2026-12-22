@@ -215,7 +215,6 @@ func (j *delJob) deleteFromDB() {
 		paths = append(paths,
 			"/etc/openpanel/caddy/domains/"+d+".conf",
 			"/etc/openpanel/caddy/suspended_domains/"+d+".conf",
-			"/etc/openpanel/caddy/ssl/custom/"+d,
 			"/etc/bind/zones/"+d+".zone",
 		)
 		named := "/etc/bind/named.conf.local"
@@ -252,6 +251,12 @@ func (j *delJob) deleteFromDB() {
 	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
 	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
 	domlog.Remove(strings.Split(urls, ",")...)
+	// same for custom certs, a reload that read the old config fails without them
+	for _, d := range strings.Split(urls, ",") {
+		if d != "" {
+			os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
+		}
+	}
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Background()
 }
 
