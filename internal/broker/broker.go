@@ -76,6 +76,8 @@ const (
 	maxFrame      = 1 << 20
 	maxArgsBytes  = 64 << 10
 	maxConcurrent = 64
+	// maxConns bounds the open connections, well above maxConcurrent so grant requests get through while commands run
+	maxConns = 512
 	// opencli exits 126 when the broker refused the command, same as a shell for "found but not allowed to run"
 	RefusedCode = 126
 )
@@ -186,7 +188,7 @@ func Serve(socket string, logf func(string, ...any)) error {
 	_ = os.Chmod(socket, 0o660)
 	logf("broker listening on %s", socket)
 
-	slots := make(chan struct{}, maxConcurrent)
+	conns := make(chan struct{}, maxConns)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -196,13 +198,17 @@ func Serve(socket string, logf func(string, ...any)) error {
 			}
 			return err
 		}
-		slots <- struct{}{}
+		conns <- struct{}{}
 		go func() {
-			defer func() { <-slots }()
+			defer func() { <-conns }()
 			handle(c, logf)
 		}()
 	}
 }
+
+// cmdSlots bounds the commands running at once. It's taken once the request is known to be a command:
+// taken at accept, 64 slow commands left logins waiting for their grant until the panel gave up after 30s
+var cmdSlots = make(chan struct{}, maxConcurrent)
 
 func handle(c net.Conn, logf func(string, ...any)) {
 	defer c.Close()
@@ -266,6 +272,13 @@ func handle(c net.Conn, logf func(string, ...any)) {
 	}
 
 	// the child checks the allowlist with the binary on disk now, so an opencli update brings new commands without restarting the broker
+	select {
+	case cmdSlots <- struct{}{}:
+	default:
+		logf("all %d command slots busy, %q waits", maxConcurrent, redact(args))
+		cmdSlots <- struct{}{}
+	}
+	defer func() { <-cmdSlots }()
 	cmd := exec.Command(Binary, append([]string{"broker", "--exec"}, args...)...)
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LANG=C.UTF-8", "OPENCLI_CALLER=openpanel"}
 	cmd.Dir = "/"
