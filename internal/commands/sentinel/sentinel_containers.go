@@ -377,7 +377,7 @@ func pgrepF(pattern string) bool { return sh.C("pgrep", "-f", pattern).Quiet().R
 func (r *run) startConditionalContainersForUser(u, sock string, rr *restartResults, needed, unneeded []string) {
 	home := "/home/" + u
 	// central opencli docker-backup in progress, it starts docker-proxy before its one-off backup container exists
-	centralBackup := pgrepF(`/usr/local/opencli/docker/[b]ackup\.sh|opencli[^ ]* docker-backu[p]`)
+	centralBackup := pgrepF(`/usr/local/opencli/docker/[b]ackup\.sh|opencli[^ ]*( broker --exec)? docker-backu[p]`)
 
 	for _, svc := range unneeded {
 		if !isRunningAt(sock, svc) {
@@ -474,8 +474,9 @@ func (r *run) stopFTPIfUnneeded() bool {
 	if ftpAccountsExist() {
 		return false
 	}
-	// ftp-add starts the container before it writes users.list
-	if pgrepF(`/usr/local/opencli/ftp/[a]dd\.sh|opencli[^ ]* ftp-ad[d]`) {
+	// ftp-add starts the container before it writes users.list; from the panel it runs as `opencli broker --exec ftp-add`,
+	// which the pattern missed, so the container was stopped in the middle of the first account's ftp-add
+	if pgrepF(`/usr/local/opencli/ftp/[a]dd\.sh|opencli[^ ]*( broker --exec)? ftp-ad[d]`) {
 		return false
 	}
 	if isRunningAt("", "openadmin_ftp") {
