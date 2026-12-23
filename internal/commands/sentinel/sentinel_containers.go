@@ -41,6 +41,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -915,19 +916,39 @@ func detectRebootCause() string {
 
 var dnsPortRe = regexp.MustCompile(`^( *- *")([0-9.]+:)?(53:53/(tcp|udp)")`)
 
+// pinDNSPorts puts the server's main IP on the DNS port when it has none or one the server lost, IPs an admin added next to it stay
+func pinDNSPorts(compose string, hostIPs []string) string {
+	if len(hostIPs) == 0 {
+		return compose
+	}
+	ls := strings.Split(compose, "\n")
+	for _, proto := range []string{"tcp", "udp"} {
+		stale, ok := -1, false
+		for i, l := range ls {
+			m := dnsPortRe.FindStringSubmatch(l)
+			if m == nil || m[4] != proto {
+				continue
+			}
+			if slices.Contains(hostIPs, strings.TrimSuffix(m[2], ":")) {
+				ok = true
+			} else if stale < 0 {
+				stale = i
+			}
+		}
+		if !ok && stale >= 0 {
+			ls[stale] = dnsPortRe.ReplaceAllString(ls[stale], "${1}"+hostIPs[0]+":${3}")
+		}
+	}
+	return strings.Join(ls, "\n")
+}
+
 func (r *run) performStartupActions() {
 	cause := detectRebootCause()
 	rootTmpDir("/tmp/redis", 0o777)  // for redis
 	rootTmpDir("/tmp/ssh_cm", 0o700) // for ssh connections to slave servers
-	ip := field(sh.C("hostname", "-I").Str(), 1)
+	hostIPs := strings.Fields(sh.C("hostname", "-I").Str())
 	if b, err := os.ReadFile("/root/docker-compose.yml"); err == nil {
-		ls := strings.Split(string(b), "\n")
-		for i, l := range ls {
-			if m := dnsPortRe.FindStringSubmatchIndex(l); m != nil {
-				ls[i] = l[m[2]:m[3]] + ip + ":" + l[m[6]:m[7]] + l[m[1]:]
-			}
-		}
-		conf.WriteFileKeep("/root/docker-compose.yml", strings.Join(ls, "\n"), false)
+		conf.WriteFileKeep("/root/docker-compose.yml", pinDNSPorts(string(b), hostIPs), true)
 	} else {
 		fmt.Fprintln(os.Stderr, "sed: can't read /root/docker-compose.yml: No such file or directory")
 	}

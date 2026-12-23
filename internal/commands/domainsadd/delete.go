@@ -43,6 +43,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/dnszone"
 	"opencli/internal/domlog"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -212,15 +213,13 @@ func (j *delJob) removeApexDNS() {
 		zone := "/etc/bind/zones/" + apex + ".zone"
 		if conf.IsFile(zone) {
 			j.log("Removing DNS records for subdomain " + sub + " from " + zone)
-			var keep []string
-			for _, l := range strings.Split(strings.TrimSuffix(conf.Read(zone), "\n"), "\n") {
-				if zoneRecordOf(l, j.domain) {
-					continue
-				}
-				keep = append(keep, l)
+			changed := editZone(apex, func(z string) string {
+				out, _ := dnszone.RemoveHost(z, j.domain)
+				return out
+			})
+			if changed && podman.IsRunning("openpanel_dns") {
+				sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", apex).Quiet().Run()
 			}
-			writeLines(zone, keep)
-			j.reloadBind()
 		} else {
 			j.log("Zone file for apex domain " + apex + " not found.")
 		}
@@ -234,16 +233,6 @@ func (j *delJob) removeApexDNS() {
 			j.log("Zone file for domain " + j.domain + " not found.")
 		}
 	}
-}
-
-// zoneRecordOf is sed's /^D[[:space:]]/ and /^D\.[[:space:]]/ deletes
-func zoneRecordOf(line, d string) bool {
-	for _, p := range []string{d, d + "."} {
-		if strings.HasPrefix(line, p) && len(line) > len(p) && strings.ContainsRune(" \t\n\v\f\r", rune(line[len(p)])) {
-			return true
-		}
-	}
-	return false
 }
 
 func (j *delJob) removeOnionFiles() {

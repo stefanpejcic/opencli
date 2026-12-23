@@ -43,6 +43,7 @@ import (
 
 	"opencli/internal/backups"
 	"opencli/internal/conf"
+	"opencli/internal/dnszone"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -352,6 +353,10 @@ func (j *addJob) dnsTask(t addTask) {
 	if podman.IsRunning("openpanel_dns") {
 		t.log("Reloading BIND")
 		sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Run()
+		// reconfig only loads new zones, not the changed parent
+		if j.useParent {
+			sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", j.apex).Quiet().Run()
+		}
 	} else {
 		t.log("BIND not running (or stuck), recovering in background")
 		sh.Opencli("domains-add-bg", "ensure", "openpanel_dns", "/root", "bind9").Quiet().Background()
@@ -362,12 +367,7 @@ func (j *addJob) createZoneFile(t addTask) {
 	os.MkdirAll(addZoneDir, 0o755)
 	if j.useParent {
 		t.log("Appending records to apex zone: " + addZoneDir + j.apex + ".zone")
-		spf := "ip4"
-		if !j.ipv4 {
-			spf = "ip6"
-		}
-		appendFile(addZoneDir+j.apex+".zone", j.domain+"    14400     IN      A       "+j.ip+"\n"+
-			j.domain+"    14400     IN      TXT     'v=spf1 "+spf+":"+j.ip+" +a +mx ~all'\n")
+		editZone(j.apex, func(z string) string { return dnszone.AddHost(z, j.apex, j.domain, j.ip) })
 		return
 	}
 	tpl := "/etc/openpanel/bind9/zone_template.txt"

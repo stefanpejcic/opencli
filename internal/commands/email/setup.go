@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/dnszone"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
@@ -418,29 +419,12 @@ func suEditInContainer(file string, fn func(l string) (string, bool)) {
 }
 
 var (
-	suZoneDir  = "/etc/bind/zones/"
-	suDKIMDir  = mailDir + "/docker-data/dms/config/opendkim/keys/"
-	suDKIMRe   = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
-	suSerialRe = regexp.MustCompile(`(\d{10})(\s*;\s*Serial number)`)
+	suZoneDir = "/etc/bind/zones/"
+	suDKIMDir = mailDir + "/docker-data/dms/config/opendkim/keys/"
+	suDKIMRe  = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
 )
 
-// suBumpSerial raises the "; Serial number" of a zone to today's date with counter 01, or by one when it is already that high, so it never goes back
-func suBumpSerial(zone string, now time.Time) string {
-	done := false
-	return suSerialRe.ReplaceAllStringFunc(zone, func(m string) string {
-		if done {
-			return m
-		}
-		done = true
-		sub := suSerialRe.FindStringSubmatch(m)
-		cur, _ := strconv.ParseInt(sub[1], 10, 64)
-		next, _ := strconv.ParseInt(now.Format("20060102")+"01", 10, 64)
-		if cur >= next {
-			next = cur + 1
-		}
-		return strconv.FormatInt(next, 10) + sub[2]
-	})
-}
+func suBumpSerial(zone string, now time.Time) string { return dnszone.BumpSerial(zone, now) }
 
 // suAddDKIMToZone appends mail.txt to the domain's own zone file, leaves zones that already have a mail._domainkey record alone
 func suAddDKIMToZone(domain string) {

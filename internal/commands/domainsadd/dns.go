@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/domainsadd/dns.go
 // Description: Manage DNS zones and the DNS server via subcommands (create, delete, reload, list, check, start/stop/restart, etc).
-// Usage: opencli domains-dns <reconfig|check|reload|show|list|create|delete|default|count|config|start|restart|hard-restart|stop> [DOMAIN] [-y]
+// Usage: opencli domains-dns <reconfig|check|reload|show|list|create|delete|default|repair|count|config|start|restart|hard-restart|stop> [DOMAIN] [-y]
 // Author: Stefan Pejcic
 // Created: 31.08.2024
-// Last Modified: 11.12.2026
+// Last Modified: 23.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,7 +43,9 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
+	"opencli/internal/podman"
 	"opencli/internal/sh"
 )
 
@@ -56,7 +58,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-dns",
 		Desc:  "Manage DNS zones and the DNS server via subcommands (create, delete, reload, list, check, start/stop/restart, etc).",
-		Usage: "opencli domains-dns <reconfig|check|reload|show|list|create|delete|default|count|config|start|restart|hard-restart|stop> [DOMAIN] [-y]",
+		Usage: "opencli domains-dns <reconfig|check|reload|show|list|create|delete|default|repair|count|config|start|restart|hard-restart|stop> [DOMAIN] [-y]",
 		Run:   dns,
 	})
 }
@@ -81,6 +83,7 @@ func dnsUsage() {
 		{"create <DOMAIN>", "Create DNS zone for a domain."},
 		{"delete <DOMAIN>", "Delete DNS zone for a domain."},
 		{"default <DOMAIN>", "Restart default DNS zone for a domain."},
+		{"repair", "Fix subdomain records that got the domain's name twice."},
 		{"count", "Display total number of DNS zones present on the server."},
 		{"config", "Check main bind configuration file for syntax errros."},
 		{"start", "Start the DNS server."},
@@ -92,7 +95,7 @@ func dnsUsage() {
 	pad := map[string]string{
 		"reconfig": "               ", "check <DOMAIN>": "         ", "reload <DOMAIN>": "        ", "show <DOMAIN>": "          ",
 		"list": "                   ", "create <DOMAIN>": "        ", "delete <DOMAIN>": "        ", "default <DOMAIN>": "       ",
-		"count": "                  ", "config": "                 ", "start": "                  ", "restart": "                ",
+		"count": "                  ", "repair": "                 ", "config": "                 ", "start": "                  ", "restart": "                ",
 		"hard-restart": "           ", "stop": "                   ",
 	}
 	fmt.Println("Usage:")
@@ -198,6 +201,8 @@ func dns(args []string) int {
 		case "count":
 			fmt.Printf("Total number of DNS zones on the server: %s%d%s\n", dnsGreen, len(dnsFindZones()), dnsReset)
 			return 0
+		case "repair":
+			return dnsRepair()
 		case "restart":
 			fmt.Println("Restarting DNS service..")
 			sh.C("podman", "restart", "openpanel_dns").Run()
@@ -382,10 +387,12 @@ func (d *dnsJob) addSubdomains(apex string) {
 		return
 	}
 	fmt.Println("Adding subdomains to DNS zone: " + apex)
-	for _, sub := range subs {
-		appendFile(zone, sub+"\t14400\tIN\tA\t"+d.serverIP+"\n")
-		appendFile(zone, sub+"\t14400\tIN\tTXT\t\"v=spf1 ip4:"+d.serverIP+" +a +mx ~all\"\n")
-	}
+	editZone(apex, func(z string) string {
+		for _, sub := range subs {
+			z = dnszone.AddHost(z, apex, sub, d.serverIP)
+		}
+		return z
+	})
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", apex).Run()
 }
 
@@ -467,4 +474,65 @@ func (d *dnsJob) create(domain string) {
 	d.rndc("reconfig")
 	d.rndc("reload", domain)
 	sh.C("podman-compose", "up", "-d", "bind9").Dir("/root").Quiet().Run()
+}
+
+// editZone runs edit on a domain's zone file and raises its serial, false when nothing changed
+func editZone(domain string, edit func(string) string) bool {
+	path := dnsZones + domain + ".zone"
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	out := edit(string(b))
+	if out == string(b) {
+		return false
+	}
+	return os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644) == nil
+}
+
+var masterZoneRe = regexp.MustCompile(`(?m)^\s*zone\s+"([A-Za-z0-9._-]+)"[^;]*type\s+(?:master|primary)\s*;`)
+
+// dnsRepair fixes the subdomain records written before 2.0.40, zones without any stay untouched
+func dnsRepair() int {
+	code := 0
+	bind := podman.IsRunning("openpanel_dns")
+	check := func(domain, file string) bool {
+		return sh.C("podman", "exec", "openpanel_dns", "named-checkzone", domain, file).Quiet().Run() == nil
+	}
+	for _, m := range masterZoneRe.FindAllStringSubmatch(conf.Read(addNamedConfLocal), -1) {
+		domain := m[1]
+		path := dnsZones + domain + ".zone"
+		old, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		out, names := dnszone.Repair(string(old), domain)
+		if len(names) == 0 {
+			continue
+		}
+		os.MkdirAll(dnsZones+"backups/", 0o755)
+		if err := os.WriteFile(dnsZones+"backups/"+domain+".zone."+time.Now().Format("20060102150405"), old, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, "Could not back up the zone of "+domain+", it is unchanged: "+err.Error())
+			code = 1
+			continue
+		}
+		worked := bind && check(domain, path)
+		if err := os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644); err != nil {
+			os.WriteFile(path, old, 0o644)
+			fmt.Fprintln(os.Stderr, "Could not write the zone of "+domain+": "+err.Error())
+			code = 1
+			continue
+		}
+		if worked && !check(domain, path) {
+			os.WriteFile(path, old, 0o644)
+			fmt.Fprintln(os.Stderr, "The DNS server refused the repaired zone of "+domain+", it is unchanged")
+			code = 1
+			continue
+		}
+		if bind {
+			sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", domain).Quiet().Run()
+		}
+		fmt.Println("Fixed DNS records in the zone of " + domain + ": " + strings.Join(names, ", "))
+	}
+	return code
 }
