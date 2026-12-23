@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 25.11.2026
+// Last Modified: 23.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -125,7 +125,7 @@ func add(args []string) int {
 	j.checkDomainNotTaken()
 	j.checkForbidden()
 	j.checkSystemDomains()
-	j.checkApexOwnership()
+	j.checkRelatedOwnership()
 	j.getContext()
 	j.checkCommunityLimit()
 	j.checkDomainsLimit()
@@ -334,22 +334,82 @@ func (j *addJob) checkSystemDomains() {
 	}
 }
 
-func (j *addJob) checkApexOwnership() {
-	if !j.isSub {
+// parentDomains are the names above domain, closest first, down to the apex
+func parentDomains(domain, apex string) []string {
+	var out []string
+	for domain != apex {
+		_, rest, ok := strings.Cut(domain, ".")
+		if !ok || !strings.HasSuffix("."+rest, "."+apex) {
+			break
+		}
+		domain = rest
+		out = append(out, domain)
+	}
+	return out
+}
+
+// wwwTwin is the other name in the same caddy block, every domain is served with its www too
+func wwwTwin(domain string) string {
+	if bare, ok := strings.CutPrefix(domain, "www."); ok {
+		return bare
+	}
+	return "www." + domain
+}
+
+// foreignOwner looks for a related name of another user, always is set when permit_subdomain_sharing can't allow it
+func foreignOwner(domain, apex, user string, owners map[string]string) (name string, always bool) {
+	twin := wwwTwin(domain)
+	if o := owners[twin]; o != "" && o != user {
+		return twin, true
+	}
+	for _, p := range parentDomains(domain, apex) {
+		if o := owners[p]; o != "" && o != user {
+			return p, false
+		}
+	}
+	return "", false
+}
+
+func domainOwners(names []string) (map[string]string, error) {
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = "'" + db.Escape(n) + "'"
+	}
+	out, err := db.Plain("SELECT d.domain_url, u.username FROM domains d JOIN users u ON u.id = d.user_id WHERE d.domain_url IN ("+strings.Join(quoted, ", ")+");", "-N", "-B").NoErr().Out()
+	if err != nil {
+		return nil, err
+	}
+	owners := map[string]string{}
+	for _, r := range db.Split(out) {
+		if len(r) == 2 {
+			owners[strings.ToLower(r[0])] = r[1]
+		}
+	}
+	return owners, nil
+}
+
+func (j *addJob) checkRelatedOwnership() {
+	if j.onion {
 		return
 	}
-	existing := ownerOf(j.apex)
-	if existing == "" {
-		j.log("Apex domain " + j.apex + " not found on this server")
-		return
+	domain := strings.ToLower(j.domain)
+	owners, err := domainOwners(append(parentDomains(domain, j.apex), wwwTwin(domain)))
+	if err != nil {
+		j.die("Database query failed")
 	}
-	if existing == j.user {
+	if name, always := foreignOwner(domain, j.apex, j.user, owners); name != "" {
+		switch {
+		case always:
+			j.err("Another user owns " + name + " — cannot add " + j.domain + ", a domain and its www name must belong to the same user.")
+		case j.permitSub == "yes":
+			j.warn("Another user owns " + name + " — adding as separate addon domain")
+		default:
+			j.err("Another user owns " + name + " — cannot add subdomain " + j.domain + " when 'permit_subdomain_sharing' is disabled.")
+		}
+	}
+	if j.isSub && owners[j.apex] == j.user {
 		j.log("User " + j.user + " already owns apex " + j.apex + " — adding subdomain")
 		j.useParent = true
-	} else if j.permitSub == "yes" {
-		j.warn("Another user owns " + j.apex + " — adding as separate addon domain")
-	} else {
-		j.err("Another user owns " + j.apex + " — cannot add subdomain " + j.domain + " when 'permit_subdomain_sharing' is disabled.")
 	}
 }
 
