@@ -294,6 +294,22 @@ func TestSplitAptSecurity(t *testing.T) {
 	}
 }
 
+func TestAptKernelOnlyInUpdates(t *testing.T) {
+	updates := "Inst linux-image-6.8.0-163-generic (6.8.0-163.163 Ubuntu:24.04/noble-updates [amd64])\n" +
+		"Inst linux-image-generic [6.8.0-155.155] (6.8.0-163.163 Ubuntu:24.04/noble-updates [amd64])\n"
+	if _, kernel := splitAptSecurity(updates); len(kernel) != 0 || aptNewerKernel(updates, "6.8.0-155-generic") != "6.8.0-163-generic" {
+		t.Fatalf("regular update: kernel %v newer %q", kernel, aptNewerKernel(updates, "6.8.0-155-generic"))
+	}
+	if v := aptNewerKernel(updates, "6.8.0-163-generic"); v != "" {
+		t.Fatalf("already running: %q", v)
+	}
+	// the second simulation finds the security kernel the newer one hides
+	security := "Inst linux-image-6.8.0-155-generic (6.8.0-155.155 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [amd64])\n"
+	if _, kernel := splitAptSecurity(updates + security + security); strings.Join(kernel, ",") != "linux-image-6.8.0-155-generic" {
+		t.Fatalf("hidden security kernel: %v", kernel)
+	}
+}
+
 func TestWafMonitorDomainsArePartial(t *testing.T) {
 	d := t.TempDir()
 	swap(t, &caddyDomains, d)
@@ -480,7 +496,8 @@ func TestAptSimulateCachedUntilInputsChange(t *testing.T) {
 	runs := 0
 	aptSimRun = func() (string, error) { runs++; return "Inst x [1] (2 Ubuntu:26.04/resolute-security)\n", nil }
 
-	first, second := aptSimulate(), aptSimulate()
+	first, _ := aptSimulate()
+	second, _ := aptSimulate()
 	if runs != 1 || first != second {
 		t.Fatalf("second call should come from the cache, runs=%d %q %q", runs, first, second)
 	}
@@ -498,7 +515,9 @@ func TestAptSimulateFailureNotCached(t *testing.T) {
 	runs := 0
 	aptSimRun = func() (string, error) { runs++; return "", errors.New("locked") }
 	aptSimulate()
-	aptSimulate()
+	if _, err := aptSimulate(); err == nil {
+		t.Fatal("the error must reach the caller, no output isn't no updates")
+	}
 	if runs != 2 {
 		t.Fatalf("a failed run must not be cached, runs=%d", runs)
 	}

@@ -618,22 +618,33 @@ func rblServer() Layer {
 func osUpdates() Layer {
 	l := Layer{ID: "os_updates", Facts: map[string]any{}}
 	var pkgs, kernel []string
+	failed := false
 	switch {
 	case sh.Has("dnf"):
 		// cached metadata first, the dnf-makecache timer keeps it fresh and a refresh on every check goes to the network
 		out, err := sh.LowPrio("dnf", "-q", "-C", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Out()
 		if err != nil {
-			out = sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Str()
+			out, err = sh.LowPrio("dnf", "-q", "updateinfo", "list", "--security").Timeout(90 * time.Second).NoErr().Out()
 		}
+		failed = err != nil
 		pkgs, kernel = splitDnfSecurity(out)
 		l.Facts["reboot_needed"] = sh.Has("needs-restarting") && sh.C("needs-restarting", "-r").Timeout(quick).Quiet().Code() == 1
 	case sh.Has("apt-get"):
 		// full-upgrade and not upgrade, a new kernel is a new package and plain upgrade never installs those
-		out := aptSimulate()
+		out, err := aptSimulate()
+		failed = err != nil
 		pkgs, kernel = splitAptSecurity(out)
+		if v := aptNewerKernel(out, runningKernel()); v != "" && !failed {
+			l.Facts["kernel_available"] = v
+		}
 		l.Facts["reboot_needed"] = conf.Exists("/var/run/reboot-required")
 	default:
 		l.State = stMissing
+		return l
+	}
+	if failed {
+		// no answer isn't the same as no updates
+		l.State = stUnknown
 		return l
 	}
 	l.Facts["security_updates"] = len(pkgs)
@@ -667,11 +678,24 @@ var aptInputs = []string{
 
 // a var so tests don't run apt
 var aptSimRun = func() (string, error) {
-	return sh.LowPrio("apt-get", "-s", "full-upgrade").Timeout(90 * time.Second).NoErr().Out()
+	out, err := sh.LowPrio("apt-get", "-s", "full-upgrade").Timeout(90 * time.Second).NoErr().Out()
+	codename := conf.Get(osRelease, "VERSION_CODENAME")
+	if err != nil || codename == "" {
+		return out, err
+	}
+	// a newer version in -updates hides the security one, so ask for the security repo alone too
+	sec, err := sh.LowPrio("apt-get", "-s", "-t", codename+"-security", "full-upgrade").Timeout(60 * time.Second).NoErr().Out()
+	if err != nil {
+		// fails when the server has no such repo, the first answer still counts
+		return out, nil
+	}
+	return out + "\n" + sec, nil
 }
 
 func aptStamp() string {
 	var b strings.Builder
+	// bump when aptSimRun changes, so output cached by an older opencli isn't used
+	b.WriteString("v2\n")
 	for _, p := range aptInputs {
 		if fi, err := os.Stat(p); err == nil {
 			fmt.Fprintf(&b, "%s %d %d\n", p, fi.ModTime().UnixNano(), fi.Size())
@@ -683,34 +707,57 @@ func aptStamp() string {
 }
 
 // aptSimulate is apt-get -s full-upgrade, which spends about 5s of CPU solving dependencies, so its output is kept until the package lists, dpkg status or apt config change
-func aptSimulate() string {
+func aptSimulate() (string, error) {
 	path := filepath.Join(eolCache, "apt-full-upgrade.txt")
 	stamp := aptStamp()
 	if cached := conf.Read(path); strings.HasPrefix(cached, stamp+"\n") {
-		return strings.TrimPrefix(cached, stamp+"\n")
+		return strings.TrimPrefix(cached, stamp+"\n"), nil
 	}
 	out, err := aptSimRun()
 	if err != nil {
-		return out
+		return out, err
 	}
 	os.MkdirAll(eolCache, 0o755)
 	os.WriteFile(path, []byte(stamp+"\n"+out), 0o644)
-	return out
+	return out, nil
 }
 
 // kernelPkgRe matches kernel packages on Debian, Ubuntu and RHEL-likes, headers and tools are only needed for building so they don't count
 var kernelPkgRe = regexp.MustCompile(`^(linux-image-|linux-modules-|linux-generic|linux-virtual|linux-kvm|linux-aws|linux-azure|linux-gcp|linux-oracle|kernel$|kernel-core$|kernel-modules)`)
 
+// kernelImageRe takes the release off linux-image-6.8.0-163-generic, metapackages have none
+var kernelImageRe = regexp.MustCompile(`^linux-image-(?:unsigned-)?([0-9].*)$`)
+
+// aptNewerKernel is the newest kernel apt offers above the running one, from any repo
+func aptNewerKernel(out, running string) string {
+	best := running
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "Inst" {
+			continue
+		}
+		if m := kernelImageRe.FindStringSubmatch(f[1]); m != nil && running != "" && verCmp(m[1], best) > 0 {
+			best = m[1]
+		}
+	}
+	if best == running {
+		return ""
+	}
+	return best
+}
+
 // splitAptSecurity reads apt-get -s output, Inst lines from a -security pocket, kernel packages apart
 func splitAptSecurity(out string) (pkgs, kernel []string) {
+	seen := map[string]bool{}
 	for _, line := range strings.Split(out, "\n") {
 		if !strings.HasPrefix(line, "Inst ") || !strings.Contains(line, "-security") {
 			continue
 		}
 		f := strings.Fields(line)
-		if len(f) < 2 {
+		if len(f) < 2 || seen[f[1]] {
 			continue
 		}
+		seen[f[1]] = true
 		if kernelPkgRe.MatchString(f[1]) {
 			kernel = append(kernel, f[1])
 		} else {
