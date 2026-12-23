@@ -1118,6 +1118,7 @@ func (r *restoreJob) restoreDomains() {
 				}
 			}
 		}
+		r.restoreWAF(domain)
 		if s := w + "/caddy/suspended/" + domain + ".conf"; restoreRegular(s) {
 			sh.Opencli("domains-suspend", domain).Quiet().Run()
 		}
