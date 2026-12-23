@@ -32,7 +32,12 @@ func TestSignParse(t *testing.T) {
 	}
 	// any changed byte breaks it
 	p := strings.Split(g, ".")
-	for _, bad := range []string{p[0] + "." + p[1] + "x." + p[2], p[0] + "." + p[1] + "." + p[2][:len(p[2])-2] + "AA", "g1.e30.", "", "x." + p[1] + "." + p[2], strings.Repeat("a", 3000)} {
+	// the first character, the last byte of a signature is often 0 already and writing 0 there changes nothing
+	flip := "A"
+	if p[2][0] == 'A' {
+		flip = "B"
+	}
+	for _, bad := range []string{p[0] + "." + p[1] + "x." + p[2], p[0] + "." + p[1] + "." + flip + p[2][1:], "g1.e30.", "", "x." + p[1] + "." + p[2], strings.Repeat("a", 3000)} {
 		if _, err := Parse(bad, now); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
