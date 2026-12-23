@@ -52,6 +52,7 @@ import (
 	"opencli/internal/bandwidth"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/dnsguard"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
@@ -966,6 +967,8 @@ func (r *run) performStartupActions() {
 		r.printf("%s Shared image store permissions set: %s\n", cOK, store)
 	}
 
+	r.guardRootDNS()
+
 	// tc and nft state doesn't survive a reboot, set the plans' port speeds before the sites come back
 	restored := r.restorePortSpeeds()
 
@@ -1017,6 +1020,21 @@ func (r *run) restorePortSpeeds() bool {
 	}
 	r.printf("%s Port speed set for %d accounts.\n", cOK, n)
 	return true
+}
+
+// guardRootDNS sets the nft rules again, they are gone after a reboot and new networks need them too
+func (r *run) guardRootDNS() {
+	hr(r.out)
+	ips, err := dnsguard.Apply()
+	switch {
+	case err != nil:
+		r.fail++
+		r.printf("%s Accounts can reach the DNS server of the system containers: %v\n", cFail, err)
+	case len(ips) == 0:
+		r.printf("%s No system container network with DNS is up yet.\n", cWarn)
+	default:
+		r.printf("%s Accounts can't reach the DNS server of the system containers (%s).\n", cOK, strings.Join(ips, ", "))
+	}
 }
 
 // a podman.socket that hit its trigger limit stays down until someone starts it, the user's panel then fails with "connection refused" on every podman call

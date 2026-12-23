@@ -316,6 +316,10 @@ func sentinel(args []string) int {
 		case arg == "--report":
 			r.emailDailyReport()
 			return 0
+		// for the installer and updates, which don't wait for the next check
+		case arg == "--dns-guard":
+			r.guardRootDNS()
+			return r.fail
 		case strings.HasPrefix(arg, "--action="):
 			action = val()
 		case strings.HasPrefix(arg, "--message="):
@@ -401,6 +405,7 @@ func sentinel(args []string) int {
 		{"check_if_panel_domain_and_ns_resolve_to_server", (*run).checkDNS},
 		{"check_user_containers", (*run).checkUserContainers},
 		{"check_podman_sockets", (*run).checkPodmanSockets},
+		{"guard_root_dns", (*run).guardRootDNS},
 		{"check_ratelimit_hits", (*run).checkRatelimitHits},
 		{"check_mail_queue", (*run).checkMailQueue},
 		{"check_mail_report", (*run).checkMailReport},
