@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 18.12.2026
+// Last Modified: 24.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -49,7 +49,6 @@ import (
 	"syscall"
 	"time"
 
-	"opencli/internal/bandwidth"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnsguard"
@@ -77,6 +76,20 @@ func (rr *restartResults) name(label, name string) {
 	rr.mu.Lock()
 	rr.names = append(rr.names, [2]string{label, name})
 	rr.mu.Unlock()
+}
+
+// failedUsers are the users with a container that didn't start, each once
+func (rr *restartResults) failedUsers() []string {
+	rr.mu.Lock()
+	defer rr.mu.Unlock()
+	var out []string
+	for _, e := range rr.events {
+		f := strings.Split(e, "\t")
+		if len(f) == 4 && f[3] == "failed" && !slices.Contains(out, f[0]) {
+			out = append(out, f[0])
+		}
+	}
+	return out
 }
 
 // restart state the summary is built from
@@ -440,9 +453,10 @@ func (r *run) startContainersForUser(u string, rr *restartResults) {
 	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded)
 }
 
-// on boot blocks while IO pressure or load is high so user starts don't pile up, gives up after 60s
+// on boot blocks while IO pressure or load is high so user starts don't pile up, gives up after 10s
+// the starts themselves keep the load up, so a longer wait only keeps the remaining sites down
 func waitForIOToSettle(cores int) {
-	for waited := 0; waited < 60; waited += 2 {
+	for waited := 0; waited < 10; waited += 2 {
 		io := 0
 		for _, l := range conf.Lines("/proc/pressure/io") {
 			if strings.HasPrefix(l, "some") {
@@ -452,7 +466,7 @@ func waitForIOToSettle(cores int) {
 			}
 		}
 		lf, _ := strconv.ParseFloat(field(conf.Read("/proc/loadavg"), 1), 64)
-		if io < 40 && int(lf) < cores*2 {
+		if io < 40 && int(lf) < cores*4 {
 			return
 		}
 		time.Sleep(2 * time.Second)
@@ -503,7 +517,8 @@ func homeUsers() []string {
 }
 
 // loops root then every non-suspended user starting/recovering dead containers
-func (r *run) restartDeadUserContainers(mode string) restartState {
+// beforeUsers runs once root's containers are started, nil for nothing
+func (r *run) restartDeadUserContainers(mode string, beforeUsers func()) restartState {
 	start := time.Now()
 	rr := &restartResults{}
 
@@ -513,6 +528,9 @@ func (r *run) restartDeadUserContainers(mode string) restartState {
 		rootSkip = "openadmin_ftp"
 	}
 	r.startContainersForSocket("/run/podman/podman.sock", "root", rr, rootSkip)
+	if beforeUsers != nil {
+		beforeUsers()
+	}
 
 	// try opencli user-list --json to get suspended users that we will exclude
 	validJSON := false
@@ -574,6 +592,11 @@ func (r *run) restartDeadUserContainers(mode string) restartState {
 			time.Sleep(startupStagger * time.Second)
 		}
 		wg.Wait()
+		// a port can be taken for a moment by an outgoing connection, without a second try the site stays down until the hourly check
+		for _, u := range rr.failedUsers() {
+			pr.printf("%s: trying the failed containers again\n", u)
+			pr.startContainersForUser(u, rr)
+		}
 	default:
 		jobs := cores * 2
 		pr.printf("%d users to process, running in parallel (max %d jobs, %d cores x2)\n", n, jobs, cores)
@@ -943,8 +966,8 @@ func pinDNSPorts(compose string, hostIPs []string) string {
 	return strings.Join(ls, "\n")
 }
 
+// everything that isn't needed to start containers waits until they are up, the sites are down until then
 func (r *run) performStartupActions() {
-	cause := detectRebootCause()
 	rootTmpDir("/tmp/redis", 0o777)  // for redis
 	rootTmpDir("/tmp/ssh_cm", 0o700) // for ssh connections to slave servers
 	hostIPs := strings.Fields(sh.C("hostname", "-I").Str())
@@ -959,26 +982,31 @@ func (r *run) performStartupActions() {
 		r.skipForUpdate("Containers not started")
 		return
 	}
-	r.updateFTPPasvAddress()
 
 	// a root pull or prune can leave the shared store root-only, users' podman then exits 125 so fix it before they start
-	if store := podman.SharedImageStore(); isDir(store) {
-		podman.FixSharedPerms()
-		r.printf("%s Shared image store permissions set: %s\n", cOK, store)
+	// it goes through every file of the store, root's containers don't need it and start meanwhile
+	store := podman.SharedImageStore()
+	perms := make(chan struct{})
+	go func() {
+		defer close(perms)
+		if isDir(store) {
+			podman.FixSharedPerms()
+		}
+	}()
+	beforeUsers := func() {
+		<-perms
+		if isDir(store) {
+			r.printf("%s Shared image store permissions set: %s\n", cOK, store)
+		}
+		// the networks of root's containers are up now, block them before the accounts start
+		r.guardRootDNS()
 	}
-
-	r.guardRootDNS()
-
-	// tc and nft state doesn't survive a reboot, set the plans' port speeds before the sites come back
-	restored := r.restorePortSpeeds()
 
 	touch(lockFileForUserContainers) // so a cron run during the staged start doesn't sweep all users at once
-	st := r.restartDeadUserContainers("staged")
-	if !restored {
-		// the database wasn't up yet the first time
-		r.restorePortSpeeds()
-	}
+	st := r.restartDeadUserContainers("staged", beforeUsers)
 	touch(lockFileForUserContainers) // starts the hourly window from reboot, so the next cron tick doesn't re-sweep immediately
+
+	r.updateFTPPasvAddress()
 
 	summary := ""
 	if st.rootCount > 0 || st.userTotal > 0 {
@@ -990,36 +1018,12 @@ func (r *run) performStartupActions() {
 		return
 	}
 	msg := "System was rebooted. " + sh.C("uptime").Str() + "\n"
-	if cause != "" {
+	// reads the whole journal and syslog of the previous boot, that can take a minute
+	if cause := detectRebootCause(); cause != "" {
 		msg += cause + "\n"
 	}
 	msg += summary
 	r.writeNotification("warning", "system", "SYSTEM REBOOT!", msg, "")
-}
-
-// restorePortSpeeds is false when there was nothing to go by yet, a failure is reported once and counts as handled
-func (r *run) restorePortSpeeds() bool {
-	if !bandwidth.Supported() {
-		return true
-	}
-	plans := bandwidth.Plans()
-	if len(plans) == 0 {
-		return false
-	}
-	n, failed, err := bandwidth.RestoreAll(plans)
-	if len(failed) > 0 {
-		r.fail++
-		r.printf("%s Port speed could not be set for %d accounts: %s\n", cFail, len(failed), strings.Join(failed, "; "))
-		r.writeNotification("warning", "bandwidth", "Port speed limit not applied for some accounts", "The plan's port speed could not be set after the reboot for: "+strings.Join(failed, "; ")+". The other accounts are limited. Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
-	}
-	if err != nil {
-		r.fail++
-		r.printf("%s Port speed limits could not be set: %v\n", cFail, err)
-		r.writeNotification("warning", "bandwidth", "Port speed limits are not applied", "The plans' port speed could not be set after the reboot: "+err.Error()+". Fix the cause, then run 'opencli plan-apply <plan_id> --all' to set them again.", "")
-		return true
-	}
-	r.printf("%s Port speed set for %d accounts.\n", cOK, n)
-	return true
 }
 
 // guardRootDNS sets the nft rules again, they are gone after a reboot and new networks need them too
@@ -1143,7 +1147,7 @@ func (r *run) checkUserContainers() {
 	defer done()
 	touch(lockFileForUserContainers)
 
-	st := r.restartDeadUserContainers("")
+	st := r.restartDeadUserContainers("", nil)
 	if st.rootCount == 0 && st.userTotal == 0 {
 		r.pass++
 		r.printf("%s No dead user containers found (checked in %ds).\n", cOK, st.elapsed)

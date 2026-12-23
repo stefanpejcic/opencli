@@ -188,31 +188,6 @@ func Plans() map[string]int {
 	return plans
 }
 
-// RestoreAll sets every account's port speed again, for boot when the filters are gone, accounts that fail on their own are skipped and a host failure stops it
-func RestoreAll(plans map[string]int) (int, []string, error) {
-	done := map[int]bool{}
-	var failed []string
-	for name, mbit := range plans {
-		st, err := os.Stat("/home/" + name)
-		if err != nil {
-			continue
-		}
-		sys, ok := st.Sys().(*syscall.Stat_t)
-		if !ok || !Account(int(sys.Uid)) || done[int(sys.Uid)] {
-			continue
-		}
-		done[int(sys.Uid)] = true
-		if err := Apply(int(sys.Uid), mbit); err != nil {
-			if HostError(err) {
-				SetBroken(err.Error())
-				return len(done) - 1 - len(failed), failed, err
-			}
-			failed = append(failed, name+": "+err.Error())
-		}
-	}
-	return len(done) - len(failed), failed, nil
-}
-
 // shaper sets up the ifb with one HTB class at the rate, an existing one keeps its class and counters
 func shaper(dev string, mbit int) error {
 	if out, err := sh.C("ip", "link", "add", dev, "type", "ifb").Combined(); err != nil && !sh.C("ip", "link", "show", dev).Quiet().OK() {
