@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/update/update.go
 // Description: Check if update is available, install updates.
-// Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy [--no-downtime]]
+// Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
 // Last Modified: 18.12.2026
@@ -66,7 +66,7 @@ var (
 	nc     = color.Code("\033[0m")
 )
 
-const usageLine = "opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy [--no-downtime]]"
+const usageLine = "opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]"
 
 func init() {
 	cli.Register(&cli.Command{
@@ -97,7 +97,6 @@ var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"
 
 type updater struct {
 	noRestart  bool
-	noDowntime bool // --caddy only when a second caddy can serve the websites meanwhile
 	force      bool // --force reinstalls the version that already runs
 	beta       bool
 	image      string
@@ -173,7 +172,6 @@ Options:
     --varnish           Update Varnish files in /etc/openpanel/varnish/
     --cron              Update /etc/openpanel/cron and /etc/cron.d/openpanel
     --caddy             Pull a new image for the running caddy container, validate the Caddyfile with it and replace caddy while a second one serves the websites
-                        (with --no-downtime caddy is left alone when there is not enough memory for a second one)
     -h, --help          Show this help message
 
 Examples:
@@ -1446,10 +1444,6 @@ func (u *updater) updateCaddy() bool {
 	defer u.holdContainers()()
 	standbyDone, err := podman.CaddyStandby(image)
 	if err != nil {
-		if u.noDowntime {
-			u.err("Caddy can't be replaced without downtime (" + err.Error() + "), it keeps running the old image")
-			return false
-		}
 		u.info("Websites will be unavailable for a few seconds: " + err.Error())
 	} else {
 		u.info("A second caddy serves the websites while this one is replaced")
@@ -1548,8 +1542,6 @@ func run(args []string) int {
 			u.beta = true
 		case arg == "--no-restart":
 			u.noRestart = true
-		case arg == "--no-downtime":
-			u.noDowntime = true
 		case arg == "-h" || arg == "--help":
 			usage()
 		default:
