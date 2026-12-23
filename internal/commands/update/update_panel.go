@@ -35,6 +35,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/sh"
 )
 
 // hash of the Dockerfile, a different one means the container needs the new image's packages too
@@ -82,9 +83,48 @@ func (u *updater) switchOpenpanel(img string) (switched bool, why string) {
 	if _, err := podman.PanelPodman("cp", tmp+"/openpanel", "openpanel:/openpanel.new"); err != nil {
 		return false, ""
 	}
-	// .old is there already when an earlier switch still waits, pid 1 deletes it after a good switch and puts it back after a bad one
-	if _, err := podman.PanelPodman("exec", "openpanel", "sh", "-c", "chmod 755 /openpanel.new && { [ -e /openpanel.old ] || ln /openpanel /openpanel.old; } && mv -f /openpanel.new /openpanel"); err != nil {
+	// from the host, in the container the panel's user can't write in /
+	out, err := podman.PanelPodman("mount", "openpanel")
+	root := strings.TrimSpace(out)
+	if err != nil || root == "" {
 		return false, ""
 	}
-	return podman.StartNewPanel(count)
+	bin, old := root+"/openpanel", root+"/openpanel.old"
+	if state == "ready" {
+		// nothing waits, so it's a leftover and not the version that runs
+		os.Remove(old)
+	}
+	os.Chmod(bin+".new", 0o755)
+	if _, err := os.Lstat(old); os.IsNotExist(err) {
+		if err := os.Link(bin, old); err != nil {
+			return false, ""
+		}
+	}
+	if err := os.Rename(bin+".new", bin); err != nil {
+		return false, ""
+	}
+	switched, why = podman.StartNewPanel(count)
+	switch {
+	case switched:
+		os.Remove(old)
+	case why == podman.PanelWaiting:
+		settlePanel(old, bin, count)
+	default:
+		// a container restart must not pick up the version that didn't start
+		os.Rename(old, bin)
+	}
+	return switched, why
+}
+
+// settlePanel does the same for a switch that still waits for a restore, in the background because that can take hours
+var settlePanel = func(old, bin, count string) {
+	sh.C("sh", "-c", `old=$1 bin=$2 count=$3 status=$4 wait=${5:-10} i=0
+while [ $i -lt 8640 ] && [ -e "$old" ]; do
+	i=$((i+1)); sleep "$wait"
+	set -- $(podman exec openpanel sh -c "$status" 2>/dev/null)
+	case "$1" in
+	ready) [ "$2" = "$count" ] || rm -f "$old" ;;
+	failed) mv -f "$old" "$bin" ;;
+	esac
+done`, "sh", old, bin, count, "cat "+podman.PanelStatusFile).Quiet().Background()
 }

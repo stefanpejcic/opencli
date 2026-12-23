@@ -1,6 +1,7 @@
 package podman
 
 import (
+	"os"
 	"strings"
 	"time"
 
@@ -9,7 +10,7 @@ import (
 
 const (
 	// written by pid 1 in the container: "<ready|waiting|starting|failed> <number of switches> [reason]", its start time is in the name so one from before a restart doesn't count
-	panelStatusFile = `"/run/openpanel.handover.$(cut -d' ' -f22 /proc/1/stat)"`
+	PanelStatusFile = `"/run/openpanel.handover.$(cut -d' ' -f22 /proc/1/stat)"`
 
 	PanelWaiting = "waiting"
 	PanelFailed  = "failed: "
@@ -29,7 +30,7 @@ func PanelStatus() (state, count string) {
 }
 
 func panelStatusReason() (state, count, reason string) {
-	out, err := PanelPodman("exec", "openpanel", "sh", "-c", "cat "+panelStatusFile)
+	out, err := PanelPodman("exec", "openpanel", "sh", "-c", "cat "+PanelStatusFile)
 	if err != nil {
 		return "", "", ""
 	}
@@ -39,7 +40,7 @@ func panelStatusReason() (state, count, reason string) {
 
 // signalPanel checks and signals in one go, a HUP while the container is only starting would stop it, and after podman kill it isn't started again
 func signalPanel() bool {
-	_, err := PanelPodman("exec", "openpanel", "sh", "-c", "[ -s "+panelStatusFile+" ] && kill -HUP 1")
+	_, err := PanelPodman("exec", "openpanel", "sh", "-c", "[ -s "+PanelStatusFile+" ] && kill -HUP 1")
 	return err == nil
 }
 
@@ -56,6 +57,7 @@ func StartNewPanel(count string) (switched bool, why string) {
 		s, c, reason := panelStatusReason()
 		switch {
 		case s == "ready" && c != count:
+			clearRestartFlag()
 			return true, ""
 		case s == "failed":
 			return false, PanelFailed + reason
@@ -67,6 +69,11 @@ func StartNewPanel(count string) (switched bool, why string) {
 	return false, PanelFailed + "no answer from the container"
 }
 
+// clearRestartFlag drops OpenAdmin's "restart needed" notice, emptied and not deleted since the container mounts the file
+func clearRestartFlag() {
+	_ = os.Truncate("/root/openpanel_restart_needed", 0)
+}
+
 // ReloadPanel makes OpenPanel read its settings again without interrupting users, only panels before 2.0.39 need the container restart
 func ReloadPanel() bool {
 	if state, count := PanelStatus(); state != "" {
@@ -75,7 +82,22 @@ func ReloadPanel() bool {
 		}
 	}
 	_, err := PanelPodman("restart", "openpanel")
+	if err == nil {
+		clearRestartFlag()
+	}
 	return err == nil
+}
+
+// recreatePanel replaces only the panel's container. podman-compose first takes down everything the panel depends on when the compose file
+// was edited, --no-deps or not, so it gets a podman that skips stop and rm: the database and redis keep running.
+const recreatePanel = `w=$(mktemp /root/.podman-XXXXXX) && printf '#!/bin/sh\ncase "$1" in stop|rm) exit 0 ;; esac\nexec podman "$@"\n' > "$w" && chmod 700 "$w" || exit 1
+podman rm -f -t 10 openpanel
+cd /root && podman-compose --podman-path "$w" up -d openpanel
+rm -f "$w"`
+
+// RecreatePanelBackground is for changed mounts and ports, a reload doesn't apply those
+func RecreatePanelBackground() {
+	sh.Bash(recreatePanel).Quiet().Background()
 }
 
 // ReloadPanelBackground is ReloadPanel without waiting for the result

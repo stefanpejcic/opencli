@@ -37,6 +37,9 @@ import (
 )
 
 // Command installs cmd if missing, pkg defaults to cmd, exits like the bash helper when that fails
+// RemoteRsync is run over ssh on a destination server, rsync has to be there too
+const RemoteRsync = `command -v rsync >/dev/null || { if command -v apt-get >/dev/null; then apt-get -o DPkg::Lock::Timeout=300 update -qq; DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq rsync; else dnf install -y -q rsync || yum install -y -q rsync; fi; } >/dev/null 2>&1 </dev/null; command -v rsync >/dev/null`
+
 func Command(cmd string, pkg ...string) {
 	p := cmd
 	if len(pkg) > 0 && pkg[0] != "" {

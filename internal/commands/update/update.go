@@ -45,6 +45,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/completion"
 	"opencli/internal/conf"
 	"opencli/internal/notify"
@@ -54,6 +55,15 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/updatelog"
+)
+
+var (
+	red    = color.Code("\033[0;31m")
+	green  = color.Code("\033[0;32m")
+	yellow = color.Code("\033[1;33m")
+	blue   = color.Code("\033[0;34m")
+	cyan   = color.Code("\033[0;36m")
+	nc     = color.Code("\033[0m")
 )
 
 const usageLine = "opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]"
@@ -81,20 +91,13 @@ const (
 )
 
 // ---------------------- COLOR CODES ---------------------- #
-const (
-	red    = "\033[0;31m"
-	green  = "\033[0;32m"
-	yellow = "\033[1;33m"
-	blue   = "\033[0;34m"
-	cyan   = "\033[0;36m"
-	nc     = "\033[0m" // no color/restart
-)
 
 // var so tests can change it
 var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"
 
 type updater struct {
 	noRestart bool
+	force     bool // --force reinstalls the version that already runs
 	beta      bool
 	image     string
 	imageDone bool
@@ -452,99 +455,38 @@ func latestFromCheck() string {
 	return ojson.Text(v)
 }
 
-// ---------------------- CHECKS IF CUSTOM FILE EXISTS AND RUNS IT ---------------------- #
-
-// https://github.com/stefanpejcic/OpenPanel/issues/984
-func (u *updater) runVersionSpecificScriptsInRange(from, to string) {
-	split := func(v string) (int, int, int) {
-		p := strings.SplitN(v, ".", 3)
-		for len(p) < 3 {
-			p = append(p, "")
-		}
-		return text.Atoi(p[0]), text.Atoi(p[1]), text.Atoi(p[2])
-	}
-	fromMaj, fromMin, fromPat := split(from)
-	toMaj, toMin, toPat := split(to)
-
-	u.info(fmt.Sprintf("Running version-specific scripts from %s to %s", from, to))
-
-	for maj := fromMaj; maj <= toMaj; maj++ {
-		minStart, minEnd := 0, 999
-		if maj == fromMaj {
-			minStart = fromMin
-		}
-		if maj == toMaj {
-			minEnd = toMin
-		}
-		for min := minStart; min <= minEnd; min++ {
-			patStart, patEnd := 0, 999
-			if maj == fromMaj && min == fromMin {
-				patStart = fromPat + 1
-			}
-			if maj == toMaj && min == toMin {
-				patEnd = toPat
-			}
-			for pat := patStart; pat <= patEnd; pat++ {
-				u.runVersionSpecificScript(fmt.Sprintf("%d.%d.%d", maj, min, pat))
-			}
-		}
-	}
-}
-
-func (u *updater) runVersionSpecificScript(version string) {
-	url := "https://raw.githubusercontent.com/stefanpejcic/OpenPanel/refs/heads/main/UPDATES/" + version + "/UPDATE.sh"
-	u.info("Checking for version-specific update script")
-	if !wgetSpider(url) {
-		u.info("[✔] No version-specific script")
-		return
-	}
-	u.info("Downloading and executing version-specific script: " + url)
-	// run from a file with stdin closed: piped into bash, a command in the script that reads stdin (apt-get) ate the rest of it and bash went on mid-line
-	tmp, err := os.CreateTemp("", "tmp.")
-	if err != nil {
-		return
-	}
-	script := tmp.Name()
-	tmp.Close()
-	defer os.Remove(script)
-	if wgetDownload(bgCtx(), url, script, 15*time.Second, 2) != 0 {
-		u.updateError(fmt.Sprintf("Failed to download the %s update script, run it with: wget -O - %s | bash", version, url))
-		return
-	}
-	lf := u.logWriter()
-	c := sh.C("bash", script).Timeout(updateTimeout * time.Second)
-	if lf != nil {
-		c.Stdout(lf).Stderr(lf)
-		defer lf.Close()
-	} else {
-		c.Quiet()
-	}
-	switch code := c.Code(); code {
-	case 0:
-		u.info("[✔] Version-specific script executed successfully")
-	case 124:
-		u.updateError(fmt.Sprintf("The %s update script timed out after %d seconds and its remaining steps did not run, run it again: wget -O - %s | bash", version, updateTimeout, url))
-	default:
-		u.updateError(fmt.Sprintf("The %s update script failed with exit code %d, run it again: wget -O - %s | bash", version, code, url))
-	}
-}
-
 // ---------------------- MAIN UPDATE FUNCTION - THIS IS WHERE MAGIC HAPPENS ---------------------- #
-func (u *updater) runUpdateImmediately(version string) int {
-	logDir := updatelog.Dir
-
-	// 1. preparation, older updates logged podman run lines with the db password readable by everyone
+func (u *updater) startLog(version string) {
+	// older updates logged podman run lines with the db password readable by everyone
 	updatelog.Secure()
-	u.logFile = logDir + "/" + version + ".log"
+	u.logFile = updatelog.Dir + "/" + version + ".log"
 	if isFile(u.logFile) {
-		u.logFile = fmt.Sprintf("%s/%s_%s.log", logDir, version, time.Now().Format("20060102_150405"))
+		u.logFile = fmt.Sprintf("%s/%s_%s.log", updatelog.Dir, version, time.Now().Format("20060102_150405"))
 	}
 	updatelog.Append(u.logFile, "")
+}
+
+func (u *updater) runUpdateImmediately(version string) int {
+	// 1. preparation
+	u.startLog(version)
 
 	// ---------------------- 2. START PROCESS, WRITE NOTIFICATION
 	u.header("Starting update to version " + version)
 	u.info("Update log: " + u.logFile)
 	u.writeNotification("info", "OpenPanel update started", "Started update to version "+version+".", u.logFile)
+
+	scripts, err := versionsBetween(u.localVer, version, u.remoteTags)
+	if err == nil {
+		// before anything changes: once the new version is written nothing else knows which scripts are left
+		err = writePending(mergePending(readPending(), scripts))
+	}
+	if err != nil {
+		u.err(err.Error())
+		notify.DeleteTitle("OpenPanel update started")
+		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel "+version+" was not installed, the server still runs the previous version: "+err.Error()+".", u.logFile)
+		u.log("Update failed!")
+		return 1
+	}
 
 	// ---------------------- 3. DOWNLOAD THE OPENCLI BINARY FROM GITHUB, CHECKED AGAINST SHA256SUMS (must be before the openpanel image update)
 	u.updateOpencli(false)
@@ -631,7 +573,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	u.updateOpenadmin(version, false)
 
 	// ---------------------- 8. RUN VERSION-SPECIFIC FILES IF EXIST
-	u.runVersionSpecificScriptsInRange(u.localVer, version)
+	u.runPendingScripts(version)
 
 	// 9. regenerate logrotate configs, only server-logrotate writes them so fixes never reach existing servers otherwise
 	u.log("Regenerating logrotate configs")
@@ -1254,6 +1196,12 @@ func (u *updater) fetchRelease(base, asset, dest string) int {
 
 // runs the update in a child that doesn't inherit the lock fd, otherwise conmon of containers it starts keeps the lock forever
 func (u *updater) runUpdateLocked(from, to string) int {
+	// every version in between can take its own time, a fixed limit stopped updates over many versions halfway
+	n := len(readPending())
+	if v, err := versionsBetween(from, to, u.remoteTags); err == nil {
+		n += len(v)
+	}
+	limit := updateMaxRuntime + scriptsTime(n)
 	if st, err := os.Stat(updateLock); err == nil {
 		age := int(time.Since(st.ModTime()).Seconds())
 		if age > updateMaxRuntime {
@@ -1262,8 +1210,8 @@ func (u *updater) runUpdateLocked(from, to string) int {
 		}
 	}
 
-	rc := sh.C("flock", "-n", "-o", "-E", "75", updateLock, "timeout", "--foreground", "-k", "60", strconv.Itoa(updateMaxRuntime), sh.Self(), "update").
-		Env("OPENPANEL_UPDATE_FROM="+from, "OPENPANEL_UPDATE_TO="+to, "OPENPANEL_UPDATE_NO_RESTART="+strconv.FormatBool(u.noRestart), "OPENCLI_RAW=1").
+	rc := sh.C("flock", "-n", "-o", "-E", "75", updateLock, "timeout", "--foreground", "-k", "60", strconv.Itoa(limit), sh.Self(), "update").
+		Env("OPENPANEL_UPDATE_FROM="+from, "OPENPANEL_UPDATE_TO="+to, "OPENPANEL_UPDATE_FORCE="+strconv.FormatBool(u.force), "OPENPANEL_UPDATE_NO_RESTART="+strconv.FormatBool(u.noRestart), "OPENCLI_RAW=1").
 		StdinReader(os.Stdin).Code()
 
 	switch rc {
@@ -1274,20 +1222,32 @@ func (u *updater) runUpdateLocked(from, to string) int {
 		}
 		fmt.Println("Please wait for it to complete before retrying.")
 	case 124, 137:
-		u.err(fmt.Sprintf("Update did not finish within %d minutes and was stopped", updateMaxRuntime/60))
+		u.err(fmt.Sprintf("Update did not finish within %d minutes and was stopped, the next opencli update goes on from there", limit/60))
 		notify.DeleteTitle("OpenPanel update started")
-		u.writeNotification("critical", "OpenPanel update failed!", fmt.Sprintf("Update to version %s did not finish within %d minutes and was stopped.", to, updateMaxRuntime/60), "/var/log/openpanel/updates/")
+		u.writeNotification("critical", "OpenPanel update failed!", fmt.Sprintf("Update to version %s did not finish within %d minutes and was stopped, the next opencli update goes on from there.", to, limit/60), "/var/log/openpanel/updates/")
 	}
 	return rc
 }
 
 // Main update check and execution, returns the exit code, 0 also when there was nothing to install
 func (u *updater) checkUpdate(force bool) int {
+	// an earlier update was stopped or some of its scripts failed, that's finished even when automatic updates are off
+	local := strings.TrimSuffix(getLocalVersion(), "-beta")
+	finish := func(rc int) int {
+		if todo, _ := pendingFor(local); len(todo) == 0 {
+			return rc
+		}
+		u.info("Running the update scripts left from an earlier update")
+		u.force = false // only the scripts, not the whole update again
+		return u.runUpdateLocked(local, local)
+	}
+
 	if force {
 		u.info("[!] Forcing update, ignoring autopatch and autoupdate settings")
 	}
 
 	var autopatch, autoupdate string
+	u.force = force
 	if force {
 		autopatch, autoupdate = "on", "on"
 	} else {
@@ -1297,20 +1257,19 @@ func (u *updater) checkUpdate(force bool) int {
 
 	if autopatch != "on" && autoupdate != "on" && !force {
 		u.info("[!] Autopatch and Autoupdate are both disabled. No updates will be installed automatically.")
-		return 0
+		return finish(0)
 	}
 
-	local := strings.TrimSuffix(getLocalVersion(), "-beta")
 	remote := latestFromCheck()
 
 	if remote == "" || remote == "null" {
 		u.info("No update available or unable to check for updates")
-		return 1
+		return finish(1)
 	}
 
 	if compareVersions(local, remote) != -1 && !force {
 		u.info("[✔] No update needed")
-		return 0
+		return finish(0)
 	}
 
 	if !force {
@@ -1321,7 +1280,7 @@ func (u *updater) checkUpdate(force bool) int {
 			} else {
 				u.info("[!] Major version " + remote + " is available, but autoupdate is disabled. Install it with: opencli update --force")
 			}
-			return 0
+			return finish(0)
 		}
 		if version != remote {
 			u.info("[!] Major version " + remote + " is available, but autoupdate is disabled. Installing minor version " + version)
@@ -1331,7 +1290,7 @@ func (u *updater) checkUpdate(force bool) int {
 
 	if isVersionSkipped(remote) {
 		u.info("[!] Version " + remote + " is skipped due to skip_versions configuration")
-		return 0
+		return finish(0)
 	}
 
 	u.info("Update available and will be automatically installed")
@@ -1515,7 +1474,8 @@ func (u *updater) updateCron() bool {
 		return false
 	}
 	// same as the installer: root-owned 0600, cron picks up the change on its own
-	if !sh.C("install", "-m", "600", "-o", "root", "-g", "root", "/etc/openpanel/cron", "/etc/cron.d/openpanel").OK() {
+	// from the downloaded copy, the OpenPanel container can write /etc/openpanel and root must not install what it put there
+	if !sh.C("install", "-m", "600", "-o", "root", "-g", "root", u.configSrc+"/cron", "/etc/cron.d/openpanel").OK() {
 		u.err("Failed to update /etc/cron.d/openpanel")
 		return false
 	}
@@ -1536,6 +1496,9 @@ func (u *updater) holdContainers() func() {
 // ---------------------- RUNS CHECK OR STARTS UPDATE ---------------------- #
 func run(args []string) int {
 	u := &updater{out: os.Stdout, errw: os.Stderr}
+	// started from a systemd unit, podman would keep the containers recreated here in it and they'd be killed when it ends
+	os.Unsetenv("INVOCATION_ID")
+	os.Unsetenv("NOTIFY_SOCKET")
 
 	// re-entered by runUpdateLocked while it holds the lock
 	if to := os.Getenv("OPENPANEL_UPDATE_TO"); to != "" {
@@ -1550,8 +1513,13 @@ func run(args []string) int {
 		os.Unsetenv("OPENPANEL_UPDATE_FROM")
 		os.Unsetenv("OPENPANEL_UPDATE_TO")
 		os.Unsetenv("OPENPANEL_UPDATE_NO_RESTART")
+		force := os.Getenv("OPENPANEL_UPDATE_FORCE") == "true"
+		os.Unsetenv("OPENPANEL_UPDATE_FORCE")
 		// sentinel skips its checks from here on, but one that already started may still be starting containers
 		podman.WaitForSentinel(2*time.Minute, func() { u.info("Waiting for sentinel to finish its container check") })
+		if u.localVer == to && !force {
+			return u.finishScripts(to)
+		}
 		return u.runUpdateImmediately(to)
 	}
 

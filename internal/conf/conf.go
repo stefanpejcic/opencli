@@ -199,6 +199,50 @@ func ModuleEnabled(name string) bool {
 	return false
 }
 
+// SetModule adds a module to enabled_modules in openpanel.config or removes it, the list is kept inside its quotes. False means nothing changed
+func SetModule(name string, on bool) bool {
+	changed := false
+	SedFile(Panel, func(lines []string) []string {
+		for i, l := range lines {
+			v, ok := strings.CutPrefix(l, "enabled_modules=")
+			if !ok {
+				continue
+			}
+			if n := "enabled_modules=" + setModule(v, name, on); n != l {
+				lines[i], changed = n, true
+			}
+		}
+		return lines
+	})
+	return changed
+}
+
+// setModule edits the list itself, a value with nothing to change comes back as it was unless a module stands outside the quotes
+func setModule(v, name string, on bool) string {
+	var mods []string
+	has := false
+	for _, m := range strings.Split(StripQuotes(v), ",") {
+		m = strings.TrimSpace(m)
+		if m == name {
+			if !on || has {
+				continue
+			}
+			has = true
+		}
+		if m != "" {
+			mods = append(mods, m)
+		}
+	}
+	if on && !has {
+		mods = append(mods, name)
+	}
+	out := strings.Join(mods, ",")
+	if strings.ContainsAny(v, `"'`) {
+		out = `"` + out + `"`
+	}
+	return out
+}
+
 // WriteFileKeep writes content like sed -i does: a new file renamed over the old one with the same mode and owner, skip when unchanged and lazy is set
 func WriteFileKeep(path, content string, lazy bool) error {
 	old, err := os.ReadFile(path)

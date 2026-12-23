@@ -61,10 +61,32 @@ func setupBg(args []string) int {
 			return 1
 		}
 		sh.C("podman", "exec", container, "chown", "-R", uid+":"+uid, "/var/mail/"+domain+"/"+user).Timeout(300 * time.Second).Quiet().Run()
+		suWaitOwner(user+"@"+domain, uid)
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
 	}
 	return 0
+}
+
+// suForceReload makes the mailserver see the accounts file as changed, its change detector compares these checksums
+const suForceReload = `sed -i -E 's|^[0-9a-f]+( +/tmp/docker-mailserver/postfix-accounts\.cf)$|0\1|' /tmp/docker-mailserver-config-chksum`
+
+// suWaitOwner checks that dovecot delivers as the account's user. A mailserver that is still starting can read the accounts file before the
+// uid is in it and takes the file with the uid as already applied, every mail to that mailbox then fails.
+func suWaitOwner(address, uid string) {
+	for i := 1; i <= 12; i++ {
+		time.Sleep(5 * time.Second)
+		out, err := sh.C("podman", "exec", container, "doveadm", "user", "-f", "uid", address).Quiet().Out()
+		if err != nil {
+			continue
+		}
+		if strings.TrimSpace(out) == uid {
+			return
+		}
+		if i%4 == 0 {
+			sh.C("podman", "exec", container, "sh", "-c", suForceReload).Quiet().Run()
+		}
+	}
 }
 
 // drops a setup guide straight into the new mailbox with doveadm, nothing goes out over smtp

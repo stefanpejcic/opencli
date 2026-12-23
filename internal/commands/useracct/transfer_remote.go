@@ -29,6 +29,8 @@
 
 package useracct
 
+import "strings"
+
 // heredoc bodies from the old script, kept as is since they run on the destination, ´ stands for a backtick
 const trCopyUser = `
 export CONTEXT="$CONTEXT"
@@ -42,26 +44,15 @@ user_exists() {
     id "\$1" &>/dev/null
 }
 
-get_used_uids() {
-    getent passwd | cut -d: -f3
-}
-
-# Find a free UID >= 1002 and not in use
+# first id free as a UID and as a GID, the account must never land in another account's group: that one's sites are group-writable
 find_free_uid() {
-    used_uids=\$(get_used_uids)
+    used=\$({ getent passwd | cut -d: -f3; getent group | awk -F: -v g="\$CONTEXT" '\$1!=g {print \$3}'; } | sort -u)
     uid=\$1
-    while echo "\$used_uids" | grep -qw "\$uid"; do
+    while echo "\$used" | grep -qx "\$uid"; do
         uid=\$((uid + 1))
     done
     echo "\$uid"
 }
-
-# add groups
-cut -d: -f1,3 "\$USER_GROUP" | while IFS=: read -r group gid; do
-    if ! getent group "\$group" > /dev/null; then
-        groupadd -g "\$gid" "\$group"
-    fi
-done
 
 # create the UID map file
 > "\$UID_MAP_FILE"
@@ -79,8 +70,11 @@ while IFS=: read -r user uid gid comment home shell; do
             CHOWN_HOMEDIR=true
         fi
 
+        old_gid=\$gid
+        getent group "\$user" > /dev/null || groupadd -g "\$free_uid" "\$user"
+        gid=\$(getent group "\$user" | cut -d: -f3)
         useradd -u "\$free_uid" -g "\$gid" -c "\$comment" -d "\$home" -s "\$shell" "\$user"
-        echo "\$user:\$uid:\$free_uid:\$gid:\$home" >> "\$UID_MAP_FILE"
+        echo "\$user:\$uid:\$free_uid:\$gid:\$old_gid:\$home" >> "\$UID_MAP_FILE"
 
         if [[ "\$CHOWN_HOMEDIR" == "true" && -d "\$home" ]]; then
             echo "Changing ownership of home directory \$home to \$user"
@@ -226,19 +220,57 @@ grep -qF "zone \"$domain\"" /etc/bind/named.conf.local || \
 echo 'zone "$domain" IN { type master; file "/etc/bind/zones/$domain.zone"; };' >> /etc/bind/named.conf.local
 `
 
+// remoteUp starts what isn't running yet. podman-compose up on running services recreates them when the compose file was edited since,
+// that dropped every site on the destination
+func remoteUp(dir string, services ...string) string {
+	s := "cd " + dir + " && { "
+	for _, c := range services {
+		name, svc, _ := strings.Cut(c, ":")
+		s += `[ "$(podman inspect ` + name + ` --format '{{.State.Status}}' 2>/dev/null)" = running ] || podman start ` + name + ` >/dev/null 2>&1 || { podman rm -f --depend ` + name + `; podman-compose up -d --no-deps ` + svc + "; } >/dev/null 2>&1; "
+	}
+	return s + "}; "
+}
+
+// trPorts gives the account free ports where the ones it came with belong to another account there, its domain would show that one's
+// site. Ports it already had there from an earlier move stay. One at a time, bulk moves run two at once. Prints "old new" per change.
+const trPorts = `exec 9>/run/lock/openpanel-transfer-ports; flock -w 60 9
+home=${TR_HOME:-/home}; env="$home/$CONTEXT/.env"; prev="${TR_RUN:-/run}/openpanel_ports_$CONTEXT"
+[ -f "$env" ] || exit 0
+list() { sed -nE '/PGADMIN_PORT/d; s/^#?([A-Z_]+_PORT)="?([0-9.]+:)?([0-9]{4,5}):[0-9]+.*/\1 \3/p' "$@" 2>/dev/null; }
+taken=" $(for f in "$home"/*/.env; do [ "$f" = "$env" ] || list "$f"; done | awk '{print $2}' | tr '\n' ' ') "
+top=$(echo $taken $(list "$env" | awk '{print $2}') 32768 | tr ' ' '\n' | sort -n | tail -1)
+pgrep -u "$CONTEXT" conmon >/dev/null 2>&1 || taken="$taken$(ss -ltnH 2>/dev/null | awk '{sub(/.*:/, "", $4); printf "%s ", $4}')"
+first=""
+while read -r var port; do
+    new=$port
+    had=$(list "$prev" | awk -v v="$var" '$1==v {print $2; exit}')
+    if [ -n "$had" ] && [[ "$taken" != *" $had "* ]]; then
+        new=$had
+    elif [[ "$taken" == *" $port "* ]]; then
+        while top=$((top + 1)); [[ "$taken" == *" $top "* ]]; do :; done
+        new=$top
+    fi
+    [ "$new" = "$port" ] && continue
+    first="$first;/^#?${var}=/s/([\":])$port:/\1@$new@:/"
+    echo "$port $new"
+done < <(list "$env")
+[ -n "$first" ] && sed -i -E "${first#;};s/@([0-9]+)@/\1/" "$env"
+rm -f "$prev"
+`
+
 const trFTP = `
 set -e
 context="$CONTEXT"
 
 # starts the FTP server if not actually running, checked by real state (not just podman ps, which misses a container wedged mid-transition) so a stuck one gets force-removed and recreated instead of no-op'd over by compose-up
-FTP_STATE=\$(podman inspect openadmin_ftp --format '{{.State.Status}}' 2>/dev/null)
+FTP_STATE=\$(podman inspect openadmin_ftp --format '{{.State.Status}}' 2>/dev/null || true)
 if [ "\$FTP_STATE" != "running" ]; then
     if [ -n "\$FTP_STATE" ] && [ "\$FTP_STATE" != "exited" ] && [ "\$FTP_STATE" != "stopped" ]; then
         podman kill openadmin_ftp >/dev/null 2>&1
         podman rm -f openadmin_ftp >/dev/null 2>&1
         podman rm -f --storage openadmin_ftp >/dev/null 2>&1
     fi
-    cd /root && timeout 30 podman-compose up -d openadmin_ftp >/dev/null 2>&1
+    cd /root && timeout 180 podman-compose up -d openadmin_ftp >/dev/null 2>&1 || true
     sleep 2
 fi
 

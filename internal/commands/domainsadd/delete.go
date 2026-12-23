@@ -43,6 +43,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domlog"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -308,9 +309,10 @@ func (j *delJob) deleteCaddyFiles() {
 	os.Remove("/etc/openpanel/caddy/suspended_domains/" + j.domain + ".conf")
 	if podman.IsRunning("caddy") {
 		j.log("Caddy is running, reloading configuration")
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload ").Quiet().Background()
+		// waited for: until it's done Caddy still writes to the domain's log
+		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload ").Timeout(90 * time.Second).Quiet().Run()
 	}
-	os.RemoveAll("/var/log/caddy/domlogs/" + j.domain)
+	domlog.Remove(j.domain)
 	os.Remove("/var/log/caddy/stats/" + j.user + "/" + j.domain + ".html")
 	waflog.Purge(j.domain)
 	os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + j.domain)

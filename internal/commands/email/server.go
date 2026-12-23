@@ -32,6 +32,7 @@ package email
 import (
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,6 +42,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/ojson"
@@ -298,7 +300,7 @@ func srvStatus() {
 		if err != nil {
 			st = "down"
 		}
-		fmt.Printf("Container: %s (not responding)\n", st)
+		fmt.Printf("Container: %s\n", color.Red(st+" (not responding)"))
 		return
 	}
 	// uptime
@@ -412,24 +414,12 @@ func srvService(action, name, typ, realName string) {
 
 func srvEnableEmails() {
 	srvSection("CHECKING ENABLED MODULES")
-	v, _ := conf.Raw(conf.Panel, "enabled_modules")
-	if i := strings.Index(v, "="); i >= 0 {
-		v = v[:i]
-	}
-	if strings.Contains(v, "emails") {
+	if conf.ModuleEnabled("emails") {
 		fmt.Println("'emails' module is already in enabled modules.")
 		return
 	}
-	newModules := v + ",emails"
 	fmt.Println("'emails' module is not enabled. Enabling..")
-	conf.SedFile(conf.Panel, func(lines []string) []string {
-		for i, l := range lines {
-			if strings.HasPrefix(l, "enabled_modules=") {
-				lines[i] = "enabled_modules=" + newModules
-			}
-		}
-		return lines
-	})
+	conf.SetModule("emails", true)
 	fmt.Println("Reloading OpenPanel to enable email pages..")
 	if podman.IsRunning("openpanel") {
 		podman.ReloadPanel()
@@ -509,6 +499,11 @@ func srvHasLine(file, prefix string) bool {
 	return false
 }
 
+// srvUnresolvedHosts is true while compose.yml still has the ${VAR:+alt} values podman-compose passes on as text, webmail can't log in with those
+func srvUnresolvedHosts(compose string) bool {
+	return strings.Contains(compose, "ROUNDCUBEMAIL_DEFAULT_HOST=${OVERRIDE_HOSTNAME:+")
+}
+
 func srvComposeKeys(host, port, smtpHost, smtpPort string) {
 	if !conf.IsFile(srvCompose) {
 		return
@@ -530,6 +525,28 @@ func srvComposeKeys(host, port, smtpHost, smtpPort string) {
 	}
 }
 
+// srvPublicIP is the server's public IPv4, or the address it reaches the internet from when the lookup doesn't answer
+func srvPublicIP() string {
+	client := &http.Client{Timeout: 3 * time.Second}
+	for _, u := range []string{"https://ip.openpanel.com", "https://ifconfig.me/ip"} {
+		resp, err := client.Get(u)
+		if err != nil {
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
+		resp.Body.Close()
+		if ip := net.ParseIP(strings.TrimSpace(string(b))); ip != nil && ip.To4() != nil {
+			return ip.String()
+		}
+	}
+	c, err := net.Dial("udp4", "1.1.1.1:53")
+	if err != nil {
+		return ""
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).IP.String()
+}
+
 func srvSetSSL() {
 	cur, _ := sh.Opencli("domain").Out()
 	if cur == srvDefaultDom || (srvIPRe.MatchString(cur) && !srvPrivRe.MatchString(cur)) {
@@ -544,11 +561,15 @@ func srvSetSSL() {
 		srvSedLine(srvEnv, "SRS_DOMAINNAME", "", true)
 		// podman-compose doesn't interpolate ${VAR:+alt} conditionals like docker compose does, so hardcode the resolved roundcube values in the compose file too
 		srvComposeKeys("mailserver", "", "mailserver", "")
+		wm.PinHost(srvCompose, "", "")
 	} else {
 		fmt.Println("Configuring mailserver for TLS/SSL authentication with domain")
 		hc, ok := hostcert.Find(cur)
 		if !ok {
 			fmt.Printf("WARNING: SSL files don’t exist for domain %s, will not be configured for mailserver!\n", cur)
+			if srvUnresolvedHosts(conf.Read(srvCompose)) {
+				srvComposeKeys("mailserver", "", "mailserver", "")
+			}
 			return
 		}
 		cert, key := hc.CertFile, hc.KeyFile
@@ -580,6 +601,7 @@ func srvSetSSL() {
 			}
 		}
 		srvComposeKeys("ssl://"+cur, "993", "ssl://"+cur, "465")
+		wm.PinHost(srvCompose, cur, srvPublicIP())
 	}
 	// new containers resolve the mail hostname through this file
 	sh.Opencli("docker-hosts").Quiet().Run()
@@ -635,6 +657,8 @@ func srvConfirmClean() {
 			fmt.Println("Installation aborted.")
 			cli.Exit(1)
 		}
+		// running containers would stay on the deleted folders, compose up leaves them as they are
+		sh.C("podman", "rm", "-f", "-t", "10", "--ignore", "openadmin_mailserver", "openadmin_roundcube", "openadmin_golub").Timeout(60 * time.Second).Quiet().Run()
 		srvEmptyDir(target)
 	}
 }
@@ -731,6 +755,11 @@ func srvInstall() {
 
 	// https://github.com/stefanpejcic/OpenPanel/discussions/1186
 	os.MkdirAll(mailDir+"/docker-data/dms/config/", 0o755)
+	if err := keepRoundcubeDB(); err != nil {
+		fmt.Printf("Warning: %v\n", err)
+	}
+	// the running agent's sandbox was set up without this folder and has it read-only, its socket starts it again
+	sh.C("systemctl", "stop", "openpanel-fsagent-system.service").Quiet().Run()
 	if err := os.Rename(mailDir+"/dovecot.cf", mailDir+"/docker-data/dms/config/dovecot.cf"); err != nil {
 		cli.Errf("mv: cannot stat '%s/dovecot.cf': No such file or directory", mailDir)
 	}
@@ -759,6 +788,7 @@ func srvInstall() {
 	if srvStart() {
 		// domains added before the mailserver have no DKIM key yet
 		sh.Opencli("email-server", "dkim").Quiet().Background()
+		srvMasterLogin()
 	}
 
 	// apply CSF port changes after all mailserver networks have been created
@@ -766,6 +796,18 @@ func srvInstall() {
 		srvSection("RELOADING FIREWALL")
 		srvRun(sh.C("csf", "-r"))
 	}
+}
+
+// srvMasterLogin makes the master user webmail logins from OpenPanel use, the panel makes it only when it starts
+func srvMasterLogin() {
+	key, err := keyFile(dovecotKey)
+	for i := 0; err == nil && i < 15; i++ {
+		if ensureDovecotMaster(key) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	fmt.Println("Warning: webmail logins from OpenPanel are not ready, restart OpenPanel once the mail server runs: podman restart openpanel")
 }
 
 // srvOwner is `echo "$out" | awk -F "Owner of 'X': " '{print $2}'`, the separator is a regex

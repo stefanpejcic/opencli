@@ -39,6 +39,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/grant"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
@@ -216,6 +217,7 @@ func (s *suspendCtx) renameInDB() {
 		scan, _ := redis.CLI("--scan", "--pattern", "session:"+s.userID+":*").Out()
 		sessions = countLines(scan)
 		redis.DropUserSessions(s.userID)
+		grant.RevokeLogins(s.username)
 	}
 	sentinelBg("--action=user_status", "--title=User account suspended", fmt.Sprintf("--message=User account '%s' has been suspended. %d session(s) terminated.", s.username, sessions))
 }

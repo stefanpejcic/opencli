@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/requirement"
@@ -337,15 +338,15 @@ WantedBy=multi-user.target
 
 func status() {
 	if sh.C("pgrep", "-u", "_imunify", "-f", "php -S 127.0.0.1:9000").NoOut().OK() {
-		fmt.Println("Imunify GUI is running.")
+		fmt.Println("Imunify GUI is " + color.Green("running") + ".")
 		sh.C("pgrep", "-u", "_imunify", "-fa", "php -S 127.0.0.1:9000").Run()
 	} else {
-		fmt.Println("Imunify GUI is not running.")
+		fmt.Println("Imunify GUI is " + color.Red("not running") + ".")
 	}
 	if sh.C("systemctl", "is-active", "--quiet", "imunify-gui-panel").NoErr().OK() {
-		fmt.Println("Imunify GUI for the user panel is running.")
+		fmt.Println("Imunify GUI for the user panel is " + color.Green("running") + ".")
 	} else {
-		fmt.Println("Imunify GUI for the user panel is not running.")
+		fmt.Println("Imunify GUI for the user panel is " + color.Red("not running") + ".")
 	}
 }
 

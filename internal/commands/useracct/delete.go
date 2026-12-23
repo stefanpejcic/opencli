@@ -46,6 +46,8 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domlog"
+	"opencli/internal/grant"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -194,6 +196,7 @@ func (j *delJob) deleteFromDB() {
 
 	// 3. terminate redis sessions
 	redis.DropUserSessions(j.userID)
+	grant.RevokeLogins(j.username)
 	redis.DropUserCache(j.userID, j.username)
 	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
 	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")
@@ -214,8 +217,6 @@ func (j *delJob) deleteFromDB() {
 		paths = append(paths,
 			"/etc/openpanel/caddy/domains/"+d+".conf",
 			"/etc/openpanel/caddy/suspended_domains/"+d+".conf",
-			"/var/log/caddy/domlogs/"+d,
-			"/etc/openpanel/caddy/ssl/custom/"+d,
 			"/etc/bind/zones/"+d+".zone",
 		)
 		named := "/etc/bind/named.conf.local"
@@ -249,8 +250,15 @@ func (j *delJob) deleteFromDB() {
 	for _, p := range paths {
 		os.RemoveAll(p)
 	}
-	// reload webserver and dns
-	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().Background()
+	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
+	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
+	domlog.Remove(strings.Split(urls, ",")...)
+	// same for custom certs, a reload that read the old config fails without them
+	for _, d := range strings.Split(urls, ",") {
+		if d != "" {
+			os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
+		}
+	}
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Background()
 }
 
@@ -428,6 +436,7 @@ func (j *delJob) deleteSystemUser() {
 	ctx := j.context
 	uid := sysUID(ctx)
 
+	fsAgent(ctx, false)
 	// stop the user's systemd and podman first, with linger on they'd keep /run/user/<uid> alive
 	sh.C("loginctl", "disable-linger", ctx).NoErr().Run()
 	if text.IsInt(uid) {

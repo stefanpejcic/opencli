@@ -4,7 +4,7 @@
 // Usage: opencli license [key|verify|info|delete|<LICENSE_KEY>] [--json] [--no-restart]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 10.12.2026
+// Last Modified: 21.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -45,10 +45,17 @@ import (
 
 	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+)
+
+var (
+	green = color.Code("\033[0;32m")
+	red   = color.Code("\033[0;31m")
+	reset = color.Code("\033[0m")
 )
 
 func init() {
@@ -64,9 +71,6 @@ const (
 	whmcsURL    = "https://api.openpanel.com/enterprise/index.php"
 	composeFile = "/root/docker-compose.yml"
 	service     = "openpanel"
-	green       = "\033[0;32m"
-	red         = "\033[0;31m"
-	reset       = "\033[0m"
 )
 
 var emailModules = []string{
@@ -247,8 +251,8 @@ func field(resp, name string) string {
 
 // manageVolumes adds or removes the enterprise mounts in the compose file and reports whether it changed it
 func (l *lic) manageVolumes(enable bool) bool {
+	// /root/.ssh used to be mounted too, nothing in the panel reads it and it handed root's keys to the container
 	vols := []string{
-		"/root/.ssh/:/root/.ssh/:ro",
 		"/usr/local/mail/openmail/:/usr/local/mail/openmail/",
 		"/etc/openpanel/openpanel/conf/knowledge_base_articles.json:/etc/openpanel/openpanel/conf/knowledge_base_articles.json:ro",
 	}
@@ -316,7 +320,7 @@ func (l *lic) restartServices(volumesChanged bool) {
 			return
 		}
 		if sh.C("podman", "ps", "-q", "-f", "name=openpanel").Str() != "" {
-			sh.Bash("cd /root && podman-compose down openpanel && podman-compose up -d openpanel").Quiet().Background()
+			podman.RecreatePanelBackground()
 		}
 	}
 	if l.noRestart {

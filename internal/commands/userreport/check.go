@@ -39,10 +39,20 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+)
+
+var (
+	ckRed    = color.Code("\033[0;31m")
+	ckGreen  = color.Code("\033[0;32m")
+	ckYellow = color.Code("\033[1;33m")
+	ckBlue   = color.Code("\033[0;34m")
+	ckCyan   = color.Code("\033[0;36m")
+	ckNC     = color.Code("\033[0m")
 )
 
 func init() {
@@ -53,15 +63,6 @@ func init() {
 		Run:   userCheck,
 	})
 }
-
-const (
-	ckRed    = `\033[0;31m`
-	ckGreen  = `\033[0;32m`
-	ckYellow = `\033[1;33m`
-	ckBlue   = `\033[0;34m`
-	ckCyan   = `\033[0;36m`
-	ckNC     = `\033[0m`
-)
 
 type checker struct {
 	context              string

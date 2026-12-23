@@ -338,7 +338,10 @@ func restore(args []string) int {
 		cpA(d, "/var/log/caddy/stats/")
 	}
 	r.log("Reloading services ...")
-	sh.C("podman-compose", "up", "-d", "openpanel", "bind9", "caddy").Dir("/root").Timeout(30 * time.Second).Quiet().Run()
+	// only what isn't running, podman-compose up recreates running ones when the compose file was edited since and drops every site
+	podman.EnsureRunning("openpanel", "/root", "openpanel", 30)
+	podman.EnsureRunning("openpanel_dns", "/root", "bind9", 30)
+	podman.EnsureRunning("caddy", "/root", "caddy", 30)
 	sh.C("podman", "exec", "caddy", "caddy", "reload").Quiet().Run()
 	r.log("Recalculating quotas ...")
 	sh.Opencli("user-quota", "--update", r.username).Quiet().Run()
@@ -1155,8 +1158,8 @@ func (r *restoreJob) restoreDomains() {
 		}
 	}
 
+	podman.EnsureRunning("openpanel_dns", "/root", "bind9", 30)
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Run()
-	sh.C("podman-compose", "up", "-d", "bind9").Dir("/root").Timeout(30 * time.Second).Quiet().Run()
 
 	// Sites table
 	sites := w + "/db/sites.sql"
@@ -1546,6 +1549,7 @@ func (r *restoreJob) restoreDocker() {
 		if uid := statUID("/home/" + r.context); uid != "" {
 			// context resolution is dynamic based on /home/$CONTEXT's owner uid, nothing to register anymore, just make sure the user's rootless podman.socket is enabled and running (mirrors user-add)
 			sh.C("loginctl", "enable-linger", r.context).Quiet().Run()
+			fsAgent(r.context, true)
 			// enable-linger doesn't block until the user's systemd instance is actually up, and `systemctl --user` fails before user@<uid>.service is active, so wait for it first
 			for w := 0; w < 30; w++ {
 				if sh.C("systemctl", "is-active", "user@"+uid+".service").Quiet().OK() {

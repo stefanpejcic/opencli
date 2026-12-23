@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/grant"
 	"opencli/internal/passwd"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
@@ -115,6 +116,7 @@ func password(args []string) int {
 	scan, _ := redis.CLI("--scan", "--pattern", "session:"+userID+":*").Out()
 	sessionCount := countLines(scan)
 	redis.DropUserSessions(userID)
+	grant.RevokeLogins(username)
 	// MCP tokens go too, API JWTs die on their own with the old password
 	mcpOut, _ := db.Cmd("SELECT COUNT(*) FROM mcp_tokens WHERE user_id="+userID+"; DELETE FROM mcp_tokens WHERE user_id="+userID+";", "-N", "-s").NoErr().Out()
 	mcp := strings.SplitN(mcpOut, "\n", 2)[0]

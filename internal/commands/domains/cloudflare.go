@@ -43,8 +43,15 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
+)
+
+var (
+	cfRed   = color.Code("\033[1;31m")
+	cfGreen = color.Code("\033[1;32m")
+	cfNC    = color.Code("\033[0m")
 )
 
 func init() {
@@ -57,9 +64,6 @@ func init() {
 }
 
 const (
-	cfRed         = "\033[1;31m"
-	cfGreen       = "\033[1;32m"
-	cfNC          = "\033[0m"
 	cfTemplateDir = "/etc/openpanel/caddy/templates"
 	cfOutput      = cfTemplateDir + "/cloudflare.only"
 	cfDomainDir   = "/etc/openpanel/caddy/domains"

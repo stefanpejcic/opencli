@@ -44,14 +44,15 @@ import (
 	"time"
 	"unsafe"
 
+	"opencli/internal/color"
 	"opencli/internal/db"
 	"opencli/internal/sh"
 )
 
-const (
-	colGreen = "\033[0;32m"
-	colRed   = "\033[0;31m"
-	colReset = "\033[0m"
+var (
+	colGreen = color.Code("\033[0;32m")
+	colRed   = color.Code("\033[0;31m")
+	colReset = color.Code("\033[0m")
 )
 
 // sentinelBg is `nohup opencli sentinel ... &`

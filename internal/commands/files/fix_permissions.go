@@ -154,6 +154,12 @@ func fixApply(username, path string, verbose bool) int {
 	filesOK := fixChmodWalk(root, directory, false, 0o664, verbose)
 	foldersOK := fixChmodWalk(root, directory, true, 0o775, verbose)
 	ftpOK := fixFTP(username, uid)
+	if path == "" {
+		// the whole account: also what OpenPanel edits outside the docroot, it writes as the account now
+		if n, err := strconv.Atoi(uid); err == nil && n > 0 {
+			ownerOK = fixRootOwned(context, n) && ownerOK
+		}
+	}
 
 	if ownerOK && filesOK && foldersOK && ftpOK {
 		fmt.Println("Permissions applied successfully to " + fake)
@@ -300,4 +306,45 @@ func fixFTP(user, uid string) bool {
 		return true
 	}
 	return tenantfs.HomeForFTP(user)
+}
+
+// fixRootOwned gives the account the root-owned files opencli made where OpenPanel writes as the account (vhosts, trash index,
+// snuffleupagus rules, resource usage), only uid 0 ones so container subuids keep theirs; backup.env is not in these places and stays root
+func fixRootOwned(context string, uid int) bool {
+	home := "/home/" + context
+	ok := true
+	for _, dir := range []string{
+		home + "/docker-data/volumes/" + context + "_webserver_data/_data",
+		home + "/.local/share/Trash",
+		home + "/snuffleupagus",
+	} {
+		r, err := os.OpenRoot(dir)
+		if err != nil {
+			continue // not there for this account
+		}
+		walkErr := fs.WalkDir(r.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if st, err := r.Lstat(p); err == nil {
+				if sys, isStat := st.Sys().(*syscall.Stat_t); isStat && sys.Uid == 0 && r.Lchown(p, uid, uid) != nil {
+					ok = false
+				}
+			}
+			return nil
+		})
+		r.Close()
+		if walkErr != nil {
+			ok = false
+		}
+	}
+	if r, err := os.OpenRoot(home); err == nil {
+		if st, err := r.Lstat("resource_usage.txt"); err == nil && st.Mode().IsRegular() {
+			if sys, isStat := st.Sys().(*syscall.Stat_t); isStat && sys.Uid == 0 && r.Lchown("resource_usage.txt", uid, uid) != nil {
+				ok = false
+			}
+		}
+		r.Close()
+	}
+	return ok
 }

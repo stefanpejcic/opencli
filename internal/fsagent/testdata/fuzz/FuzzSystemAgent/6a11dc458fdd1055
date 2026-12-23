@@ -1,0 +1,6 @@
+go test fuzz v1
+string("chmod")
+string(".")
+string("\x13\xf7\xd0 \xdd")
+int(577)
+uint32(2739)

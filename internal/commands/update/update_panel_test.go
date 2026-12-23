@@ -31,6 +31,7 @@ package update
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,9 @@ import (
 )
 
 func TestSwitchOpenpanel(t *testing.T) {
+	origSettle, settled := settlePanel, false
+	settlePanel = func(old, bin, count string) { settled = true }
+	defer func() { settlePanel = origSettle }()
 	origPodman, origWait, origHold := podman.PanelPodman, podman.PanelSwitchWait, podman.PanelHoldWait
 	defer func() {
 		podman.PanelPodman, podman.PanelSwitchWait, podman.PanelHoldWait = origPodman, origWait, origHold
@@ -61,6 +65,11 @@ func TestSwitchOpenpanel(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			status, killed, removed := c.status, false, false
+			settled = false
+			root := t.TempDir()
+			os.WriteFile(root+"/openpanel", []byte("running"), 0o755)
+			// left from a switch that ended while nobody looked
+			os.WriteFile(root+"/openpanel.old", []byte("stale"), 0o755)
 			podman.PanelPodman = func(args ...string) (string, error) {
 				switch all := strings.Join(args, " "); {
 				case strings.HasPrefix(all, "exec openpanel sh -c cat "):
@@ -72,6 +81,10 @@ func TestSwitchOpenpanel(t *testing.T) {
 					return c.imgLabel, nil
 				case strings.HasPrefix(all, "container inspect"):
 					return c.ctrLabel, nil
+				case args[0] == "cp" && args[2] == "openpanel:/openpanel.new":
+					os.WriteFile(root+"/openpanel.new", []byte("new"), 0o644)
+				case all == "mount openpanel":
+					return root + "\n", nil
 				case args[0] == "create":
 					return "tmpid", nil
 				case all == "rm -f tmpid":
@@ -84,6 +97,20 @@ func TestSwitchOpenpanel(t *testing.T) {
 			switched, why := (&updater{}).switchOpenpanel("openpanel/openpanel:2.0.40")
 			if switched != c.switched || why != c.why || killed != c.killed || removed != c.killed {
 				t.Fatalf("switched=%v why=%q killed=%v removed=%v", switched, why, killed, removed)
+			}
+			if !c.killed {
+				return
+			}
+			bin, _ := os.ReadFile(root + "/openpanel")
+			old, _ := os.ReadFile(root + "/openpanel.old")
+			wantBin, wantOld := "new", ""
+			if strings.HasPrefix(c.why, podman.PanelFailed) {
+				wantBin = "running"
+			} else if c.why == podman.PanelWaiting {
+				wantOld = "running"
+			}
+			if string(bin) != wantBin || string(old) != wantOld || settled != (wantOld != "") {
+				t.Fatalf("bin=%q old=%q settled=%v", bin, old, settled)
 			}
 		})
 	}

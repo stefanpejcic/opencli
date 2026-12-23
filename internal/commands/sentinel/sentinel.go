@@ -42,9 +42,17 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
+)
+
+var (
+	cOK   = color.Code("\033[32m") + "[✔]" + color.Code("\033[0m")
+	cWarn = color.Code("\033[38;5;214m") + "[!]" + color.Code("\033[0m")
+	cFail = color.Code("\033[31m") + "[✘]" + color.Code("\033[0m")
+	cArr  = color.Code("\033[33m") + "[→]" + color.Code("\033[0m")
 )
 
 const usageLine = "opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]"
@@ -92,13 +100,6 @@ const (
 	blockIPMinutes    = 60
 	streakRuns        = 2 // consecutive over-threshold runs needed before load/cpu/ram alert, so short spikes don't page the admin
 	ipCacheFile       = "/tmp/public.ipv4"
-)
-
-const (
-	cOK   = "\033[32m[✔]\033[0m"
-	cWarn = "\033[38;5;214m[!]\033[0m"
-	cFail = "\033[31m[✘]\033[0m"
-	cArr  = "\033[33m[→]\033[0m"
 )
 
 var (

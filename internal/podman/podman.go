@@ -149,6 +149,13 @@ func EnsureRunning(container, composeDir, service string, timeout int) bool {
 	if state == "running" {
 		return true
 	}
+	// a stopped container is started as it is: compose up recreated it whenever the compose file had changed since, in
+	// /root that took the whole timeout and the container was gone when the fallback start came (the first ftp-add failed)
+	if state == "exited" || state == "stopped" || state == "created" {
+		if sh.C("podman", "start", container).Timeout(time.Duration(timeout)*time.Second).Quiet().Run() == nil && IsRunning(container) {
+			return true
+		}
+	}
 	if state != "" && state != "exited" && state != "stopped" {
 		sh.Quiet("podman", "kill", container)
 		sh.Quiet("podman", "rm", "-f", container)

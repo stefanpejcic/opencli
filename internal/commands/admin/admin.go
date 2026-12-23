@@ -36,12 +36,19 @@ import (
 	"strings"
 
 	"opencli/internal/cli"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
 	"opencli/internal/sh"
 	"opencli/internal/text"
+)
+
+var (
+	green = color.Code("\033[0;32m")
+	red   = color.Code("\033[0;31m")
+	reset = color.Code("\033[0m")
 )
 
 func init() {
@@ -54,10 +61,6 @@ func init() {
 }
 
 const (
-	green = "\033[0;32m"
-	red   = "\033[0;31m"
-	reset = "\033[0m"
-
 	errorLog       = "/var/log/openpanel/admin/error.log"
 	accessLog      = "/var/log/openpanel/admin/access.log"
 	apiLog         = "/var/log/openpanel/admin/api.log"
@@ -511,7 +514,12 @@ func admin(args []string) int {
 		validateName(a(2), "New Username")
 		rename(a(1), a(2))
 	case "list":
-		fmt.Println(sq("SELECT username, role, is_active FROM user;"))
+		for _, l := range strings.Split(sq("SELECT username, role, is_active FROM user;"), "\n") {
+			if strings.HasSuffix(l, "|0") {
+				l = color.Red(l)
+			}
+			fmt.Println(l)
+		}
 	case "update":
 		if !updateReseller(args[1:]) {
 			return 1

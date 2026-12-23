@@ -43,8 +43,10 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/broker"
 	"opencli/internal/cli"
 	"opencli/internal/cluster"
+	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
 )
@@ -396,7 +398,7 @@ var specialCommands = [][3]string{
 }
 
 func generateCommands(query string) int {
-	const green, reset = "\033[0;32m", "\033[0m"
+	green, reset := color.Code("\033[0;32m"), color.Code("\033[0m")
 	if st, err := os.Stat(scriptsDir); err != nil || !st.IsDir() {
 		fmt.Fprintf(os.Stderr, "Error: Scripts directory '%s' not found.\n", scriptsDir)
 		return 1
@@ -450,6 +452,12 @@ func generateCommands(query string) int {
 }
 
 func run(args []string) int {
+	// in the OpenPanel container opencli only forwards to the broker on the host, a container from an older compose without the broker mount still runs it here
+	if sock := os.Getenv(broker.EnvVar); sock != "" {
+		if _, err := os.Stat(path.Dir(sock)); err == nil {
+			return broker.Client(sock, args)
+		}
+	}
 	if os.Geteuid() != 0 {
 		fmt.Fprintln(os.Stderr, "OpenCLI scripts must be run as root user.")
 		return 1

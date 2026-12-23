@@ -1,7 +1,7 @@
 // ##############################################################################
-// Script Name: internal/commands/general/weakpass.go
+// Script Name: internal/commands/general/password_breach_check.go
 // Description: Checks a password from stdin against Have I Been Pwned, exit 1 when it was in a breach.
-// Usage: opencli weakpass [--update]
+// Usage: opencli password_breach_check
 // Author: Stefan Pejcic
 // Created: 22.11.2026
 // Last Modified: 21.12.2026
@@ -38,18 +38,26 @@ import (
 	"opencli/internal/passwd"
 )
 
-// replaces lib/weakpass.sh, OpenPanel runs it inside its container with OPENCLI_RAW=1
+// named like the password_breach_check setting, OpenPanel calls it through the broker
 func init() {
 	cli.Register(&cli.Command{
-		Name:   "weakpass",
+		Name:   "password_breach_check",
 		Desc:   "Checks a password from stdin against Have I Been Pwned, exit 1 when it was in a breach.",
-		Usage:  "opencli weakpass [--update]",
+		Usage:  "opencli password_breach_check",
 		Hidden: true,
-		Run:    weakpass,
+		Run:    passwordBreachCheck,
+	})
+	// the name before 2.0.39, an OpenPanel container that isn't updated yet still calls it
+	cli.Register(&cli.Command{
+		Name:   "weakpass",
+		Desc:   "Old name of opencli password_breach_check.",
+		Usage:  "opencli weakpass",
+		Hidden: true,
+		Run:    passwordBreachCheck,
 	})
 }
 
-func weakpass(args []string) int {
+func passwordBreachCheck(args []string) int {
 	// --update used to fetch the list, older panels still call it
 	if len(args) > 0 && args[0] == "--update" {
 		return 0
