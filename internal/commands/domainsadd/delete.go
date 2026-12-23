@@ -296,6 +296,9 @@ func (j *delJob) deleteCaddyFiles() {
 	j.log("Removing domain from the proxy")
 	os.Remove("/etc/openpanel/caddy/domains/" + j.domain + ".conf")
 	os.Remove("/etc/openpanel/caddy/suspended_domains/" + j.domain + ".conf")
+	if bare, ok := strings.CutPrefix(j.domain, "www."); ok {
+		setWWW(bare, true)
+	}
 	if podman.IsRunning("caddy") {
 		j.log("Caddy is running, reloading configuration")
 		// waited for: until it's done Caddy still writes to the domain's log

@@ -747,7 +747,7 @@ func (t *transferJob) rsyncFiles() {
 		if owner == "" {
 			// add domain on remote
 			lf, _ := os.OpenFile(t.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-			err := t.ssh("opencli domains-add " + domain + " " + t.username + " --docroot " + docroot + " --php_version " + php + " --skip_caddy --skip_vhost --skip_containers --skip_dns --keep-permissions").Stdin("").Stdout(lf).Stderr(lf).Run()
+			err := t.ssh("opencli domains-add " + domain + " " + t.username + " --docroot " + docroot + " --php_version " + php + " --skip_caddy --skip_vhost --skip_containers --skip_dns --keep-permissions --with-www").Stdin("").Stdout(lf).Stderr(lf).Run()
 			lf.Close()
 			if err != nil {
 				t.log("[✘] ERROR: Failed to import domain " + domain)
@@ -803,6 +803,8 @@ func (t *transferJob) rsyncFiles() {
 			}
 		}
 	}
+	// the caddy files are copied as they are, a domain and its www name in both would stop caddy there
+	t.ssh("opencli domains-add-bg www-pairs").Stdin("").Quiet().Run()
 	t.ssh(remoteUp("/root", "openpanel_dns:bind9") + "podman exec openpanel_dns rndc reconfig >/dev/null 2>&1").Run()
 	if t.live {
 		sh.C("podman", "exec", "caddy", "caddy", "reload").Quiet().Run()

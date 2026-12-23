@@ -1082,7 +1082,7 @@ func (r *restoreJob) restoreDomains() {
 		}
 		lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
 		// domains-add writes the Caddy file itself, the archive's copy could carry any directive
-		err := sh.Opencli("domains-add", domain, r.username, "--docroot", docroot, "--php_version", php, "--skip_vhost", "--skip_containers", "--skip_dns", "--skip-sentinel", "--keep-permissions").Stdout(lf).Stderr(lf).Run()
+		err := sh.Opencli("domains-add", domain, r.username, "--docroot", docroot, "--php_version", php, "--skip_vhost", "--skip_containers", "--skip_dns", "--skip-sentinel", "--keep-permissions", "--with-www").Stdout(lf).Stderr(lf).Run()
 		lf.Close()
 		if err != nil {
 			r.warn("opencli domains-add failed for '" + domain + "' — skipping assets.")

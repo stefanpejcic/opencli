@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domainsadd/add.go
 // Description: Add a domain name for user.
-// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
+// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
 // Last Modified: 23.12.2026
@@ -53,7 +53,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-add",
 		Desc:  "Add a domain name for user.",
-		Usage: "opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]",
+		Usage: "opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]",
 		Run:   add,
 	})
 }
@@ -82,7 +82,9 @@ type addJob struct {
 
 	debug                                                   bool
 	skipVhost, skipCaddy, skipDNS, skipContainers, skipNote bool
-	keepPerms                                               bool
+	keepPerms, withWWW                                      bool
+
+	undo func()
 }
 
 var addErrMu sync.Mutex
@@ -95,12 +97,20 @@ func (j *addJob) log(msg string) {
 	}
 }
 
+func (j *addJob) rollback() {
+	if j.undo != nil {
+		j.undo()
+	}
+}
+
 func (j *addJob) die(msg string) {
+	j.rollback()
 	fmt.Fprintln(os.Stderr, "FATAL ERROR: "+msg)
 	cli.Exit(1)
 }
 
 func (j *addJob) err(msg string) {
+	j.rollback()
 	fmt.Fprintln(os.Stderr, "ERROR: "+msg)
 	cli.Exit(1)
 }
@@ -122,6 +132,7 @@ func add(args []string) int {
 	j.validateDomainFormat()
 	j.detectApexOrOnion()
 	j.readConfigFile()
+	lockAdds()
 	j.checkDomainNotTaken()
 	j.checkForbidden()
 	j.checkSystemDomains()
@@ -136,7 +147,10 @@ func add(args []string) int {
 	j.getServerIP()
 	j.getWebServer()
 
+	j.writeCaddyFile()
 	j.insertDomain()
+	j.undo = nil
+	unlockAdds()
 	j.clearOldDefaultAddress()
 
 	j.makeDocrootDirs()
@@ -152,7 +166,7 @@ func add(args []string) int {
 
 func (j *addJob) parseArgs(args []string) {
 	if len(args) < 2 {
-		fmt.Println("Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot /var/www/html/...] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_dns] [--skip_containers] [--skip-sentinel] [--keep-permissions] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY] [--debug]")
+		fmt.Println("Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot /var/www/html/...] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_dns] [--skip_containers] [--skip-sentinel] [--keep-permissions] [--with-www] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY] [--debug]")
 		cli.Exit(1)
 	}
 	j.domain, j.user = args[0], args[1]
@@ -174,6 +188,8 @@ func (j *addJob) parseArgs(args []string) {
 			j.skipContainers = true
 		case "--keep-permissions":
 			j.keepPerms = true
+		case "--with-www":
+			j.withWWW = true
 		case "--docroot", "--php_version", "--hs_ed25519_public_key", "--hs_ed25519_secret_key":
 			v := ""
 			if len(rest) > 1 {
@@ -328,7 +344,7 @@ func (j *addJob) checkForbidden() {
 
 func (j *addJob) checkSystemDomains() {
 	j.log("Checking domain against system domains")
-	re, err := regexp.Compile(`(?m)^\s*` + j.domain + `\s*\{`)
+	re, err := regexp.Compile(`(?m)^\s*(www\.)?` + regexp.QuoteMeta(j.domain) + `\s*\{`)
 	if err == nil && re.MatchString(conf.Read(conf.Caddyfile)) {
 		j.err(j.domain + " is already configured in Caddy.")
 	}
@@ -406,6 +422,13 @@ func (j *addJob) checkRelatedOwnership() {
 		default:
 			j.err("Another user owns " + name + " — cannot add subdomain " + j.domain + " when 'permit_subdomain_sharing' is disabled.")
 		}
+	}
+	// restore and transfer bring pairs from before this was refused, checkCaddy splits those between the two files
+	if twin := wwwTwin(domain); owners[twin] != "" && !j.withWWW {
+		if strings.HasPrefix(domain, "www.") {
+			j.err(j.domain + " already works, " + twin + " includes its www name.")
+		}
+		j.err(twin + " is already added. Delete it first, " + j.domain + " includes its www name.")
 	}
 	if j.isSub && owners[j.apex] == j.user {
 		j.log("User " + j.user + " already owns apex " + j.apex + " — adding subdomain")

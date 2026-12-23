@@ -677,6 +677,13 @@ func showUsage() {
 }
 
 func (s *state) checkDomainNotAddedByUser() {
+	// a user's example.com is served with its www name, so www.example.com can't be the hostname too
+	if bare, ok := strings.CutPrefix(s.newHostname, "www."); ok {
+		if out, _ := sh.Opencli("domains-whoowns", bare).Out(); strings.Contains(out, "Owner of ") {
+			fmt.Printf("ERROR: %s is already used by the domain %s of an OpenPanel account.\n", s.newHostname, bare)
+			cli.Exit(1)
+		}
+	}
 	out, _ := sh.Opencli("domains-whoowns", s.newHostname).Out()
 	if strings.Contains(out, "not found in the database.") {
 		const cfg = "/etc/openpanel/openpanel/conf/domain_restriction.txt"

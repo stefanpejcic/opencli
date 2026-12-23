@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domainsadd/add_tasks.go
 // Description: Background steps of domains-add (caddy, dns, vhost, mail, tor).
-// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
+// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
 // Last Modified: 16.12.2026
@@ -248,11 +248,11 @@ func bindInBlock(confPath, header, ip string) {
 	conf.WriteFileKeep(confPath, strings.Join(out, "\n")+"\n", false)
 }
 
-func (j *addJob) caddyTask(t addTask) {
-	if j.skipCaddy {
-		t.log("Skipping Caddy config (--skip_caddy)")
+func (j *addJob) writeCaddyFile() {
+	if j.skipCaddy || j.onion {
 		return
 	}
+	t := addTask{j, "caddy"}
 	logsDir := "/var/log/caddy/domlogs/" + j.domain
 	wafDir := "/var/log/caddy/coraza_waf"
 	if os.MkdirAll(logsDir, 0o755) == nil {
@@ -308,6 +308,17 @@ func (j *addJob) caddyTask(t addTask) {
 
 	// varnish routing is skipped on purpose, bash only set VARNISH in another subshell so it was always false here
 
+	j.checkCaddy(domainsFile)
+}
+
+func (j *addJob) caddyTask(t addTask) {
+	if j.skipCaddy {
+		t.log("Skipping Caddy config (--skip_caddy)")
+		return
+	}
+	if !conf.IsFile("/etc/openpanel/caddy/domains/" + j.domain + ".conf") {
+		return
+	}
 	if podman.IsRunning("caddy") {
 		t.log("Reloading Caddy")
 		if sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().OK() {
@@ -321,6 +332,9 @@ func (j *addJob) caddyTask(t addTask) {
 	}
 	// mail.<domain> gets its own certificate once its DNS points here, the cron run picks it up later if it doesn't yet (OpenPanel#1432)
 	sh.Opencli("email-sni", "sync", "--domain="+j.domain, "--quiet").Quiet().Background()
+	if p := mailParent(j.domain); p != "" {
+		sh.Opencli("email-sni", "sync", "--domain="+p, "--quiet").Quiet().Background()
+	}
 }
 
 // ---------------------------------------------------------------- dns

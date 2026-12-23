@@ -78,6 +78,7 @@ func TestEscalationsRefused(t *testing.T) {
 		{"domains-ssl", "example.com", "custom", "/var/www/html/../../etc/shadow", "/var/www/html/k"},
 		{"domains-add", "example.com", "alice", "--docroot", "/etc"},
 		{"domains-add", "example.com", "alice", "--skip_dns"},
+		{"domains-add", "example.com", "alice", "--with-www"},
 		{"domains-add", "-x", "alice"},
 		{"domains-docroot", "example.com", "update", "/var/www/html/a/../../../../etc"},
 		{"files-fix_permissions", "alice", "../bob"}, {"files-fix_permissions", "alice", "/etc"},
