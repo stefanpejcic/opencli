@@ -876,7 +876,7 @@ func (j *addJob) configureEnvironment() {
 	}
 
 	chownName(home+"/sockets", j.username)
-	os.Chmod(home+"/sockets/", 0o777)
+	tenantfs.LockSockets(j.username)
 
 	mycnf := "[client]\nuser=root\npassword=" + rootPw + "\n"
 	// percona's image looks for the socket in /var/lib/mysql, the mysql tools need the shared one, same as OpenPanel sets when switching to percona

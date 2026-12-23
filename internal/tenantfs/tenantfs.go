@@ -540,6 +540,15 @@ func HomeForFTP(ctx string) bool {
 	return ok
 }
 
+// LockSockets lets only the account rename or replace the folders in its sockets folder, services write into those and not next to them
+func LockSockets(ctx string) bool {
+	return lockSockets("/home/" + ctx + "/sockets")
+}
+
+func lockSockets(dir string) bool {
+	return chmodNoFollow(dir, func(m fs.FileMode) fs.FileMode { return m &^ 0o022 })
+}
+
 // LockDockerData makes docker-data 0750 with the account's group, vsftpd enters an FTP folder as the FTP user so other accounts' FTP users can't follow a symlink into it
 func LockDockerData(ctx string) bool {
 	home := "/home/" + ctx

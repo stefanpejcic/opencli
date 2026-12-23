@@ -710,6 +710,9 @@ func (t *transferJob) rsyncFiles() {
 		t.log("[WARNING] UID mapping file not found for " + ctx)
 	}
 
+	// accounts made before 2.0.41 bring a sockets folder every local user can write to
+	t.ssh("find /home/" + t.context + "/sockets -maxdepth 0 -type d -exec chmod go-w {} +").Quiet().Run()
+
 	// the final pass only copies files again, the domains below were imported by the first one
 	if t.finalSync {
 		return

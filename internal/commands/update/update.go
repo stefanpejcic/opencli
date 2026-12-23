@@ -1403,6 +1403,11 @@ func (u *updater) updatePhpmyadmin() bool {
 	return u.refreshRunningContainer("phpmyadmin")
 }
 
+// caddyAdminPending is true when the compose file moved caddy's admin API to a socket and the running container doesn't have that yet
+func caddyAdminPending(compose, env string) bool {
+	return strings.Contains(compose, "CADDY_ADMIN=") && !strings.Contains(env, "CADDY_ADMIN=")
+}
+
 // pulls the same caddy tag, validates the Caddyfile with it and only then recreates, so a failed pull or rejected config keeps the old caddy running
 func (u *updater) updateCaddy() bool {
 	running := strings.Split(sh.C("podman", "ps", "--format", "{{.Names}}").Stderr(u.errw).Str(), "\n")
@@ -1423,7 +1428,8 @@ func (u *updater) updateCaddy() bool {
 		return false
 	}
 	newID := sh.C("podman", "image", "inspect", "--format", "{{.Id}}", image).NoErr().Str()
-	if oldID != "" && oldID == newID {
+	sameImage := oldID != "" && oldID == newID
+	if sameImage && !caddyAdminPending(conf.Read("/root/docker-compose.yml"), sh.C("podman", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", "caddy").NoErr().Str()) {
 		u.info("[✔] caddy already runs the newest " + image)
 		return true
 	}
@@ -1462,7 +1468,7 @@ func (u *updater) updateCaddy() bool {
 		v := text.Field(sh.C("podman", "exec", "caddy", "caddy", "version").Stderr(u.errw).Str(), 1)
 		u.info("[✔] caddy now runs " + v + " from " + image)
 		// drop the old image so its CVEs don't stay on disk, ignored when something else still uses it
-		if oldID != "" {
+		if oldID != "" && !sameImage {
 			sh.C("podman", "rmi", oldID).Quiet().Run()
 		}
 		return true
