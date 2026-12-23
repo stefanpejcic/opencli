@@ -133,7 +133,7 @@ func updatePlugins() bool {
 			continue
 		}
 		name := strings.TrimSuffix(filepath.Base(dir), "-plugin")
-		if sh.C("git", "-C", dir, "pull", "--quiet").Run() == nil {
+		if pullRules(dir) {
 			fmt.Println("- Updated plugin " + name)
 		} else {
 			fmt.Println("- Failed to update plugin " + name)
@@ -238,7 +238,7 @@ func updateRules() int {
 		sh.C("git", "checkout", "--", orig).NoErr().Run()
 	}
 	fmt.Println("Updating OWASP CRS..")
-	pulled := sh.C("git", "pull", "--quiet").Run() == nil
+	pulled := pullRules(crsDir)
 	keepDisabledRulesets()
 	patchCRSSetup()
 	if pulled {

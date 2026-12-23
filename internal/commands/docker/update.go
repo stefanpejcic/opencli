@@ -1101,6 +1101,12 @@ func (u *updState) recreate(j updJob) bool {
 	oldImage := ""
 	if caddy {
 		oldImage = podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()
+		if done, err := podman.CaddyStandby(u.imageID(store, image)); err != nil {
+			u.log("  websites will be unavailable for a few seconds: " + err.Error())
+		} else {
+			u.log("  a second caddy serves the websites while this one is replaced")
+			defer done()
+		}
 	}
 	if mail {
 		oldImage = podman.Ctx(ctx, "inspect", "-f", "{{.Image}}", cname).NoErr().Str()

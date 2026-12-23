@@ -54,7 +54,8 @@ func CaddyValidate(image string) (string, error) {
 func CaddyResponds(wait time.Duration) bool {
 	c := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	for end := time.Now().Add(wait); ; time.Sleep(time.Second) {
-		if IsRunning("caddy") {
+		// while a second caddy serves the websites the answer could be from that one
+		if IsRunning("caddy") && (State(caddyStandby) != "running" || caddyListens("caddy")) {
 			if resp, err := c.Get("http://127.0.0.1/check"); err == nil {
 				resp.Body.Close()
 				return true
