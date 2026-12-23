@@ -96,17 +96,17 @@ const (
 var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"
 
 type updater struct {
-	noRestart  bool
-	force      bool // --force reinstalls the version that already runs
-	beta       bool
-	image      string
-	imageDone  bool
-	logFile    string
-	errors     []string
-	out, errw  io.Writer
-	configTmp  string
-	configSrc  string
-	localVer   string
+	noRestart bool
+	force     bool // --force reinstalls the version that already runs
+	beta      bool
+	image     string
+	imageDone bool
+	logFile   string
+	errors    []string
+	out, errw io.Writer
+	configTmp string
+	configSrc string
+	localVer  string
 }
 
 // ---------------------- LOGGING FUNCTIONS ---------------------- #
