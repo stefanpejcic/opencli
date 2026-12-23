@@ -50,6 +50,12 @@ func bgRun(args []string) int {
 				return 0
 			}
 		}
+	case "pma-port":
+		// the update runs this too and doesn't wait for a certificate
+		if cli.Arg(args, 1) == "--no-wait" {
+			pmaCertWait = 0
+		}
+		return syncPMAPort()
 	case "mail-restart":
 		dir := "/usr/local/mail/openmail/"
 		if conf.IsDir(dir) && sh.C("podman-compose", "down").Dir(dir).OK() {

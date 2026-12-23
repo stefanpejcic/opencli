@@ -60,7 +60,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:   "domain-bg",
 		Desc:   "Internal helper for domain.",
-		Usage:  "opencli domain-bg <cert-wait|mail-restart> ARGS...",
+		Usage:  "opencli domain-bg <cert-wait|mail-restart|pma-port> ARGS...",
 		Hidden: true,
 		Run:    bgRun,
 	})
@@ -652,6 +652,8 @@ func (s *state) updateDomain(args []string) int {
 	if !s.restartServices(args) {
 		return 1
 	}
+	// closes http://IP:8888 once https://<domain>:2053 works, opens it again without a domain
+	sh.Opencli("domain-bg", "pma-port").Quiet().Background()
 	s.configureMailserver()
 	s.updateAdminSMTPServer()
 	// users with base_hosts_file get the new domain from here, the rest still from /etc/hosts
