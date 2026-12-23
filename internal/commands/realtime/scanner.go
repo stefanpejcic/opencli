@@ -173,10 +173,37 @@ func (clamavScanner) scan(t []target, ext extSet) ([]hit, int, error) {
 	// without the events flag every scan leaves two podman lines in the service's journal, and conmon warns about every list it can't send in one piece
 	out, err := sh.C("podman", "--events-backend=none", "--log-level=error", "exec", "-i", clamContainer, "clamdscan", "--fdpass", "--infected", "--no-summary", "--file-list=/dev/stdin").
 		Stdin(strings.Join(files, "\n") + "\n").Timeout(30 * time.Minute).Combined()
-	if sh.Code(err) >= 2 {
-		return nil, len(files), fmt.Errorf("clamdscan: %s", firstLine(out, err))
+	if code := sh.Code(err); code >= 2 {
+		gone, bad := clamGone(out)
+		if code != 2 || gone == 0 || bad != "" {
+			if bad == "" {
+				bad = firstLine(out, err)
+			}
+			return nil, len(files), fmt.Errorf("clamdscan: %s", bad)
+		}
+		return parseClam(out), len(files) - gone, nil
 	}
 	return parseClam(out), len(files), nil
+}
+
+const clamNoAccess = "ERROR: Can't access file "
+
+// clamGone counts the files that were deleted after the list was made, clamdscan exits with 2 for each of them but still scans the rest. bad is the first line that is a real problem, like a file that is there and can't be read.
+func clamGone(out string) (gone int, bad string) {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" || strings.HasSuffix(line, " FOUND") {
+			continue
+		}
+		if path, ok := strings.CutPrefix(line, clamNoAccess); ok {
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				gone++
+				continue
+			}
+		}
+		return gone, strings.TrimSpace(line)
+	}
+	return gone, ""
 }
 
 // parseClam reads "path: Signature FOUND" lines

@@ -137,6 +137,33 @@ func TestParseClam(t *testing.T) {
 	}
 }
 
+func TestClamGone(t *testing.T) {
+	dir := t.TempDir()
+	there := filepath.Join(dir, "there.php")
+	os.WriteFile(there, []byte("x"), 0o644)
+	lost := "ERROR: Can't access file " + filepath.Join(dir, "gone.php") + "\n"
+	noAccess := "ERROR: Can't access file " + there
+	found := "/home/a/x.php: Php.Webshell.Generic-1 FOUND\n"
+	for _, c := range []struct {
+		name, out string
+		gone      int
+		bad       string
+	}{
+		{"deleted file next to a hit", lost + found, 1, ""},
+		{"two deleted files", lost + lost, 2, ""},
+		{"file that is there", lost + noAccess + "\n" + found, 1, noAccess},
+		{"clamd is down", "ERROR: Could not connect to clamd on LocalSocket\n", 0, "ERROR: Could not connect to clamd on LocalSocket"},
+		{"no output", "", 0, ""},
+	} {
+		if gone, bad := clamGone(c.out); gone != c.gone || bad != c.bad {
+			t.Errorf("%s: got %d, %q", c.name, gone, bad)
+		}
+	}
+	if got := parseClam(lost + found); !reflect.DeepEqual(got, []hit{{"/home/a/x.php", "Php.Webshell.Generic-1"}}) {
+		t.Errorf("the hit next to a deleted file is lost: %v", got)
+	}
+}
+
 func TestParseMaldet(t *testing.T) {
 	text := "HOST:      server\nSCAN ID:   251130-1200.12345\nPATH:      list\nFILE HIT LIST:\n{HEX}php.cmdshell.unclassed.365 : /home/a/x.php\n{MD5}EICAR.TEST.3.62 : /home/a/e.com => /usr/local/maldetect/quarantine/e.com.1234\n===\n"
 	want := []hit{{"/home/a/x.php", "{HEX}php.cmdshell.unclassed.365"}, {"/home/a/e.com", "{MD5}EICAR.TEST.3.62"}}

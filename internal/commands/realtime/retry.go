@@ -31,6 +31,7 @@ package realtime
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -119,6 +120,17 @@ func (r *retries) due(now time.Time) []target {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].path < out[j].path })
 	return out
+}
+
+// dropGone forgets files that were deleted while they waited, so they aren't counted as waiting
+func (r *retries) dropGone() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for path := range r.items {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			delete(r.items, path)
+		}
+	}
 }
 
 // done forgets paths that were scanned, also when the scan came from a new change and not from a retry

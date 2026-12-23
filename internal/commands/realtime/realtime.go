@@ -655,7 +655,9 @@ func daemon() int {
 			st.LastError = stamp() + " " + err.Error()
 			fmt.Println("ERROR: " + err.Error())
 			cur = nil
-			gaveUp := retry.failed(batch, time.Now())
+			// deleted during the scan, there is nothing to try again
+			gaveUp := retry.failed(existing(batch), time.Now())
+			retry.dropGone()
 			for _, path := range gaveUp {
 				logUnscanned(path, st.Scanner, err)
 			}

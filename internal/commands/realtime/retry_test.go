@@ -30,6 +30,8 @@
 package realtime
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -109,5 +111,16 @@ func TestRetrySurvivesRestart(t *testing.T) {
 	}
 	if gave := q.failed([]target{{vol + "/s/a.php", false}}, now.Add(retryFor-time.Hour)); len(gave) != 1 {
 		t.Fatal("first failure time was lost")
+	}
+}
+
+func TestRetryDropGone(t *testing.T) {
+	there := filepath.Join(t.TempDir(), "there.php")
+	os.WriteFile(there, []byte("x"), 0o644)
+	r := newRetries()
+	r.failed([]target{{there, false}, {there + ".gone", false}}, time.Now())
+	r.dropGone()
+	if r.size() != 1 || r.items[there] == nil {
+		t.Fatalf("got %d items, want only the file that is still there", r.size())
 	}
 }
