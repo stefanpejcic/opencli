@@ -58,7 +58,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:   "email-setup-bg",
 		Desc:   "Detached steps of email-setup.",
-		Usage:  "opencli email-setup-bg <start-mailserver|chown|welcome> ARGS...",
+		Usage:  "opencli email-setup-bg <start-mailserver|chown|welcome|send-access> ARGS...",
 		Hidden: true,
 		Run:    setupBg,
 	})
@@ -278,6 +278,11 @@ func setup(args []string) int {
 		rc = runSetupCommand(a, os.Stdout)
 	}
 
+	// also when the address was already on the list, it may be from before this check
+	if pair == "email restrict" && a3 == "add" && strings.EqualFold(sa(a, 3), "send") && podman.CanExec(container) {
+		suEnforceSendList()
+	}
+
 	// the access maps are texthash so postfix only rereads them on reload
 	if pair == "email restrict" && (a3 == "add" || a3 == "del") && rc == 0 && podman.CanExec(container) {
 		sh.C("podman", "exec", container, "postfix", "reload").Quiet().Run()
@@ -341,6 +346,38 @@ func setup(args []string) int {
 		sh.Opencli("email-setup-bg", "welcome", a3, st.opUID).Quiet().Background()
 	}
 	return rc
+}
+
+const suSendCheck = "check_sender_access texthash:/tmp/docker-mailserver/postfix-send-access.cf"
+
+// suWithSendCheck puts the list of suspended senders first in a postfix restriction, before anything that permits
+func suWithSendCheck(cur string) string {
+	cur = strings.TrimSpace(cur)
+	if cur == "" || strings.Contains(cur, suSendCheck) {
+		return cur
+	}
+	return suSendCheck + ", " + cur
+}
+
+// suEnforceSendList makes ports 465 and 587 check the suspended senders too: dms does that only when its container is
+// created with a list there, on a running one it adds the check for port 25 alone. The change stays over a restart
+func suEnforceSendList() bool {
+	for _, name := range []string{"dms_smtpd_sender_restrictions", "mua_sender_restrictions"} {
+		cur, _ := srvExec("postconf", "-h", name).NoErr().Out()
+		cur = strings.TrimSpace(cur)
+		if cur == "" {
+			continue
+		}
+		if val := suWithSendCheck(cur); val != cur {
+			if !srvExec("postconf", "-e", name+"="+val).Quiet().OK() || !srvExec("postfix", "reload").Quiet().OK() {
+				suEprintf("Warning: suspended addresses can still send, the mailserver did not take the change.\n")
+				return false
+			}
+		}
+		return true
+	}
+	suEprintf("Warning: suspended addresses can still send, the mailserver has no restrictions for senders.\n")
+	return false
 }
 
 func suAddUpdDel(s string) bool { return s == "add" || s == "update" || s == "del" }

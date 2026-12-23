@@ -64,6 +64,11 @@ func setupBg(args []string) int {
 		suWaitOwner(user+"@"+domain, uid)
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
+	case "send-access":
+		// the 2.0.41 update runs it where addresses were suspended before
+		if !podman.CanExec(container) || !suEnforceSendList() {
+			return 1
+		}
 	}
 	return 0
 }

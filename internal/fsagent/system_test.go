@@ -7,7 +7,63 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
+
+// a new server gets /etc/bind/zones with its first domain, after the agent started
+func TestSystemAgentEndsWhenADirAppears(t *testing.T) {
+	for name, before := range map[string]bool{"made later": false, "replaced": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			caddy, zones := filepath.Join(dir, "caddy"), filepath.Join(dir, "zones")
+			os.Mkdir(caddy, 0o755)
+			if before {
+				os.Mkdir(zones, 0o755)
+			}
+			a, err := NewSystem([]string{caddy, zones})
+			if err != nil {
+				t.Fatal(err)
+			}
+			addr := &net.UnixAddr{Name: filepath.Join(dir, "s.sock"), Net: "unix"}
+			l, err := net.ListenUnix("unix", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer l.Close()
+			done := make(chan error, 1)
+			go func() { done <- a.Serve(l, time.Minute) }()
+			c, err := net.DialUnix("unix", nil, addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			call(t, c, Request{Op: "stat", Path: zones + "/a.zone"})
+			if before {
+				// kept under another name, so the new one can't get the same inode
+				os.Rename(zones, zones+".old")
+			}
+			os.Mkdir(zones, 0o755)
+			// other dirs still work
+			if resp, _ := call(t, c, Request{Op: "stat", Path: caddy}); resp.Errno != 0 {
+				t.Fatalf("%+v", resp)
+			}
+			if err := WriteFrame(c, Request{Op: "stat", Path: zones + "/a.zone"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadFrame(c, &Response{}); err == nil {
+				t.Fatal("the old agent answered")
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the agent keeps running")
+			}
+		})
+	}
+}
 
 func TestSystemAgent(t *testing.T) {
 	dir := t.TempDir()

@@ -28,3 +28,16 @@ func TestUnresolvedWebmailHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestSendCheckComesFirstOnce(t *testing.T) {
+	got := suWithSendCheck("permit_sasl_authenticated, permit_mynetworks\n")
+	if got != suSendCheck+", permit_sasl_authenticated, permit_mynetworks" {
+		t.Fatal(got)
+	}
+	if again := suWithSendCheck(got); again != got {
+		t.Fatal(again)
+	}
+	if suWithSendCheck("") != "" {
+		t.Fatal("made a restriction out of nothing")
+	}
+}

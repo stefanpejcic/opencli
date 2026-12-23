@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -198,6 +199,12 @@ type Agent struct {
 	Logf func(string, ...any)
 	// system is the root-run agent of the panel's write dirs outside homes, it gets no exec, chown, links or setuid bits
 	system []sysRoot
+	// seen is how each system dir looked at start, Landlock and systemd only open the ones that were there
+	seen map[string]os.FileInfo
+	// stale is set once a system dir changed, Serve then ends and the socket starts a new agent
+	stale atomic.Bool
+	// ops is held for reading by every running request
+	ops sync.RWMutex
 	// grants are the logins the panel showed, with grant.enforce on nothing runs for an account without one
 	grants grant.Set
 }
@@ -222,7 +229,10 @@ var SystemDirs = []string{
 // NewSystem serves dirs as root, a missing one is skipped
 func NewSystem(dirs []string) (*Agent, error) {
 	a := &Agent{Home: "/", Logf: func(string, ...any) {}, uids: idMap{{0, 0, 1<<32 - 1}}, gids: idMap{{0, 0, 1<<32 - 1}}}
+	a.seen = map[string]os.FileInfo{}
 	for _, d := range dirs {
+		// before the open, a dir made in between counts as changed
+		a.seen[filepath.Clean(d)], _ = os.Stat(d)
 		r, err := os.OpenRoot(filepath.Clean(d))
 		if err != nil {
 			continue
@@ -235,6 +245,22 @@ func NewSystem(dirs []string) (*Agent, error) {
 	// longest first, so a nested dir wins over its parent
 	slices.SortFunc(a.system, func(x, y sysRoot) int { return len(y.dir) - len(x.dir) })
 	return a, nil
+}
+
+// changed reports whether a system dir r is about was made or replaced after the start, like /etc/bind/zones with a server's first domain
+func (a *Agent) changed(r Request) bool {
+	for _, p := range []string{r.Path, r.Path2} {
+		c := filepath.Clean(p)
+		for d, old := range a.seen {
+			if !under(c, d) {
+				continue
+			}
+			if now, err := os.Stat(d); err == nil && (old == nil || !os.SameFile(old, now)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SystemHomeFiles are the root-owned files in a home the system agent serves, /home/<user>/<name>
@@ -349,6 +375,13 @@ func (a *Agent) Serve(l *net.UnixListener, idle time.Duration) error {
 		if idle > 0 {
 			_ = l.SetDeadline(time.Now().Add(idle))
 		}
+		if a.stale.Load() {
+			// running requests get a moment to finish
+			for i := 0; i < 50 && !a.ops.TryLock(); i++ {
+				time.Sleep(100 * time.Millisecond)
+			}
+			return nil
+		}
 		c, err := l.AcceptUnix()
 		if err != nil {
 			var ne net.Error
@@ -356,7 +389,7 @@ func (a *Agent) Serve(l *net.UnixListener, idle time.Duration) error {
 				mu.Lock()
 				quiet := open == 0 && time.Since(last) >= idle
 				mu.Unlock()
-				if quiet {
+				if quiet && !a.stale.Load() {
 					return nil
 				}
 				continue
@@ -367,7 +400,7 @@ func (a *Agent) Serve(l *net.UnixListener, idle time.Duration) error {
 		open++
 		mu.Unlock()
 		go func() {
-			a.handle(c)
+			a.handle(c, l)
 			mu.Lock()
 			open--
 			last = time.Now()
@@ -376,12 +409,21 @@ func (a *Agent) Serve(l *net.UnixListener, idle time.Duration) error {
 	}
 }
 
-func (a *Agent) handle(c *net.UnixConn) {
+func (a *Agent) handle(c *net.UnixConn, l *net.UnixListener) {
 	defer c.Close()
 	for {
 		var req Request
 		fds, err := ReadFrame(c, &req)
 		if err != nil {
+			return
+		}
+		if a.stale.Load() || a.changed(req) {
+			// no answer: the panel asks again on a new connection, which the next agent takes
+			a.stale.Store(true)
+			_ = l.SetDeadline(time.Now())
+			for _, fd := range fds {
+				syscall.Close(fd)
+			}
 			return
 		}
 		if req.Op == "grant" {
@@ -426,6 +468,7 @@ func (a *Agent) handle(c *net.UnixConn) {
 			WriteFrame(c, resp)
 			return
 		}
+		a.ops.RLock()
 		resp, out := a.do(req, fds)
 		for _, fd := range fds {
 			syscall.Close(fd)
@@ -436,6 +479,7 @@ func (a *Agent) handle(c *net.UnixConn) {
 			resp.HasFD = true
 		}
 		err = WriteFrame(c, resp, send...)
+		a.ops.RUnlock()
 		if out != nil {
 			out.Close()
 		}
