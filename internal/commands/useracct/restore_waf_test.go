@@ -47,7 +47,7 @@ func TestWAFRoundTrip(t *testing.T) {
 		rules:    []string{"920350", "941100"},
 		tags:     []string{"attack-sqli"},
 	}
-	out, missing := applyWAF(wafFresh, want)
+	out, missing := applyWAF(wafFresh, want, true)
 	if len(missing) != 0 {
 		t.Errorf("missing %v", missing)
 	}
@@ -65,28 +65,34 @@ func TestWAFRoundTrip(t *testing.T) {
 
 func TestWAFDefaultsChangeNothing(t *testing.T) {
 	wafPlugins(t)
-	if out, _ := applyWAF(wafFresh, readWAF(wafFresh)); out != wafFresh {
+	if out, _ := applyWAF(wafFresh, readWAF(wafFresh), true); out != wafFresh {
 		t.Errorf("changed a default domain:\n%s", out)
 	}
 	// a suspended placeholder or a broken archive has no directives
-	if out, _ := applyWAF(wafFresh, readWAF("example.com {\n  respond ok\n}\n")); out != wafFresh {
+	if out, _ := applyWAF(wafFresh, readWAF("example.com {\n  respond ok\n}\n"), true); out != wafFresh {
 		t.Error("nothing to restore should change nothing")
 	}
 }
 
 func TestWAFMode(t *testing.T) {
 	off := strings.Replace(wafFresh, "SecRuleEngine On", "SecRuleEngine Off", 1)
-	if out, _ := applyWAF(wafFresh, readWAF(off)); !strings.Contains(out, "SecRuleEngine Off") {
+	if out, _ := applyWAF(wafFresh, readWAF(off), true); !strings.Contains(out, "SecRuleEngine Off") {
 		t.Error("a domain with the firewall off should come back off")
 	}
-	if out, _ := applyWAF(off, readWAF(wafFresh)); out != off {
+	if out, _ := applyWAF(off, readWAF(wafFresh), false); out != off {
 		t.Error("a backup can't turn the WAF on where the server has it off")
+	}
+	// an account with waf.disabled gets new domains with Off
+	for _, mode := range []string{"On", "DetectionOnly"} {
+		if out, _ := applyWAF(off, wafSettings{mode: mode}, true); !strings.Contains(out, "SecRuleEngine "+mode+"\n") {
+			t.Errorf("a domain with %s should keep it when the account has the WAF off for new domains", mode)
+		}
 	}
 }
 
 func TestWAFMissingPlugin(t *testing.T) {
 	wafPlugins(t)
-	out, missing := applyWAF(wafFresh, wafSettings{profiles: []string{"drupal"}})
+	out, missing := applyWAF(wafFresh, wafSettings{profiles: []string{"drupal"}}, true)
 	if !reflect.DeepEqual(missing, []string{"drupal"}) || out != wafFresh {
 		t.Errorf("missing %v, an include without its file stops caddy:\n%s", missing, out)
 	}

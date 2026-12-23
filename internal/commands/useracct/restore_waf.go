@@ -117,8 +117,8 @@ func readWAF(content string) (s wafSettings) {
 	return s
 }
 
-// applyWAF writes the settings into a fresh Caddy file the way the panel does, missing are the profiles this server has no plugin for
-func applyWAF(content string, s wafSettings) (out string, missing []string) {
+// applyWAF writes the settings into a fresh Caddy file the way the panel does, module says if this server uses the WAF, missing are the profiles it has no plugin for
+func applyWAF(content string, s wafSettings, module bool) (out string, missing []string) {
 	var before, after []string
 	if s.level != "" {
 		before = append(before, s.level)
@@ -178,8 +178,8 @@ func applyWAF(content string, s wafSettings) (out string, missing []string) {
 			for _, d := range after {
 				lines = append(lines, indent+d)
 			}
-		case t == "SecRuleEngine On" && s.mode != "":
-			// Off here means this server doesn't use the WAF, a backup can't turn it on
+		case strings.HasPrefix(t, "SecRuleEngine ") && s.mode != "" && (module || s.mode == "Off"):
+			// Off can also come from the account's waf.disabled, a single domain can still have it on
 			lines = append(lines, indent+"SecRuleEngine "+s.mode)
 		default:
 			lines = append(lines, l)
@@ -200,7 +200,7 @@ func (r *restoreJob) restoreWAF(domain string) {
 	}
 	vhost := "/etc/openpanel/caddy/domains/" + domain + ".conf"
 	fresh := conf.Read(vhost)
-	updated, missing := applyWAF(fresh, readWAF(conf.Read(src)))
+	updated, missing := applyWAF(fresh, readWAF(conf.Read(src)), conf.ModuleEnabled("waf"))
 	if len(missing) > 0 {
 		r.warn("Firewall profiles of '" + domain + "' that this server doesn't have were left out: " + strings.Join(missing, ", ") + ".")
 	}
