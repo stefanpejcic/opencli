@@ -74,8 +74,19 @@ func clearRestartFlag() {
 	_ = os.Truncate("/root/openpanel_restart_needed", 0)
 }
 
+// panelMissing is true only when podman answers that there is no OpenPanel container, a new server has none until its first user is added
+func panelMissing() bool {
+	out, err := PanelPodman("ps", "-a", "--filter", "name=^openpanel$", "--format", "{{.Names}}")
+	return err == nil && strings.TrimSpace(out) == ""
+}
+
 // ReloadPanel makes OpenPanel read its settings again without interrupting users, only panels before 2.0.39 need the container restart
+// without a container there is nothing to reload, it reads the settings when it's created
 func ReloadPanel() bool {
+	if panelMissing() {
+		clearRestartFlag()
+		return true
+	}
 	if state, count := PanelStatus(); state != "" {
 		if switched, why := StartNewPanel(count); switched || why == PanelWaiting {
 			return true

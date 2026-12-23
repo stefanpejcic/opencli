@@ -310,6 +310,11 @@ func iniMap(file string) (map[string]string, []string) {
 	return m, keys
 }
 
+// oldIniDefaults has what the template said before, by key and its value now: accounts made then still have it and nobody changed it
+var oldIniDefaults = map[[2]string]string{
+	{"opcache.memory_consumption", "256"}: "128", // until 2.0.40
+}
+
 // phpIniDiff lists changed/added/removed keys between a default and a user php.ini, sorted by key
 func phpIniDiff(def, user string) [][4]string {
 	d, dk := iniMap(def)
@@ -319,7 +324,7 @@ func phpIniDiff(def, user string) [][4]string {
 		dv, ok := d[k]
 		if !ok {
 			out = append(out, [4]string{"added", k, "", u[k]})
-		} else if dv != u[k] {
+		} else if old, moved := oldIniDefaults[[2]string{k, dv}]; dv != u[k] && !(moved && u[k] == old) {
 			out = append(out, [4]string{"changed", k, dv, u[k]})
 		}
 	}
