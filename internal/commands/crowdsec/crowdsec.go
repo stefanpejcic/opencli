@@ -35,6 +35,7 @@ import (
 	"net"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,6 +72,7 @@ const (
 	refreshUnit = "openpanel-crowdsec-refresh"
 	allowlist   = "openpanel"
 	csfAllow    = "/etc/csf/csf.allow"
+	loginWL     = "/etc/openpanel/openadmin/ssh_whitelist.conf"
 	servicesJS  = "/etc/openpanel/openadmin/config/services.json"
 	// below 1024 only root can bind, so no hosting account can sit on the port the root bouncer trusts
 	firstPort   = 818
@@ -112,7 +114,7 @@ func usage() {
 	fmt.Println("  uninstall           Remove CrowdSec, the firewall bouncer and their OpenPanel setup.")
 	fmt.Println("  start | stop        Start or stop CrowdSec and the firewall bouncer.")
 	fmt.Println("  sharing [on|off]    Show or change if attacker IPs seen on this server are reported to CrowdSec.")
-	fmt.Println("  refresh             Copy the CSF allow list and the server's own IPs into CrowdSec and pick up logs of new domains.")
+	fmt.Println("  refresh             Copy the CSF allow list, OpenAdmin's login whitelist and the server's own IPs into CrowdSec and pick up logs of new domains.")
 }
 
 func installed() bool { return sh.Has("cscli") }
@@ -317,7 +319,7 @@ func install() int {
 	writeAcquis()
 	writeRefreshUnit()
 
-	fmt.Println("Copying the CSF allow list and the server's own IPs into CrowdSec...")
+	fmt.Println("Copying the CSF allow list, OpenAdmin's login whitelist and the server's own IPs into CrowdSec...")
 	syncAllowlist()
 
 	sh.C("systemctl", "restart", "crowdsec").Run()
@@ -371,35 +373,44 @@ labels:
 	return changed
 }
 
-// crowdsec only tails log files that exist when it loads, and csf.allow changes should carry over
+// crowdsec only tails log files that exist when it loads, and changes of the two allow lists should carry over
 func writeRefreshUnit() {
-	os.WriteFile("/etc/systemd/system/"+refreshUnit+".path", []byte(`[Unit]
-Description=Refresh CrowdSec when domains or the CSF allow list change
+	path, service := "/etc/systemd/system/"+refreshUnit+".path", "/etc/systemd/system/"+refreshUnit+".service"
+	pathBody := `[Unit]
+Description=Refresh CrowdSec when domains, the CSF allow list or OpenAdmin's login whitelist change
 
 [Path]
 PathChanged=/var/log/caddy/domlogs
-PathChanged=`+csfAllow+`
+PathChanged=` + csfAllow + `
+PathChanged=` + loginWL + `
 
 [Install]
 WantedBy=multi-user.target
-`), 0o644)
-	os.WriteFile("/etc/systemd/system/"+refreshUnit+".service", []byte(`[Unit]
-Description=Refresh CrowdSec when domains or the CSF allow list change
+`
+	serviceBody := `[Unit]
+Description=Refresh CrowdSec when domains, the CSF allow list or OpenAdmin's login whitelist change
 
 [Service]
 Type=oneshot
 ExecStartPre=/bin/sleep 5
 ExecStart=/usr/local/bin/opencli crowdsec refresh
-`), 0o644)
+`
+	if conf.Read(path) == pathBody && conf.Read(service) == serviceBody {
+		return
+	}
+	os.WriteFile(path, []byte(pathBody), 0o644)
+	os.WriteFile(service, []byte(serviceBody), 0o644)
 	sh.C("systemctl", "daemon-reload").Run()
-	sh.C("systemctl", "enable", "--now", refreshUnit+".path").Quiet().Run()
+	sh.C("systemctl", "enable", refreshUnit+".path").Quiet().Run()
+	// a running path unit only watches a newly added file after a restart
+	sh.C("systemctl", "restart", refreshUnit+".path").Quiet().Run()
 }
 
-// plain IPs and ranges from csf.allow, advanced rules like tcp|in|d=22|s=1.2.3.4 are skipped
-func csfAllowed() []string {
+// plain IPs and ranges from csf.allow or OpenAdmin's login whitelist, advanced csf rules like tcp|in|d=22|s=1.2.3.4 are skipped
+func listedIPs(file string) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, l := range conf.Lines(csfAllow) {
+	for _, l := range conf.Lines(file) {
 		f := strings.Fields(strings.SplitN(l, "#", 2)[0])
 		if len(f) == 0 {
 			continue
@@ -434,7 +445,7 @@ func ownIPs() []string {
 func allowed() []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, v := range append(csfAllowed(), ownIPs()...) {
+	for _, v := range slices.Concat(listedIPs(csfAllow), listedIPs(loginWL), ownIPs()) {
 		if !seen[v] {
 			seen[v] = true
 			out = append(out, v)
@@ -449,7 +460,7 @@ func syncAllowlist() {
 	have := map[string]bool{}
 	raw, err := cscli("allowlists", "inspect", allowlist, "-o", "json").NoErr().Out()
 	if err != nil {
-		cscli("allowlists", "create", allowlist, "-d", "The CSF allow list and this server's own IPs, kept in sync by opencli crowdsec").Quiet().Run()
+		cscli("allowlists", "create", allowlist, "-d", "The CSF allow list, OpenAdmin's login whitelist and this server's own IPs, kept in sync by opencli crowdsec").Quiet().Run()
 	} else {
 		var cur struct {
 			Items []struct {
@@ -484,6 +495,8 @@ func refresh() int {
 		fmt.Println("CrowdSec is not installed.")
 		return 1
 	}
+	// servers set up before the login whitelist was watched get the new unit here
+	writeRefreshUnit()
 	syncAllowlist()
 	// servers installed before the journal switch get it here
 	writeAcquis()
