@@ -35,9 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
-	"syscall"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
@@ -191,16 +189,9 @@ func domain(args []string) int {
 	}
 
 	// 2. start new php version container if not running
-	ownerUID := ""
-	if st, err := os.Stat("/home/" + owner); err == nil {
-		ownerUID = strconv.Itoa(int(st.Sys().(*syscall.Stat_t).Uid))
-	} else {
-		fmt.Fprintf(os.Stderr, "stat: cannot statx '/home/%s': No such file or directory\n", owner)
-	}
-	sock := "unix:///hostfs/run/user/" + ownerUID + "/podman/podman.sock"
 	// up -d would recreate it if another domain already runs this version
 	if !podman.CtxIsRunning(owner, "php-fpm-"+newVer) {
-		sh.C("podman-compose", "up", "-d", "php-fpm-"+newVer).Dir("/home/" + owner).Env("CONTAINER_HOST=" + sock).Quiet().Background()
+		podman.ComposeUser(owner, "up", "-d", "php-fpm-"+newVer).Quiet().Background()
 	}
 
 	// 3. previous version gets stopped if not used by other domains AND not set as default

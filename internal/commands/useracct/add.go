@@ -227,7 +227,8 @@ func add(args []string) int {
 		}
 	}
 	// pma.php runs as uid/gid 33 and reads MYSQL_ROOT_PASSWORD from .env for autologin, 600 gave it nothing and it looped, so 640 with group 33, other accounts still can't read it
-	if conf.IsFile(home+"/.env") && os.Chown(home+"/.env", -1, 33) == nil {
+	// it's the user's own, compose runs as the user and reads it
+	if uid, err := podman.UID(j.username); err == nil && conf.IsFile(home+"/.env") && os.Chown(home+"/.env", uid, 33) == nil {
 		os.Chmod(home+"/.env", 0o640)
 	}
 
@@ -252,7 +253,7 @@ func add(args []string) int {
 	j.notifySentinel()
 	j.updateResellerCount() // must run after saving user to db
 
-	// backup.env has remote backup credentials and compose reads it as root so it stays 0600 root, chown -R also resets .env's group so give it 33 again or pma autologin loops
+	// backup.env has remote backup credentials so it stays root's, compose opens it for the user's group when it needs it; chown -R also resets .env's group so give it 33 again or pma autologin loops
 	chownName(home+"/", j.username)
 	if conf.IsFile(home+"/backup.env") && os.Lchown(home+"/backup.env", 0, 0) == nil {
 		os.Chmod(home+"/backup.env", 0o600)
@@ -595,7 +596,7 @@ func (j *addJob) testPodman() {
 	}
 
 	// podman-compose can reach this user's rootless podman instance?
-	out, err := sh.C("podman-compose", "ps").Dir("/home/" + j.username).Env("CONTAINER_HOST=" + sock).Timeout(5 * time.Second).Combined()
+	out, err := podman.ComposeUser(j.username, "ps").Timeout(5 * time.Second).Combined()
 	if err != nil {
 		j.hardCleanup()
 		addDie("podman-compose is not working for '" + j.username + "': " + out)

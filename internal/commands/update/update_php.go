@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/podman"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -369,7 +370,7 @@ func mergePHPMounts(src, dst string) []string {
 }
 
 func composeConfigValid(dir string) bool {
-	return sh.C("podman-compose", "config").Dir(dir).Quiet().Run() == nil
+	return podman.AsOwner(sh.C("podman-compose", "config"), dir).Quiet().Run() == nil
 }
 
 func (u *updater) updatePHP() bool {

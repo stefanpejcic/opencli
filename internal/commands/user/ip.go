@@ -31,8 +31,10 @@ package user
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -97,9 +99,13 @@ func (c *ipCtx) deleteConfig() {
 	}
 }
 
+// ipAllowed wants one of the server's addresses exactly, it ends up in Caddy and DNS files
+func ipAllowed(allowed, ip string) bool {
+	return net.ParseIP(ip) != nil && slices.Contains(strings.Fields(allowed), ip)
+}
+
 func (c *ipCtx) checkValidity(ip string) {
-	re, err := regexp.Compile(`(?:^|[^A-Za-z0-9_])(?:` + ip + `)(?:[^A-Za-z0-9_]|$)`)
-	if err != nil || !re.MatchString(c.allowed) {
+	if !ipAllowed(c.allowed, ip) {
 		cli.Fail("Error: The provided IP address is not allowed. Must be one of: %s", c.allowed)
 	}
 }

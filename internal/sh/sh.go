@@ -57,6 +57,7 @@ type Cmd struct {
 	timeout time.Duration
 	detach  bool
 	cred    *syscall.Credential
+	bareEnv bool
 }
 
 // C starts building a command
@@ -68,6 +69,19 @@ func C(name string, args ...string) *Cmd {
 func (c *Cmd) As(uid, gid int) *Cmd {
 	c.cred = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
 	return c
+}
+
+// BareEnv leaves our environment out, only what Env adds and the variables below get through
+func (c *Cmd) BareEnv() *Cmd { c.bareEnv = true; return c }
+
+func bareEnviron() []string {
+	var out []string
+	for _, k := range []string{"PATH", "LANG", "LC_ALL", "TERM", "TZ"} {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	return out
 }
 
 // LowPrio is C behind nice and the idle io class, for heavy work nobody is waiting on
@@ -131,7 +145,9 @@ func (c *Cmd) build(ctx context.Context) *exec.Cmd {
 	if c.name == Self() && !UseNewBinary && Replaced() {
 		cmd.Path, cmd.Err = "/proc/self/exe", nil
 	}
-	if len(c.env) > 0 {
+	if c.bareEnv {
+		cmd.Env = append(bareEnviron(), c.env...)
+	} else if len(c.env) > 0 {
 		cmd.Env = append(os.Environ(), c.env...)
 	}
 	cmd.Dir = c.dir

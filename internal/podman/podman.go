@@ -32,6 +32,7 @@ package podman
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -74,13 +75,48 @@ func User(user string, args ...string) *sh.Cmd {
 	return sh.C("podman", append([]string{"--remote"}, args...)...).Env("CONTAINER_HOST=" + sock)
 }
 
+// shareBackupEnv lets the account's own group read its backup.env, the file stays root's
+// a symlink is the admin's shared backup config and is left alone, so is anything the account could have put there
+func shareBackupEnv(home string, gid int) {
+	f, err := os.OpenFile(filepath.Join(home, "backup.env"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	if o := st.Sys().(*syscall.Stat_t); o.Uid != 0 || o.Nlink != 1 || (int(o.Gid) == gid && st.Mode().Perm() == 0o640) {
+		return
+	}
+	if f.Chown(0, gid) == nil {
+		_ = f.Chmod(0o640)
+	}
+}
+
+// AsOwner runs c in dir as the user who owns it and without root's environment
+func AsOwner(c *sh.Cmd, dir string) *sh.Cmd {
+	st, err := os.Stat(dir)
+	if err != nil {
+		return failing()
+	}
+	o := st.Sys().(*syscall.Stat_t)
+	if o.Uid == 0 {
+		return c.Dir(dir)
+	}
+	shareBackupEnv(dir, int(o.Gid))
+	return c.As(int(o.Uid), int(o.Gid)).BareEnv().Env("HOME="+dir, fmt.Sprintf("XDG_RUNTIME_DIR=/run/user/%d", o.Uid)).Dir(dir)
+}
+
 // ComposeUser runs podman-compose against a user's instance, CONTAINER_HOST alone puts it in remote mode
+// it runs as that user, a compose file can name any file to read (env_file, build, extends)
 func ComposeUser(user string, args ...string) *sh.Cmd {
 	sock, err := Socket(user)
 	if err != nil {
 		return failing()
 	}
-	return sh.C("podman-compose", args...).Env("CONTAINER_HOST=" + sock)
+	return AsOwner(sh.C("podman-compose", args...), "/home/"+user).Env("CONTAINER_HOST=" + sock)
 }
 
 // ComposeUserRetry retries since two runs at once both create a missing network and the loser exits 125
