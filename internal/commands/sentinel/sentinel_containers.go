@@ -164,10 +164,16 @@ func (r *run) startContainersForSocket(sock, label string, rr *restartResults, s
 	count := 0
 	for _, entry := range dead {
 		id, state, _ := strings.Cut(entry, "|")
-		info := text1(atSock(sock, "inspect", id, "--format", "{{.Name}}|{{.State.OOMKilled}}").Timeout(10 * time.Second).NoErr().Str())
-		name, oom, _ := strings.Cut(info, "|")
+		info := text1(atSock(sock, "inspect", id, "--format", "{{.Name}}|{{.State.OOMKilled}}|{{.HostConfig.RestartPolicy.Name}}").Timeout(10 * time.Second).NoErr().Str())
+		name, rest, _ := strings.Cut(info, "|")
+		oom, policy, _ := strings.Cut(rest, "|")
 		if name == "" {
 			name = id
+		}
+		// every system container has a restart policy in the compose file, the admin sets it to no to keep one off
+		if label == "root" && policy == "no" {
+			r.printf("root: %s is turned off (restart policy no), skipping\n", name)
+			continue
 		}
 		// the old half of a php-fpm replacement takes the websites back when it's started, the next docker-update cleans it up
 		if replacedPHP(name) && atSock(sock, "container", "exists", strings.TrimSuffix(name, "-old")).Timeout(10*time.Second).Quiet().Run() == nil {

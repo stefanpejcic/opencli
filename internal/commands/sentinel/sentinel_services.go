@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 )
@@ -294,6 +295,17 @@ func (r *run) dockerCheckAfterRestart(svc, title, reason string) bool {
 
 func globAny(p string) bool { m, _ := filepath.Glob(p); return len(m) > 0 }
 
+// a system container that the admin stopped and set to restart policy no
+func (r *run) turnedOff(name, title string) bool {
+	if !podman.TurnedOff(name) {
+		return false
+	}
+	r.pass++
+	r.printf("%s %s turned off by Administrator (restart policy no).\n", cOK, name)
+	r.resolveNotification(title, false)
+	return true
+}
+
 func (r *run) dockerContainersStatus(svc, title string) {
 	if grepW(dockerPSCache, svc) {
 		switch svc {
@@ -362,6 +374,9 @@ func (r *run) dockerContainersStatus(svc, title string) {
 		return
 	}
 
+	if r.turnedOff(svc, title) {
+		return
+	}
 	r.warn++
 	modules := ""
 	for _, l := range conf.Lines(confFile) {
@@ -505,6 +520,9 @@ func (r *run) mysqlDockerContainersStatus() {
 		}
 		return
 	}
+	if r.turnedOff("openpanel_mysql", title) {
+		return
+	}
 	r.fail++
 	r.status = 2
 	r.printf("%s MariaDB container not running — restarting.\n", cFail)
@@ -531,6 +549,9 @@ func redisPong(c string) bool {
 func (r *run) redisDockerContainerStatus() {
 	title := "Redis service not active!"
 	const c = "openpanel_redis"
+	if r.turnedOff(c, title) {
+		return
+	}
 	if tmo(30, "podman", "inspect", c).Quiet().Run() != nil {
 		r.warn++
 		r.printf("%s Redis container not found — starting.\n", cFail)

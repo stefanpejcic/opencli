@@ -538,6 +538,8 @@ func (u *updater) runUpdateImmediately(version string) int {
 		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel "+version+" didn't start, the server still runs the previous version.", u.logFile)
 		u.log("Update failed!")
 		return 1
+	} else if podman.TurnedOff("openpanel") {
+		u.log("[!] OpenPanel is turned off (restart policy no), not starting it. To start version " + version + ": cd /root && podman-compose up -d --force-recreate openpanel")
 	} else if u.noRestart {
 		u.log("[!] Skipping OpenPanel restart, restart the 'openpanel' container to apply the new version")
 		os.WriteFile(openpanelRestartFlag, []byte("Restart needed for OpenPanel service.\n"), 0o644)
@@ -976,6 +978,10 @@ func (u *updater) updateOpenpanel() bool {
 			u.updateError("OpenPanel could not switch to " + img + " (" + strings.TrimPrefix(why, podman.PanelFailed) + "), the previous version keeps running")
 			return false
 		}
+	}
+	if podman.TurnedOff("openpanel") {
+		u.info("[!] OpenPanel is turned off (restart policy no), not starting it")
+		return true
 	}
 	ok := sh.C("podman-compose", "up", "-d", "openpanel", "--force-recreate", "--pull").Dir("/root").OK()
 	redis.DropKey("openpanel_cache_app.get_openpanel_version")
