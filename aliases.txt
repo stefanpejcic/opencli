@@ -71,6 +71,7 @@ opencli sentinel
 opencli server-logrotate
 opencli server-migrate
 opencli update
+opencli usage-report
 opencli user-2fa
 opencli user-add
 opencli user-backup
