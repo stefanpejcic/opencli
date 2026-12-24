@@ -39,6 +39,7 @@ import (
 	"unsafe"
 
 	"opencli/internal/cli"
+	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/text"
@@ -230,7 +231,7 @@ func userReport(args []string) int {
 	if r.wants("info") || r.wants("files") {
 		r.gQuota.start()
 	}
-	if r.wants("dns") {
+	if r.wants("dns") && conf.ModuleEnabled("dns") {
 		r.gNS.start()
 	}
 	if r.wants("ssl") {

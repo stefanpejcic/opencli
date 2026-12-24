@@ -43,6 +43,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/extdata"
 	"opencli/internal/phplisten"
 	"opencli/internal/pubip"
 	"opencli/internal/rx"
@@ -231,12 +232,28 @@ func (j *addJob) isModule(m string) bool {
 
 func (j *addJob) refreshTLD() {
 	os.MkdirAll(filepath.Dir(addTLDFile), 0o755)
-	if wgetFile("https://publicsuffix.org/list/public_suffix_list.dat", addTLDFile+".tmp", 3) {
-		os.Rename(addTLDFile+".tmp", addTLDFile)
-	} else {
+	if !refreshSuffixList(addTLDFile) {
 		j.log("Failed to refresh TLD list; using existing copy")
-		os.Remove(addTLDFile + ".tmp")
 	}
+}
+
+// matchSuffix is the longest known suffix of the domain, with anyTLD the last label is enough when the list doesn't have it
+func matchSuffix(domain string, list []string, anyTLD bool) string {
+	matched, maxLen := "", 0
+	for _, l := range list {
+		if strings.HasPrefix(l, "//") || l == "" {
+			continue
+		}
+		if strings.HasSuffix("."+domain, "."+l) {
+			if n := len([]rune(l)); n > maxLen {
+				matched, maxLen = l, n
+			}
+		}
+	}
+	if matched == "" && anyTLD {
+		return domain[strings.LastIndex(domain, ".")+1:]
+	}
+	return matched
 }
 
 func (j *addJob) detectApexOrOnion() {
@@ -252,20 +269,11 @@ func (j *addJob) detectApexOrOnion() {
 		j.log("IDN domain: matching PSL as '" + match + "'")
 	}
 	st, err := os.Stat(addTLDFile)
-	if err != nil || time.Since(st.ModTime()) >= 7*24*time.Hour {
+	off := extdata.Off(extdata.SuffixKey)
+	if !off && (err != nil || time.Since(st.ModTime()) >= 7*24*time.Hour) {
 		j.refreshTLD()
 	}
-	matched, maxLen := "", 0
-	for _, l := range conf.Lines(addTLDFile) {
-		if strings.HasPrefix(l, "//") || l == "" {
-			continue
-		}
-		if strings.HasSuffix("."+match, "."+l) {
-			if n := len([]rune(l)); n > maxLen {
-				matched, maxLen = l, n
-			}
-		}
-	}
+	matched := matchSuffix(match, conf.Lines(addTLDFile), off)
 	if match == matched {
 		j.err("'" + lower + "' is a public suffix and cannot be used as a domain.")
 	}

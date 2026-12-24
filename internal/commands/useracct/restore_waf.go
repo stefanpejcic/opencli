@@ -36,6 +36,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/rx"
+	"opencli/internal/sh"
 )
 
 var (
@@ -212,6 +213,10 @@ func (r *restoreJob) restoreWAF(domain string) {
 		return
 	}
 	r.log("Firewall settings restored: " + domain)
+	if strings.Contains(updated, wafPatchesInclude) {
+		// the rules aren't on servers without WordPress
+		sh.Opencli("waf", "ruleset", "update").Quiet().Background()
+	}
 	if strings.Contains(fresh, "SecRuleEngine On") && strings.Contains(updated, "SecRuleEngine Off") {
 		r.warn("The firewall of '" + domain + "' is off, as it was in the backup.")
 	}

@@ -151,7 +151,6 @@ func checkDomain(domain string) {
 	}
 }
 
-// grep -qi "waf" on the whole openpanel.config
 func wafModule() bool {
 	return conf.ModuleEnabled("waf")
 }
@@ -437,6 +436,10 @@ func waf(args []string) int {
 	case "plugins":
 		switch a2 {
 		case "install":
+			if !wafModule() {
+				fmt.Println("CorazaWAF is not enabled, enable it first with: opencli waf enable")
+				return 1
+			}
 			installPlugins()
 		case "":
 			listPlugins()

@@ -45,6 +45,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/dnszone"
 	"opencli/internal/domlog"
+	"opencli/internal/extdata"
 	"opencli/internal/mail"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -177,25 +178,23 @@ func (j *delJob) removeApexDNS() {
 	const tldFile = "/etc/openpanel/openpanel/conf/public_suffix_list.dat"
 	tld := j.domain[strings.LastIndex(j.domain, ".")+1:]
 	tldLower := strings.ToLower(tld)
-	update := false
+	anyTLD, update := extdata.Off(extdata.SuffixKey), false
 	st, err := os.Stat(tldFile)
-	if err != nil {
-		j.log("TLD list not found, downloading from IANA...")
+	if anyTLD {
+		j.log("Domain endings list is turned off, any ending is accepted")
+	} else if err != nil {
+		j.log("TLD list not found, downloading...")
 		update = true
 	} else if time.Since(st.ModTime()) >= 7*24*time.Hour {
 		update = true
 	}
 	if update {
 		os.MkdirAll(filepath.Dir(tldFile), 0o755)
-		// wget -O truncates the file before it even connects
-		if f, err := os.Create(tldFile); err == nil {
-			f.Close()
-		}
-		if !wgetFile("https://publicsuffix.org/list/public_suffix_list.dat", tldFile, 3) {
-			j.log("Failed to download TLD list from IANA")
+		if !refreshSuffixList(tldFile) {
+			j.log("Failed to download TLD list")
 		}
 	}
-	found := false
+	found := anyTLD
 	for _, l := range conf.Lines(tldFile) {
 		if l == tldLower {
 			found = true

@@ -26,11 +26,20 @@ type source struct {
 // ours gets 1 second, then ifconfig.me
 var sources = []source{{URL, time.Second}, {FallbackURL, 3 * time.Second}}
 
-// Setting is public_ip_url from openpanel.config, empty when it isn't a usable address
+// Setting is public_ip_url from openpanel.config: a service, the server's IP itself, "off", or empty when it isn't usable
 func Setting() string { return usable(conf.Get(conf.Panel, "public_ip_url")) }
+
+// Off means no service is asked, the address comes from an interface
+const Off = "off"
 
 func usable(s string) string {
 	s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"'`))
+	if strings.EqualFold(s, Off) || strings.EqualFold(s, "no") {
+		return Off
+	}
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
 	if strings.ContainsAny(s, " \t\r\n\"'`$;|&<>\\") {
 		return ""
 	}
@@ -43,6 +52,9 @@ func usable(s string) string {
 
 // ordered puts the configured service before ours
 func ordered(set string) []source {
+	if set == Off || net.ParseIP(set) != nil {
+		return nil
+	}
 	if set == "" || set == sources[0].url {
 		return sources
 	}
@@ -57,6 +69,9 @@ func Lookup6() string { return lookup(Setting(), "tcp6") }
 
 // Get is Lookup, or the first address on an interface when no service answers
 func Get() string {
+	if set := Setting(); net.ParseIP(set) != nil {
+		return set
+	}
 	if ip := Lookup(); ip != "" {
 		return ip
 	}
@@ -64,6 +79,9 @@ func Get() string {
 }
 
 func lookup(set, network string) string {
+	if ip := net.ParseIP(set); ip != nil && (ip.To4() != nil) == (network == "tcp4") {
+		return ip.String()
+	}
 	for _, s := range ordered(set) {
 		if ip := fetch(s, network); ip != nil && (ip.To4() != nil) == (network == "tcp4") {
 			return ip.String()

@@ -31,12 +31,14 @@ package general
 
 import (
 	"fmt"
+	"net"
 	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/redis"
 	"opencli/internal/text"
 )
@@ -67,6 +69,15 @@ func config(args []string) int {
 			return 1
 		}
 		value := args[2]
+		if param == "public_ip_url" && strings.EqualFold(value, pubip.Off) {
+			// the panel runs in a container and can't see the interfaces, so the address itself is saved
+			ip := pubip.Get()
+			if addr := net.ParseIP(ip); addr == nil || addr.IsPrivate() {
+				fmt.Println("ERROR: The public IP address of this server is not known, set it instead of off: opencli config update public_ip_url <IP>")
+				return 1
+			}
+			value = ip
+		}
 		configUpdate(param, value)
 		if param == "email" {
 			// CSF takes one address so the first one from a comma list goes there

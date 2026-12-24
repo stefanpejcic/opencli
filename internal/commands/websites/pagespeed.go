@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/extdata"
 	"opencli/internal/ojson"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -66,6 +67,10 @@ const (
 
 func pagespeed(args []string) int {
 	os.MkdirAll(psDir, 0o777&^umask())
+	if len(args) > 0 && extdata.Off("pagespeed_check") {
+		fmt.Println("PageSpeed checks are turned off by the administrator.")
+		return 0
+	}
 	switch {
 	case len(args) == 0:
 		fmt.Println(psUsageLine)
@@ -204,7 +209,14 @@ func psSpeed(website, strategy string) string {
 		score, audit("first-contentful-paint"), audit("speed-index"), audit("interactive"))
 }
 
+// psNeedsKey is pagespeed_check=key, only websites with an API key are sent to Google
+func psNeedsKey() bool { return extdata.Setting("pagespeed_check") == "key" }
+
 func psReport(website string) int {
+	if psNeedsKey() && psAPIKey(website) == "" {
+		fmt.Println("Skipping " + website + ", PageSpeed checks need an API key on this server.")
+		return 0
+	}
 	desktop := psSpeed(website, "desktop")
 	if strings.Contains(desktop, "API Error") {
 		fmt.Println(desktop)

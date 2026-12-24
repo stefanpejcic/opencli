@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/commands/general/usage_report.go
-// Description: Send yesterday's anonymous module usage to the OpenPanel project.
+// Description: Send last week's anonymous usage totals to the OpenPanel project.
 // Usage: opencli usage-report [--dry-run|--wait]
 // Author: Stefan Pejcic
 // Created: 22.12.2026
@@ -35,6 +35,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	mathrand "math/rand/v2"
 	"net/http"
 	"os"
@@ -42,6 +43,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/cli"
@@ -52,7 +54,7 @@ import (
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "usage-report",
-		Desc:  "Send yesterday's anonymous module usage to the OpenPanel project.",
+		Desc:  "Send last week's anonymous usage totals to the OpenPanel project.",
 		Usage: "opencli usage-report [--dry-run|--wait]",
 		Run:   usageReport,
 	})
@@ -61,10 +63,12 @@ func init() {
 // vars for tests
 var (
 	// where reports go, nothing is sent while it's empty
-	usageReportURL = ""
+	usageReportURL = "https://api.openpanel.com/usage/"
 
-	usageConfig       = conf.Panel
-	usageDir          = "/etc/openpanel/openpanel/usage"
+	usageConfig = conf.Panel
+	usageDir    = "/etc/openpanel/openpanel/usage"
+	// root only, the usage folder belongs to the panel
+	usageStateDir     = "/etc/openpanel/openadmin/usage-report"
 	usageHome         = "/home"
 	usageFeaturesJSON = "/etc/openpanel/openadmin/config/features.json"
 	usagePluginsList  = "/etc/openpanel/openpanel/plugins/plugins.yml"
@@ -78,8 +82,8 @@ var (
 )
 
 const (
-	// missed days older than this aren't sent anymore
-	usageMaxDays = 7
+	// same as in the panel, it only removes old files while it counts
+	usageKeepDays = 90
 	// a server whose features.json lags or that runs a private plugin, its name could tell who the provider is
 	usageOther = "plugin:other"
 )
@@ -99,20 +103,21 @@ type usageFeature struct {
 }
 
 type usagePayload struct {
-	Schema      int                      `json:"schema"`
-	InstallID   string                   `json:"install_id"`
-	Day         string                   `json:"day"`
+	Schema    int    `json:"schema"`
+	InstallID string `json:"install_id"`
+	// the Monday the week starts on
+	Week        string                   `json:"week"`
 	Version     string                   `json:"version"`
 	Edition     string                   `json:"edition"`
-	Accounts    string                   `json:"accounts"`
+	Totals      *usageTotals             `json:"totals"`
 	ActiveUsers int                      `json:"active_users"`
 	OptedOut    int                      `json:"opted_out"`
 	Enabled     []string                 `json:"enabled"`
 	Features    map[string]*usageFeature `json:"features"`
 }
 
-func usageIDFile() string   { return filepath.Join(usageDir, "install_id") }
-func usageSentFile() string { return filepath.Join(usageDir, "sent") }
+func usageIDFile() string   { return filepath.Join(usageStateDir, "install_id") }
+func usageSentFile() string { return filepath.Join(usageStateDir, "sent") }
 
 func usageSharing() bool {
 	return conf.Get(usageConfig, "usage_stats") == "on" && conf.Get(usageConfig, "usage_stats_share") == "on"
@@ -126,13 +131,8 @@ func usageReport(args []string) int {
 			return 1
 		}
 	}
-	yesterday := usageNow().AddDate(0, 0, -1).Format(time.DateOnly)
 	if dryRun {
-		p, err := usagePayloadFor(yesterday)
-		if errors.Is(err, os.ErrNotExist) {
-			fmt.Println("Nothing was counted on " + yesterday + ", so there is no report for it.")
-			return 0
-		}
+		p, err := usagePayloadFor(usageMonday(usageNow()))
 		if err != nil {
 			fmt.Println("Error: " + err.Error())
 			return 1
@@ -145,6 +145,7 @@ func usageReport(args []string) int {
 		fmt.Println(string(out))
 		return 0
 	}
+	pruneUsageDays()
 	if !usageSharing() {
 		forgetUsageID()
 		fmt.Println("Sharing usage stats is off, nothing sent.")
@@ -154,11 +155,18 @@ func usageReport(args []string) int {
 		fmt.Println("There is no address to send usage reports to yet, nothing sent.")
 		return 0
 	}
-	// cron passes this so all servers don't report in the same second
-	if cli.HasFlag(args, "--wait") {
-		usageSleep(mathrand.N(30 * time.Minute))
+	return sendUsageReport(cli.HasFlag(args, "--wait"))
+}
+
+// pruneUsageDays removes old counts, also after the admin turned counting off
+func pruneUsageDays() {
+	oldest := usageNow().AddDate(0, 0, -usageKeepDays).Format(time.DateOnly)
+	files, _ := filepath.Glob(filepath.Join(usageDir, "????-??-??.json"))
+	for _, f := range files {
+		if filepath.Base(f) < oldest {
+			os.Remove(f)
+		}
 	}
-	return sendUsageReports(yesterday)
 }
 
 // forgetUsageID makes a later opt in start as a new, unrelated install
@@ -167,50 +175,56 @@ func forgetUsageID() {
 	os.Remove(usageSentFile())
 }
 
-func sendUsageReports(yesterday string) int {
+// usageMonday is the first day of the week t is in
+func usageMonday(t time.Time) time.Time {
+	return t.AddDate(0, 0, -(int(t.Weekday())+6)%7)
+}
+
+// sendUsageReport sends last week once, the cron job runs daily so a server that was off on Monday sends it later
+func sendUsageReport(wait bool) int {
+	monday := usageMonday(usageNow()).AddDate(0, 0, -7)
+	week := monday.Format(time.DateOnly)
 	last := strings.TrimSpace(conf.Read(usageSentFile()))
-	lastDay, err := time.Parse(time.DateOnly, last)
-	if err != nil {
-		// days from before the admin agreed stay here, the first report is about today
-		if err := os.WriteFile(usageSentFile(), []byte(yesterday+"\n"), 0o640); err != nil {
+	if _, err := time.Parse(time.DateOnly, last); err != nil {
+		// the first run only marks last week, so the admin can turn sharing off before anything is sent
+		if err := os.MkdirAll(usageStateDir, 0o700); err != nil {
 			fmt.Println("Error: " + err.Error())
 			return 1
 		}
-		fmt.Println("Sharing was just turned on, the first report goes out tomorrow.")
+		if err := os.WriteFile(usageSentFile(), []byte(week+"\n"), 0o640); err != nil {
+			fmt.Println("Error: " + err.Error())
+			return 1
+		}
+		fmt.Println("Sharing is on, the first report goes out next week.")
 		return 0
 	}
-	end, _ := time.Parse(time.DateOnly, yesterday)
-	first := lastDay.AddDate(0, 0, 1)
-	if oldest := end.AddDate(0, 0, 1-usageMaxDays); first.Before(oldest) {
-		first = oldest
+	if last >= week {
+		fmt.Printf("The report for the week of %s is already sent, the next one goes out next week.\n", last)
+		return 0
+	}
+	// cron passes this so all servers don't report in the same second
+	if wait {
+		usageSleep(mathrand.N(30 * time.Minute))
 	}
 	id, err := usageInstallID()
 	if err != nil {
 		fmt.Println("Error: " + err.Error())
 		return 1
 	}
-	sent := 0
-	for d := first; !d.After(end); d = d.AddDate(0, 0, 1) {
-		day := d.Format(time.DateOnly)
-		p, err := usagePayloadFor(day)
-		if err == nil {
-			p.InstallID = id
-			if err = postUsage(p); err == nil {
-				sent++
-			}
-		} else if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
-		if err != nil {
-			fmt.Printf("Error: report for %s: %v. It goes with the next run.\n", day, err)
-			return 1
-		}
-		if err := os.WriteFile(usageSentFile(), []byte(day+"\n"), 0o640); err != nil {
-			fmt.Println("Error: " + err.Error())
-			return 1
-		}
+	p, err := usagePayloadFor(monday)
+	if err == nil {
+		p.InstallID = id
+		err = postUsage(p)
 	}
-	fmt.Printf("Sent %d usage report(s).\n", sent)
+	if err != nil {
+		fmt.Printf("Error: report for the week of %s: %v. It goes with the next run.\n", week, err)
+		return 1
+	}
+	if err := os.WriteFile(usageSentFile(), []byte(week+"\n"), 0o640); err != nil {
+		fmt.Println("Error: " + err.Error())
+		return 1
+	}
+	fmt.Printf("Sent the usage report for the week of %s.\n", week)
 	return 0
 }
 
@@ -249,22 +263,36 @@ func postUsage(p *usagePayload) error {
 	return nil
 }
 
-// usagePayloadFor adds up one day without anything that points at a user or the server
-func usagePayloadFor(day string) (*usagePayload, error) {
-	raw, err := os.ReadFile(filepath.Join(usageDir, day+".json"))
+// readUsageDay doesn't follow links, the panel owns that folder and this runs as root
+func readUsageDay(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New(path + " is not a regular file")
+	}
+	return io.ReadAll(io.LimitReader(f, 64<<20))
+}
+
+// usagePayloadFor adds up the week that starts on monday without anything that points at a user or the server
+func usagePayloadFor(monday time.Time) (*usagePayload, error) {
 	// feature > user id > session, jwt, mcp_token or ai_assistant > uses, writes, errors
-	var counts map[string]map[string]map[string][3]int
-	if err := json.Unmarshal(raw, &counts); err != nil {
-		return nil, fmt.Errorf("%s.json is not readable: %w", day, err)
+	type dayCounts map[string]map[string]map[string][3]int
+	var days []dayCounts
+	for i := range 7 {
+		var c dayCounts
+		// a day without a file or with a bad one doesn't stop the report
+		if raw, err := readUsageDay(filepath.Join(usageDir, monday.AddDate(0, 0, i).Format(time.DateOnly)+".json")); err == nil && json.Unmarshal(raw, &c) == nil {
+			days = append(days, c)
+		}
 	}
 	rows, err := usageAccountRows()
 	if err != nil {
 		return nil, fmt.Errorf("could not read the accounts: %w", err)
 	}
-	included := map[string]bool{}
+	included := map[string]string{}
 	optedOut := 0
 	for _, r := range rows {
 		if len(r) < 2 {
@@ -274,11 +302,16 @@ func usagePayloadFor(day string) (*usagePayload, error) {
 			optedOut++
 			continue
 		}
-		included[r[0]] = true
+		included[r[0]] = r[1]
 	}
+	totals, err := usageTotalsFor(included)
+	if err != nil {
+		return nil, fmt.Errorf("could not read the database: %w", err)
+	}
+	totals.Users = len(rows)
 
 	names := newUsageNames()
-	p := &usagePayload{Schema: 1, Day: day, Version: usageVersion(), Edition: "community", Accounts: accountRange(len(rows)),
+	p := &usagePayload{Schema: 1, Week: monday.Format(time.DateOnly), Version: usageVersion(), Edition: "community", Totals: totals,
 		OptedOut: optedOut, Enabled: []string{}, Features: map[string]*usageFeature{}}
 	if conf.Get(usageConfig, "key") != "" {
 		p.Edition = "enterprise"
@@ -295,27 +328,29 @@ func usagePayloadFor(day string) (*usagePayload, error) {
 
 	active := map[string]bool{}
 	users := map[string]map[string]bool{}
-	for feature, byUser := range counts {
-		if slices.Contains(usageSkipped, feature) {
-			continue
-		}
-		name := names.public(feature)
-		for id, vias := range byUser {
-			if !included[id] {
+	for _, counts := range days {
+		for feature, byUser := range counts {
+			if slices.Contains(usageSkipped, feature) {
 				continue
 			}
-			f := p.Features[name]
-			if f == nil {
-				f = &usageFeature{Via: map[string]int{}}
-				p.Features[name], users[name] = f, map[string]bool{}
-			}
-			for via, n := range vias {
-				f.Uses += n[0]
-				f.Writes += n[1]
-				f.Errors += n[2]
-				if n[0] > 0 {
-					f.Via[via] += n[0]
-					users[name][id], active[id] = true, true
+			name := names.public(feature)
+			for id, vias := range byUser {
+				if _, ok := included[id]; !ok {
+					continue
+				}
+				f := p.Features[name]
+				if f == nil {
+					f = &usageFeature{Via: map[string]int{}}
+					p.Features[name], users[name] = f, map[string]bool{}
+				}
+				for via, n := range vias {
+					f.Uses += n[0]
+					f.Writes += n[1]
+					f.Errors += n[2]
+					if n[0] > 0 {
+						f.Via[via] += n[0]
+						users[name][id], active[id] = true, true
+					}
 				}
 			}
 		}
@@ -324,25 +359,13 @@ func usagePayloadFor(day string) (*usagePayload, error) {
 		p.Features[name].Users = len(ids)
 	}
 	p.ActiveUsers = len(active)
+	totals.ModulesPerUser = modulesPerUser(users)
 	return p, nil
 }
 
 func usageOptedOut(server string) bool {
 	_, err := os.Lstat(filepath.Join(usageHome, filepath.Base(server), "analytics.optout"))
 	return err == nil
-}
-
-// accountRange is rough on purpose, an exact count would make a server easier to recognise
-func accountRange(n int) string {
-	switch {
-	case n <= 20:
-		return "1-20"
-	case n <= 100:
-		return "21-100"
-	case n <= 500:
-		return "101-500"
-	}
-	return "500+"
 }
 
 var usageVersionRe = regexp.MustCompile(`^\d+(\.\d+){1,3}$`)

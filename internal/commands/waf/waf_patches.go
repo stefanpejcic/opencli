@@ -200,10 +200,27 @@ func writePatches(path, content string) error {
 	return os.Rename(tmp, path)
 }
 
+// wordpressUsed is true when a domain has the WordPress profile, the only ones that load these rules
+func wordpressUsed() bool {
+	for _, dir := range patchConfDirs {
+		files, _ := filepath.Glob(dir + "/*.conf")
+		for _, f := range files {
+			if strings.Contains(conf.Read(f), "/wordpress-rule-exclusions-plugin/plugins/") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // updatePatches downloads newer rules and loads them, caddy refusing them puts everything back
 func updatePatches() error {
 	if patchesState() == "off" {
 		fmt.Println("OpenPanel Rule Set is turned off, nothing to update.")
+		return nil
+	}
+	if !wordpressUsed() {
+		fmt.Println("No domain uses the WordPress profile, the OpenPanel Rule Set isn't downloaded.")
 		return nil
 	}
 	old := conf.Read(patchesFile())
@@ -294,7 +311,7 @@ func showPatches() {
 		fmt.Println("OpenPanel Rule Set is off.")
 		return
 	case "missing":
-		fmt.Println("OpenPanel Rule Set is not downloaded yet, run: opencli waf ruleset update")
+		fmt.Println("OpenPanel Rule Set is not downloaded, that happens when a domain gets the WordPress profile.")
 		return
 	}
 	text := conf.Read(patchesFile())
@@ -325,6 +342,10 @@ func patchesCmd(action string) int {
 	case "", "status":
 		showPatches()
 	case "enable":
+		if !wafModule() {
+			fmt.Fprintln(os.Stderr, "Error: CorazaWAF is not enabled, enable it first with: opencli waf enable")
+			return 1
+		}
 		err = enablePatches()
 	case "disable":
 		err = disablePatches()

@@ -46,6 +46,7 @@ var (
 	emailRe  = rx.New(`^[^\s@"'\\/]{1,64}@[A-Za-z0-9_.-]{1,253}$`)
 	wordRe   = rx.New(`^[a-z][a-z0-9_-]{0,40}$`)
 	numRe    = rx.New(`^[0-9]{1,12}$`)
+	lookupRe = rx.New(`^https?://[A-Za-z0-9.:\[\]-]+(/[A-Za-z0-9._~:/?=&%{}-]*)?$`)
 	quotaRe  = rx.New(`^(?i)[0-9]+(\.[0-9]+)?\s?[KMGT]?B?$|^unlimited$|^0$`)
 	ipListRe = rx.New(`^[0-9A-Fa-f:.,/ ]*$`)
 	ruleRe   = rx.New(`^[A-Za-z0-9_ .-]*$`)
@@ -79,6 +80,9 @@ func site(s string) bool {
 	d, rest, _ := strings.Cut(s, "/")
 	return domain(d) && !strings.Contains(rest, "..") && len(rest) <= 1024 && clean(rest)
 }
+
+// lookupURL is a plain web address without spaces or quotes
+func lookupURL(s string) bool { return len(s) <= 512 && lookupRe.MatchString(s) }
 
 func ipList(s string) bool { return len(s) <= 8192 && ipListRe.MatchString(s) }
 func rules(s string) bool  { return len(s) <= 4096 && ruleRe.MatchString(s) }
@@ -225,7 +229,7 @@ var allowed = map[string][]spec{
 	"php-domain":            {{pos: []kind{domain, lit("--update"), phpRe.MatchString}}},
 	"files-fix_permissions": {{pos: []kind{username}}, {pos: []kind{username, relPath}}},
 
-	"waf":      {{pos: []kind{lit("tags", "ids")}}},
+	"waf":      {{pos: []kind{lit("tags", "ids")}}, {pos: []kind{lit("ruleset"), lit("update")}}},
 	"sentinel": {{flags: with(with(with(map[string]kind{}, "--action=", wordRe.MatchString), "--title ", text), "--message ", text)}},
 
 	"websites-secure": {
@@ -234,6 +238,9 @@ var allowed = map[string][]spec{
 	},
 	"websites-vulnerability": {{pos: []kind{site}}},
 	"websites-pagespeed":     {{pos: []kind{site}}},
+
+	// public data on a slave, the master only serves the addresses on its own list
+	"cluster-lookup": {{pos: []kind{lookupURL}}},
 
 	// root podman for the shared containers, one fixed action each
 	"panel-svc": panelSvcSpecs,

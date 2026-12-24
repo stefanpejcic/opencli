@@ -453,6 +453,15 @@ func (r *run) checkDNS() {
 		r.printf("%s DNS check disabled.\n", cWarn)
 		return
 	}
+	if !conf.ModuleEnabled("dns") {
+		r.pass++
+		r.printf("%s DNS module is off, DNS isn't checked.\n", cOK)
+		r.resolveNotification("Nameservers do not resolve to local IPs", false)
+		if d := sh.Opencli("domain").NoErr().Str(); domainRe.MatchString(d) {
+			r.resolveNotification(d+" does not resolve to ", true)
+		}
+		return
+	}
 	if age, ok := ageSecs(lockFileForDNSCheck); ok && age < 3600 {
 		r.warn++
 		r.printf("%s DNS check skipped (last run %dm ago).\n", cWarn, age/60)

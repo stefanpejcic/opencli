@@ -55,6 +55,7 @@ func TestPanelCallsAllowed(t *testing.T) {
 		{"sentinel", "--action=user_password", "--title", "User account password change", "--message", "Password for user account 'alice' has been changed."},
 		{"websites-secure", "--list-available-rules"}, {"websites-secure", "example.com", "--rules=xmlrpc wp-config"}, {"websites-secure", "example.com", "--disable-all"},
 		{"websites-vulnerability", "example.com"}, {"websites-pagespeed", "example.com/blog"},
+		{"cluster-lookup", "https://api.openpanel.com/eol/nodejs.json"}, {"cluster-lookup", "https://hub.docker.com/v2/repositories/library/ruby/tags?page_size=100&page=2"},
 		{"panel-svc", "caddy-reload"}, {"panel-svc", "containers", "-a"}, {"panel-svc", "running", "clamav"},
 		{"panel-svc", "dns-check", "example.com"}, {"panel-svc", "dns-reload", "example.com"}, {"panel-svc", "mail-dkim", "example.com"},
 		{"panel-svc", "mail-master", "ensure"}, {"panel-svc", "doveconf", "quota_mail_size"}, {"panel-svc", "golub-sso", "info@example.com"},
@@ -93,6 +94,7 @@ func TestEscalationsRefused(t *testing.T) {
 		{"panel-svc", "running", "$(id)"}, {"panel-svc", "dns-check", "a;rm"}, {"panel-svc", "clamav-kill", "-9"},
 		{"panel-svc", "doveconf", "auth_mechanisms"}, {"panel-svc", "webmail-token", "../../etc/x"}, {"panel-svc", "mail-master", "add", "openpanel"}, {"panel-svc", "webmail-token", "wmt_abcdefghijklmnopqrstuvwxyz012345"}, {"panel-svc", "golub-sso", "x;id"},
 		{"domain", "set", "evil.com"}, {"port", "set", "22"},
+		{"cluster-lookup", "file:///etc/shadow"}, {"cluster-lookup", "--help"}, {"cluster-lookup", "https://a.test/ x"}, {"cluster-lookup", "https://a.test/", "/etc/passwd"},
 		{"waf", "ruleset", "x"},
 		{"domains-delete", "example.com\x00"},
 	}

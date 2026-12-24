@@ -35,6 +35,9 @@ func TestLookup(t *testing.T) {
 		{"error page with 200", "", answer(200, "<html>", 0), backup, "203.0.113.2"},
 		{"ipv6 answer to an ipv4 question", "", answer(200, "2001:db8::1", 0), backup, "203.0.113.2"},
 		{"both are down", "", down, down, ""},
+		{"off asks nobody", Off, backup, backup, ""},
+		{"a fixed address asks nobody", "198.51.100.9", backup, backup, "198.51.100.9"},
+		{"a fixed ipv6 address says nothing about ipv4", "2001:db8::9", backup, backup, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			old := sources
@@ -53,6 +56,9 @@ func TestUsable(t *testing.T) {
 		`"https://ip.example.com"`:    "https://ip.example.com",
 		"":                            "",
 		"ip.example.com":              "",
+		"off":                         Off,
+		`"OFF"`:                       Off,
+		"198.51.100.9":                "198.51.100.9",
 		"ftp://ip.example.com":        "",
 		"https://a.example.com/;id":   "",
 		"https://a.example.com/$(id)": "",

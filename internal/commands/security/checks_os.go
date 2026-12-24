@@ -31,7 +31,7 @@ package security
 
 import (
 	"encoding/json"
-	"net/http"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/extdata"
 	"opencli/internal/livepatch"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -53,7 +54,7 @@ var (
 	eolFetch = fetchEOL
 )
 
-// os-release names to endoflife.date products, same list as the OpenAdmin dashboard
+// os-release names to the products on api.openpanel.com/eol, same list as the OpenAdmin dashboard
 var eolProducts = []struct {
 	re      *regexp.Regexp
 	product string
@@ -75,18 +76,17 @@ type eolInfo struct {
 
 func fetchEOL(product, cycle string) (eolInfo, error) {
 	var e eolInfo
-	c := &http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Get("https://endoflife.date/api/" + product + "/" + cycle + ".json")
+	base := extdata.EOLBase()
+	if base == "" {
+		return e, errors.New("eol_url is off")
+	}
+	body, err := extdata.Get(base+product+"/"+cycle+".json", 10*time.Second)
 	if err != nil {
 		return e, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return e, os.ErrNotExist
-	}
 	// the api gives eol and extendedSupport as a date, or false when there is none
 	var raw map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return e, err
 	}
 	e.EOL, _ = raw["eol"].(string)
@@ -103,7 +103,7 @@ func eolFor(product, cycle string) eolInfo {
 	}
 	e, err := eolFetch(product, cycle)
 	if err != nil {
-		// an old answer beats none when endoflife.date is down
+		// an old answer beats none when the service is down
 		return cached
 	}
 	e.FetchedAt = now().Unix()

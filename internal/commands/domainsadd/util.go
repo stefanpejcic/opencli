@@ -35,12 +35,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/extdata"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -202,6 +204,21 @@ func dkimBlock(dkimFile string) string {
 		lines[i] = dkimRe.ReplaceAllLiteralString(l, "mail._domainkey\t14400\tIN")
 	}
 	return "\n" + strings.Join(lines, "\n") + "\n"
+}
+
+// refreshSuffixList gets the list from our API, the source itself is asked only when this server has no copy at all
+func refreshSuffixList(path string) bool {
+	if extdata.Off(extdata.SuffixKey) {
+		return false
+	}
+	if b, err := extdata.SuffixList(); err == nil {
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		return conf.WriteTmp(path+".tmp", b, 0o644) == nil && os.Rename(path+".tmp", path) == nil
+	}
+	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+		return false
+	}
+	return wgetFile("https://publicsuffix.org/list/public_suffix_list.dat", path, 3)
 }
 
 // wgetFile is `wget --timeout=5 --tries=N -q --inet4-only -O dest url`, dest is left behind on failure like wget does

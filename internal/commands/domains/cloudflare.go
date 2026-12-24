@@ -30,11 +30,8 @@
 package domains
 
 import (
-	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,6 +41,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
+	"opencli/internal/extdata"
 	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -127,6 +125,13 @@ func cloudflare(args []string) int {
 		}
 	}
 
+	// without fresh ranges Cloudflare could be locked out, lifting it still works
+	off := extdata.Off(extdata.CloudflareKey)
+	if off && action == "enable" {
+		fmt.Println("ERROR: Cloudflare-only access can't be enabled while the Cloudflare IP ranges are turned off, turn them on with: opencli config update cloudflare_ranges yes")
+		return 1
+	}
+
 	if action == "status" && target == "" {
 		target = "--all"
 	}
@@ -142,6 +147,10 @@ func cloudflare(args []string) int {
 	}
 
 	// no action, refresh the template when some domain uses it
+	if off {
+		fmt.Println("Cloudflare IP ranges are turned off, enable them with: opencli config update cloudflare_ranges yes")
+		return 0
+	}
 	used := 0
 	files, _ := filepath.Glob(cfDomainDir + "/*.conf")
 	for _, f := range files {
@@ -340,31 +349,6 @@ func cfDomains(action string, targets []string) int {
 	return failed
 }
 
-// cfFetch ends the command with curl's exit code when the download fails
-func cfFetch(url string) string {
-	resp, err := http.Get(url)
-	if err != nil {
-		code, msg := 1, err.Error()
-		var dns *net.DNSError
-		if errors.As(err, &dns) {
-			code, msg = 6, "Could not resolve host: "+dns.Name
-		}
-		fmt.Fprintf(os.Stderr, "curl: (%d) %s\n", code, msg)
-		cli.Exit(code)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		fmt.Fprintf(os.Stderr, "curl: (22) The requested URL returned error: %d\n", resp.StatusCode)
-		cli.Exit(22)
-	}
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "curl: (18) %s\n", err)
-		cli.Exit(18)
-	}
-	return strings.TrimRight(string(b), "\n")
-}
-
 func nonBlank(s string) []string {
 	var res []string
 	for _, l := range strings.Split(s, "\n") {
@@ -378,13 +362,11 @@ func nonBlank(s string) []string {
 func cfUpdateTemplate() {
 	fmt.Println("Updating list of Cloudflare IP ranges...")
 
-	raw4 := cfFetch("https://www.cloudflare.com/ips-v4")
-	raw6 := cfFetch("https://www.cloudflare.com/ips-v6")
-	if raw4 == "" || raw6 == "" {
-		fmt.Println("ERROR: Failed to retrieve Cloudflare IP ranges.")
+	v4, v6, err := extdata.CloudflareRanges()
+	if err != nil {
+		fmt.Println("ERROR: Failed to retrieve Cloudflare IP ranges: " + err.Error())
 		cli.Exit(1)
 	}
-	v4, v6 := nonBlank(raw4), nonBlank(raw6)
 
 	fmt.Printf("Retrieved %d IPv4 Cloudflare ranges:\n", len(v4))
 	for _, ip := range v4 {
@@ -439,7 +421,7 @@ func cfUpdateTemplate() {
 
 	var ips []string
 	seen = map[string]bool{}
-	for _, group := range [][]string{{raw4}, {raw6}, opIPs, serverIPs} {
+	for _, group := range [][]string{v4, v6, opIPs, serverIPs} {
 		for _, chunk := range group {
 			for _, l := range nonBlank(chunk) {
 				if !seen[l] {

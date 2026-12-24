@@ -228,6 +228,10 @@ func listDomainPlugins(domain string) {
 }
 
 func updateRules() int {
+	if !wafModule() {
+		fmt.Println("CorazaWAF is not enabled, nothing to update.")
+		return 0
+	}
 	if os.Chdir(crsDir+"/") != nil {
 		fmt.Println("Failed to enter modsec directory: /etc/openpanel/caddy/coreruleset/")
 		return 1

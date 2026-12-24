@@ -166,3 +166,20 @@ func TestPatchesOffAndOn(t *testing.T) {
 		t.Fatalf("rules not back on: %v, %d reloads", err, *reloads)
 	}
 }
+
+func TestPatchesAreNotDownloadedWithoutWordPress(t *testing.T) {
+	oDir, oConfs, oDl := patchesDir, patchConfDirs, patchDownload
+	t.Cleanup(func() { patchesDir, patchConfDirs, patchDownload = oDir, oConfs, oDl })
+	dir := t.TempDir()
+	patchesDir, patchConfDirs = dir+"/patches", []string{dir}
+	if err := os.WriteFile(dir+"/a.example.com.conf", []byte(vhost), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	patchDownload = func(url, _ string) bool {
+		t.Error("downloaded " + url)
+		return false
+	}
+	if err := updatePatches(); err != nil || patchesState() != "missing" {
+		t.Errorf("err %v, state %s", err, patchesState())
+	}
+}

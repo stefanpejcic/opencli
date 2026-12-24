@@ -128,6 +128,10 @@ var (
 func secDNS(s *sec) {
 	u, r := s.u, s.r
 	s.section("DNS")
+	if !conf.ModuleEnabled("dns") {
+		s.row("DNS", "the dns module is off, records aren't checked")
+		return
+	}
 
 	r.needNameservers()
 	nsConf := r.nsConf
