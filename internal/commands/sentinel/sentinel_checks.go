@@ -710,14 +710,15 @@ type cleanup struct {
 }
 
 func (c *cleanup) podman() {
-	// a prune would remove stopped containers that are being replaced
+	// an update pulls images before their containers exist
 	done, ok := touchContainers()
 	if !ok {
 		c.imgErr = "an update is replacing containers"
 		return
 	}
 	defer done()
-	tmo(30, "podman", "system", "prune", "-f", "--filter", "until=24h").Quiet().Run()
+	// only images: system prune also deletes stopped containers, after a reboot that's every container that hasn't started yet
+	tmo(30, "podman", "image", "prune", "-f", "--filter", "until=24h").Quiet().Run()
 	homes, _ := filepath.Glob("/home/*")
 	sort.Strings(homes)
 	for _, ctx := range homes {
@@ -728,7 +729,7 @@ func (c *cleanup) podman() {
 		if err != nil {
 			continue
 		}
-		tmo(15, "podman", "--remote", "system", "prune", "-f", "--filter", "until=24h").Env(fmt.Sprintf("CONTAINER_HOST=unix:///hostfs/run/user/%d/podman/podman.sock", uid)).Quiet().Run()
+		tmo(15, "podman", "--remote", "image", "prune", "-f", "--filter", "until=24h").Env(fmt.Sprintf("CONTAINER_HOST=unix:///hostfs/run/user/%d/podman/podman.sock", uid)).Quiet().Run()
 	}
 	c.imgRemoved, c.imgFailed, c.imgErr = pruneSharedImages()
 }
@@ -773,7 +774,7 @@ func (r *run) checkDiskUsage() {
 		c.step("package cache", cleanupPackageCache) &&
 		c.step("old and rotated logs", cleanupOldLogs) &&
 		c.step("logs over 1GB", func() { c.bigLogs = cleanupLargeLogs() }) &&
-		c.step("unused podman data and images", c.podman) &&
+		c.step("unused images", c.podman) &&
 		c.step("users' Trash", func() { c.trashEmptied, c.trashFailed = emptyUsersTrash() })
 
 	msg := " Cleaned up " + strings.Join(c.steps, ", ") + "."

@@ -30,6 +30,7 @@ package sentinel
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,5 +65,35 @@ func TestReplacedPHP(t *testing.T) {
 		if replacedPHP(name) != want {
 			t.Errorf("%s: got %v", name, !want)
 		}
+	}
+}
+
+// after a reboot every container is stopped until --startup gets to it, a prune of anything but images would delete them
+func TestDiskCleanupPrunesOnlyImages(t *testing.T) {
+	defer func(p string) { podman.ContainerLock = p }(podman.ContainerLock)
+	dir := t.TempDir()
+	podman.ContainerLock = filepath.Join(dir, "lock")
+	calls := filepath.Join(dir, "calls")
+	if err := os.WriteFile(filepath.Join(dir, "podman"), []byte("#!/bin/sh\necho \"$@\" >> "+calls+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+
+	(&cleanup{}).podman()
+	out, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned := false
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if strings.Contains(l, "prune") {
+			pruned = true
+			if !strings.Contains(l, "image prune") {
+				t.Errorf("the disk cleanup ran podman %s", l)
+			}
+		}
+	}
+	if !pruned {
+		t.Error("images weren't pruned")
 	}
 }
