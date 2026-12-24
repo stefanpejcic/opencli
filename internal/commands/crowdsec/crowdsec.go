@@ -4,7 +4,7 @@
 // Usage: opencli crowdsec [status|install|uninstall|start|stop|sharing|refresh] [--json]
 // Author: Stefan Pejcic
 // Created: 30.11.2026
-// Last Modified: 30.11.2026
+// Last Modified: 24.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -75,13 +75,14 @@ const (
 	loginWL     = "/etc/openpanel/openadmin/ssh_whitelist.conf"
 	servicesJS  = "/etc/openpanel/openadmin/config/services.json"
 	// below 1024 only root can bind, so no hosting account can sit on the port the root bouncer trusts
-	firstPort   = 818
-	unprivStart = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
-	repoRPM     = "/etc/yum.repos.d/crowdsec_crowdsec.repo"
-	repoAPT     = "/etc/apt/sources.list.d/crowdsec_crowdsec.list"
-	repoKeyring = "/etc/apt/keyrings/crowdsec_crowdsec-archive-keyring.gpg"
-	repoGPGKey  = "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
-	repoRPMBody = `[crowdsec_crowdsec]
+	firstPort    = 818
+	installTries = 4
+	unprivStart  = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+	repoRPM      = "/etc/yum.repos.d/crowdsec_crowdsec.repo"
+	repoAPT      = "/etc/apt/sources.list.d/crowdsec_crowdsec.list"
+	repoKeyring  = "/etc/apt/keyrings/crowdsec_crowdsec-archive-keyring.gpg"
+	repoGPGKey   = "https://packagecloud.io/crowdsec/crowdsec/gpgkey"
+	repoRPMBody  = `[crowdsec_crowdsec]
 name=crowdsec_crowdsec
 baseurl=https://packagecloud.io/crowdsec/crowdsec/rpm_any/rpm_any/$basearch
 repo_gpgcheck=1
@@ -117,7 +118,57 @@ func usage() {
 	fmt.Println("  refresh             Copy the CSF allow list, OpenAdmin's login whitelist and the server's own IPs into CrowdSec and pick up logs of new domains.")
 }
 
-func installed() bool { return sh.Has("cscli") }
+// a package whose setup script failed leaves cscli behind too, that one has to be installed again
+func installed() bool { return sh.Has("cscli") && !halfInstalled(dpkgState("crowdsec")) }
+
+// dpkgState is e.g. "install ok installed", empty on servers without dpkg or the package
+func dpkgState(name string) string {
+	if !sh.Has("dpkg-query") {
+		return ""
+	}
+	return strings.TrimSpace(sh.C("dpkg-query", "-W", "-f", "${Status}", name).NoErr().Str())
+}
+
+// halfInstalled is true for unpacked, half-configured and other states between not installed and installed
+func halfInstalled(state string) bool {
+	return state != "" && !strings.HasSuffix(state, " installed") && !strings.HasSuffix(state, " config-files") && !strings.HasSuffix(state, " not-installed")
+}
+
+// the setup script skips registration when these files exist, also when it failed before it wrote anything in them
+func dropEmptyCreds(files ...string) {
+	for _, f := range files {
+		if st, err := os.Stat(f); err == nil && st.Size() == 0 {
+			os.Remove(f)
+		}
+	}
+}
+
+// installPkg tries again when it fails: the crowdsec package downloads its rules and a GeoIP database while it installs, one dropped connection fails all of it
+func installPkg(name string) bool {
+	for i := 1; ; i++ {
+		ok := false
+		if halfInstalled(dpkgState(name)) {
+			dropEmptyCreds(csCreds, csOnline)
+			ok = sh.C("dpkg", "--configure", name).Env("DEBIAN_FRONTEND=noninteractive").OK()
+		} else {
+			ok = pkg("install", name)
+		}
+		if ok || i == installTries {
+			return ok
+		}
+		fmt.Printf("Installing %s did not finish, trying again in %d seconds (%d of %d)...\n", name, i*15, i+1, installTries)
+		time.Sleep(time.Duration(i*15) * time.Second)
+	}
+}
+
+// purgeLeftovers forgets packages removed without their configuration, dpkg doesn't put files back that were deleted from /etc and crowdsec doesn't start without them
+func purgeLeftovers() {
+	for name, file := range map[string]string{"crowdsec": csDir + "/config.yaml", bouncerPkg: csBouncer} {
+		if strings.HasSuffix(dpkgState(name), " config-files") && !conf.Exists(file) {
+			sh.C("dpkg", "--purge", name).Quiet().Run()
+		}
+	}
+}
 
 func active(unit string) bool {
 	return sh.C("systemctl", "is-active", "--quiet", unit).Quiet().OK()
@@ -280,6 +331,7 @@ func addRepo() bool {
 }
 
 func install() int {
+	purgeLeftovers()
 	port, err := lapiPort()
 	if err != nil {
 		cli.Errf("[ERROR] %v", err)
@@ -289,8 +341,8 @@ func install() int {
 		writeLocal(port, sharingOn())
 	}
 	if !installed() {
-		if !addRepo() || !pkg("install", "crowdsec") || !installed() {
-			cli.Errf("[ERROR] Installing CrowdSec failed - please check the above output.")
+		if !addRepo() || !installPkg("crowdsec") || !installed() {
+			cli.Errf("[ERROR] Installing CrowdSec failed - please check the above output. To continue where it stopped, run: opencli crowdsec install")
 			return 1
 		}
 	} else {
@@ -302,7 +354,7 @@ func install() int {
 
 	if !sh.Has("crowdsec-firewall-bouncer") {
 		fmt.Println("Installing the firewall bouncer...")
-		if !pkg("install", bouncerPkg) {
+		if !installPkg(bouncerPkg) {
 			cli.Errf("[ERROR] Installing the CrowdSec firewall bouncer failed - please check the above output.")
 			return 1
 		}
@@ -566,7 +618,16 @@ func uninstall() int {
 	sh.C("systemctl", "daemon-reload").Run()
 
 	fmt.Println("Removing packages...")
-	pkg("remove", bouncerPkg, "crowdsec")
+	if sh.Has("dpkg-query") {
+		// purge, dpkg remembers removed packages and the next install would come without the files deleted below
+		for _, name := range []string{bouncerPkg, "crowdsec"} {
+			if st := dpkgState(name); st != "" && !strings.HasSuffix(st, " not-installed") {
+				pkg("purge", name)
+			}
+		}
+	} else {
+		pkg("remove", bouncerPkg, "crowdsec")
+	}
 	// the bouncer leaves its tables behind when it's killed instead of stopped
 	if sh.Has("nft") {
 		sh.C("nft", "delete", "table", "ip", "crowdsec").Quiet().Run()
