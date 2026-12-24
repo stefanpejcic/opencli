@@ -444,10 +444,14 @@ func realtimeScan() Layer {
 	l := Layer{ID: "realtime_scan", Facts: map[string]any{}}
 	raw := sh.Opencli("malware-realtime", "status", "--json").Timeout(30 * time.Second).NoErr().Str()
 	var s struct {
-		Enabled bool   `json:"enabled"`
-		Scanner string `json:"scanner"`
-		License string `json:"imunify_license"`
-		State   *struct {
+		Enabled  bool   `json:"enabled"`
+		Scanner  string `json:"scanner"`
+		License  string `json:"imunify_license"`
+		Scanners []struct {
+			Name      string `json:"name"`
+			Available bool   `json:"available"`
+		} `json:"scanners"`
+		State *struct {
 			Detections  int64 `json:"detections"`
 			Quarantined int64 `json:"quarantined"`
 			Scanned     int64 `json:"scanned"`
@@ -458,6 +462,13 @@ func realtimeScan() Layer {
 		return l
 	}
 	l.Facts["scanner"] = s.Scanner
+	available := []string{}
+	for _, x := range s.Scanners {
+		if x.Available {
+			available = append(available, x.Name)
+		}
+	}
+	l.Facts["available"] = available
 	if s.State != nil {
 		l.Facts["scanned"] = s.State.Scanned
 		l.Facts["detections"] = s.State.Detections

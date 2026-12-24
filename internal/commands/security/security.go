@@ -41,7 +41,7 @@ import (
 	"opencli/internal/cli"
 )
 
-const usageLine = "opencli security status [--json]"
+const usageLine = "opencli security status [--json] [--only=<layer,layer>]"
 
 func init() {
 	cli.Register(&cli.Command{
@@ -77,15 +77,34 @@ type report struct {
 	Layers    []Layer `json:"layers"`
 }
 
+type collector struct {
+	id  string
+	run func() Layer
+}
+
 // collectors run in parallel, each one has its own timeouts inside
-var collectors = []func() Layer{
-	firewall, bruteForce, blocklists,
-	waf, wafRules, botControl,
-	realtimeScan, imunifyScan, clamav, autoRepair,
-	rblServer,
-	osUpdates, osLayer, sshLogin,
-	adminAccess, apiAccess,
-	sslLayer, sshSessions,
+var collectors = []collector{
+	{"firewall", firewall}, {"brute_force", bruteForce}, {"blocklists", blocklists},
+	{"waf", waf}, {"waf_rules", wafRules}, {"bot_control", botControl},
+	{"realtime_scan", realtimeScan}, {"imunify_scan", imunifyScan}, {"clamav", clamav}, {"auto_repair", autoRepair},
+	{"rbl_server", rblServer},
+	{"os_updates", osUpdates}, {"os", osLayer}, {"ssh", sshLogin},
+	{"admin_access", adminAccess}, {"api_access", apiAccess},
+	{"ssl", sslLayer}, {"ssh_sessions", sshSessions},
+}
+
+// pick keeps the collectors named in a comma separated list, OpenAdmin asks for the ones a saved setting changed
+func pick(all []collector, only string) []collector {
+	var out []collector
+	for _, c := range all {
+		for _, id := range strings.Split(only, ",") {
+			if strings.TrimSpace(id) == c.id {
+				out = append(out, c)
+				break
+			}
+		}
+	}
+	return out
 }
 
 func run(args []string) int {
@@ -93,7 +112,18 @@ func run(args []string) int {
 		fmt.Println("Usage: " + usageLine)
 		return 1
 	}
-	r := collect()
+	run := collectors
+	if only, ok := cli.Value(args, "--only="); ok {
+		if run = pick(collectors, only); len(run) == 0 {
+			var ids []string
+			for _, c := range collectors {
+				ids = append(ids, c.id)
+			}
+			fmt.Println("ERROR: no such layer, use one or more of: " + strings.Join(ids, ", "))
+			return 1
+		}
+	}
+	r := collect(run)
 	if cli.HasFlag(args, "--json") {
 		b, _ := json.MarshalIndent(r, "", "  ")
 		fmt.Println(string(b))
@@ -103,23 +133,23 @@ func run(args []string) int {
 	return 0
 }
 
-func collect() report {
+func collect(collectors []collector) report {
 	start := time.Now()
 	out := make([]Layer, len(collectors))
 	var wg sync.WaitGroup
 	for i, c := range collectors {
 		wg.Add(1)
-		go func(i int, c func() Layer) {
+		go func(i int, c collector) {
 			defer wg.Done()
 			t := time.Now()
 			defer func() { out[i].TookMS = time.Since(t).Milliseconds() }()
 			defer func() {
 				// one broken check must not take the whole report down
 				if e := recover(); e != nil {
-					out[i] = Layer{ID: fmt.Sprintf("check_%d", i), State: stMissing, Facts: map[string]any{"error": fmt.Sprint(e)}}
+					out[i] = Layer{ID: c.id, State: stMissing, Facts: map[string]any{"error": fmt.Sprint(e)}}
 				}
 			}()
-			out[i] = c()
+			out[i] = c.run()
 		}(i, c)
 	}
 	wg.Wait()

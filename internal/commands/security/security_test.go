@@ -179,12 +179,12 @@ func TestSSHFallsBackToConfigFile(t *testing.T) {
 func TestCollectSurvivesPanickingCheck(t *testing.T) {
 	saved := collectors
 	defer func() { collectors = saved }()
-	collectors = []func() Layer{
-		func() Layer { return Layer{ID: "ok", State: stOn} },
-		func() Layer { panic("boom") },
+	collectors = []collector{
+		{"ok", func() Layer { return Layer{ID: "ok", State: stOn} }},
+		{"bad", func() Layer { panic("boom") }},
 	}
-	r := collect()
-	if len(r.Layers) != 2 || r.Layers[0].State != stOn || r.Layers[1].State != stMissing || r.Layers[0].Facts == nil {
+	r := collect(collectors)
+	if len(r.Layers) != 2 || r.Layers[0].State != stOn || r.Layers[1].State != stMissing || r.Layers[1].ID != "bad" || r.Layers[0].Facts == nil {
 		t.Fatalf("%+v", r.Layers)
 	}
 }
@@ -520,5 +520,15 @@ func TestAptSimulateFailureNotCached(t *testing.T) {
 	}
 	if runs != 2 {
 		t.Fatalf("a failed run must not be cached, runs=%d", runs)
+	}
+}
+
+func TestPickLayers(t *testing.T) {
+	got := pick(collectors, "waf_rules, waf,nope")
+	if len(got) != 2 || got[0].id != "waf" || got[1].id != "waf_rules" {
+		t.Fatalf("%v", got)
+	}
+	if len(pick(collectors, "")) != 0 {
+		t.Fatal("nothing asked for")
 	}
 }
