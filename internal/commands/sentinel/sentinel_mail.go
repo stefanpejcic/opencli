@@ -831,6 +831,16 @@ func (r *run) checkSystemLoad() {
 			r.printf("%s Load %d > threshold %d (%d/%d checks), alerting if it stays high.\n", cWarn, load, loadThreshold, r.streak, streakRuns)
 			return
 		}
+		state := readLoadState()
+		if state.onlyLimited() {
+			// the plan limit does its job and nobody else waits, so it's kept on the Notifications page without an email
+			r.warn++
+			r.atLeast1()
+			msg := fmt.Sprintf("Load average is %s (threshold %d), but %d%% of the CPU is free and other accounts are not waiting: %s.", raw, loadThreshold, 100-state.cpu, state.accounts())
+			r.printf("%s %s\n", cWarn, msg)
+			writeInfoNotification("resources", "High load from an account at its CPU limit", msg)
+			return
+		}
 		r.fail++
 		r.status = 2
 		r.printf("%s Load %d > threshold %d for %d checks in a row. Generating crash report.\n", cFail, load, loadThreshold, r.streak)
@@ -840,8 +850,11 @@ func (r *run) checkSystemLoad() {
 		report := generateCrashlogReport()
 		users := topUsers("cpu")
 		tu := ""
+		if why := state.reason(); why != "" {
+			tu = " " + why
+		}
 		if users != "" {
-			tu = " Top users: " + users + "."
+			tu += " Top users: " + users + "."
 		}
 		r.writeNotification("warning", "resources", title, fmt.Sprintf("Load average is %s (threshold %d) for %d checks in a row.%s", raw, loadThreshold, r.streak, tu),
 			ojson.Compact(ojson.New().Set("kind", "load").Set("load", raw).Set("crashlog", report).Set("top_users", users)))

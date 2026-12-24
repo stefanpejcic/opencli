@@ -558,7 +558,9 @@ func (r *run) writeSnapshot() {
 		swapPct = s[1] * 100 / s[0]
 	}
 	dp := diskPct()
-	cpu := cpuPct(100 * time.Millisecond)
+	// over a second like the CPU check, the daily summary uses it to tell whether a high load had a busy CPU behind it
+	cpu := cpuPct(time.Second)
+	ioWait := int(pressureAvg60(conf.Read("/proc/pressure/io")))
 
 	// web_conn_ip is the busiest IP on one port, counted the same way as the per-IP traffic check
 	total, maxIP := 0, 0
@@ -576,8 +578,8 @@ func (r *run) writeSnapshot() {
 			maxIP = counts[k]
 		}
 	}
-	line := fmt.Sprintf(`{"ts":"%s","load":{"1m":"%s","5m":"%s","15m":"%s"},"cpu_pct":%d,"mem":{"total_mb":%d,"used_mb":%d,"pct":%d},"swap":{"total_mb":%d,"used_mb":%d,"pct":%d},"disk_pct":%d,"web_conn":%d,"web_conn_ip":%d,"status":%d,"pass":%d,"warn":%d,"fail":%d}`,
-		time.Now().UTC().Format("2006-01-02 15:04:05"), la[0], la[1], la[2], cpu, m[0], m[1], memPct, s[0], s[1], swapPct, dp, total, maxIP, r.status, r.pass, r.warn, r.fail)
+	line := fmt.Sprintf(`{"ts":"%s","load":{"1m":"%s","5m":"%s","15m":"%s"},"cpu_pct":%d,"io_pct":%d,"mem":{"total_mb":%d,"used_mb":%d,"pct":%d},"swap":{"total_mb":%d,"used_mb":%d,"pct":%d},"disk_pct":%d,"web_conn":%d,"web_conn_ip":%d,"status":%d,"pass":%d,"warn":%d,"fail":%d}`,
+		time.Now().UTC().Format("2006-01-02 15:04:05"), la[0], la[1], la[2], cpu, ioWait, m[0], m[1], memPct, s[0], s[1], swapPct, dp, total, maxIP, r.status, r.pass, r.warn, r.fail)
 	if f, err := os.OpenFile(snapshotFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
 		f.WriteString(line + "\n")
 		f.Close()
