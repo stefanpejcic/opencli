@@ -969,6 +969,26 @@ func pinDNSPorts(compose string, hostIPs []string) string {
 	return strings.Join(ls, "\n")
 }
 
+// firewallStarting reads "systemctl show csf -p ActiveState -p Job", a unit that waits for its turn on boot is inactive but has a job
+func firewallStarting(show string) bool {
+	for _, l := range strings.Split(show, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		if (k == "ActiveState" && v == "activating") || (k == "Job" && v != "" && v != "0") {
+			return true
+		}
+	}
+	return false
+}
+
+// csfpost.sh runs podman network reload --all, containers that start at the same moment are left without a network
+func waitForFirewall(limit time.Duration) {
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(500 * time.Millisecond) {
+		if !firewallStarting(tmo(10, "systemctl", "show", "csf", "-p", "ActiveState", "-p", "Job").NoErr().Str()) {
+			return
+		}
+	}
+}
+
 // everything that isn't needed to start containers waits until they are up, the sites are down until then
 func (r *run) performStartupActions() {
 	rootTmpDir("/tmp/redis", 0o777)  // for redis
@@ -979,6 +999,7 @@ func (r *run) performStartupActions() {
 	} else {
 		fmt.Fprintln(os.Stderr, "sed: can't read /root/docker-compose.yml: No such file or directory")
 	}
+	waitForFirewall(time.Minute)
 	if done, ok := touchContainers(); ok {
 		defer done()
 	} else {

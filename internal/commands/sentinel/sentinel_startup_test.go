@@ -19,3 +19,19 @@ func TestFailedUsers(t *testing.T) {
 		t.Fatalf("got %v, want none", got)
 	}
 }
+
+func TestFirewallStarting(t *testing.T) {
+	for show, want := range map[string]bool{
+		"ActiveState=activating\nJob=120": true,
+		"ActiveState=inactive\nJob=120":   true, // queued on boot
+		"ActiveState=active":              false,
+		"ActiveState=active\nJob=0":       false,
+		"ActiveState=inactive":            false, // not installed
+		"ActiveState=failed":              false,
+		"":                                false,
+	} {
+		if got := firewallStarting(show); got != want {
+			t.Errorf("firewallStarting(%q) = %v, want %v", show, got, want)
+		}
+	}
+}
