@@ -36,6 +36,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -45,6 +46,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -137,13 +139,13 @@ func list(args []string) int {
 	return 0
 }
 
-// jq's @tsv escaping for a string
+// escapes for tab separated output
 func listTsvEsc(s string) string {
 	r := strings.NewReplacer("\\", "\\\\", "\t", "\\t", "\n", "\\n", "\r", "\\r")
 	return r.Replace(s)
 }
 
-// jq -r style value for @tsv, ok is false when jq would error out
+// a json value for tab separated output, ok is false for arrays and objects
 func listTsvVal(v any) (string, bool) {
 	switch t := v.(type) {
 	case nil:
@@ -161,7 +163,7 @@ func listTsvVal(v any) (string, bool) {
 	return "", false
 }
 
-// jq: value // def, null and false count as absent
+// def when the value is absent, null or false
 func listAlt(v any, def any) any {
 	if v == nil {
 		return def
@@ -172,7 +174,7 @@ func listAlt(v any, def any) any {
 	return v
 }
 
-// jq path .a.b.c, ok is false when it would error
+// value at a path, ok is false when something on the way isn't an object
 func listPath(v any, keys ...string) (any, bool) {
 	for _, k := range keys {
 		switch t := v.(type) {
@@ -246,7 +248,7 @@ func (l *listCtx) loadQuota() {
 			}
 			parts = append(parts, s)
 		}
-		// read -r u rest with a tab IFS
+		// user, then the rest after the tab
 		f := strings.FieldsFunc(strings.Join(parts, "\t"), func(r rune) bool { return r == '\t' })
 		if len(f) == 0 || us == "" || f[0] != us {
 			continue
@@ -315,7 +317,7 @@ func (l *listCtx) colorByPct(txt, pct string) string {
 	return txt
 }
 
-var listAnsi = regexp.MustCompile(`\033\[[0-9;]*m`)
+var listAnsi = rx.New(`\033\[[0-9;]*m`)
 
 func listTable(rows []string) {
 	var widths []int
@@ -397,8 +399,8 @@ func (l *listCtx) printUsers() {
 			plain = username[strings.LastIndex(username, "_")+1:]
 		}
 		uid := "null"
-		if out, err := sh.C("stat", "-c", "%u", "/home/"+context).NoErr().Out(); err == nil {
-			uid = out
+		if st, err := os.Lstat("/home/" + context); err == nil {
+			uid = strconv.Itoa(int(st.Sys().(*syscall.Stat_t).Uid))
 		}
 		online := l.online[plain]
 		twofaLabel := "Off"
@@ -547,7 +549,7 @@ func (l *listCtx) printUsers() {
 	listTable(table)
 }
 
-// last json line of resource_usage.txt as the six tab separated fields jq builds, ok is false when jq prints nothing
+// last json line of resource_usage.txt as six tab separated fields, ok is false when there are none
 func listUsage(context string) (string, bool) {
 	b, err := os.ReadFile("/home/" + context + "/resource_usage.txt")
 	if err != nil {

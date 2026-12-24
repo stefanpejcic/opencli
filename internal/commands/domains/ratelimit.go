@@ -37,7 +37,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +44,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -68,20 +68,20 @@ const (
 )
 
 var (
-	rlLineRe     = regexp.MustCompile(`^[[:space:]]*(import[[:space:]]+ratelimit(_ip|_site)?([[:space:]].*)?|# ratelimit off)[[:space:]]*$`)
-	rlMarkerRe   = regexp.MustCompile(`^[[:space:]]*# rate limit \(opencli domains-ratelimit\)[[:space:]]*$`)
-	rlDefaultRe  = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+ratelimit[[:space:]]`)
-	rlCustomRe   = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+ratelimit_(ip|site)[[:space:]]`)
-	rlRedirectRe = regexp.MustCompile(`import /etc/openpanel/caddy/redirects.conf`)
-	rlRedirectAw = regexp.MustCompile(`import /etc/openpanel/caddy/redirects\.conf`)
-	rlServersRe  = regexp.MustCompile(`^[[:space:]]*servers([[:space:]]|\{)`)
-	rlTrustedRe  = regexp.MustCompile(`^[[:space:]]*(trusted_proxies|client_ip_headers)[[:space:]]`)
-	rlGlobalRe   = regexp.MustCompile(`^\{[[:space:]]*$`)
-	rlDigitsRe   = regexp.MustCompile(`^[0-9]+$`)
-	rlUserRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	rlTsRe       = regexp.MustCompile(`"ts":[0-9.]+`)
-	rlStatusRe   = regexp.MustCompile(`"size":[0-9]+,"status":[0-9]+`)
-	rlIPRe       = regexp.MustCompile(`"client_ip":"[^"]*"`)
+	rlLineRe     = rx.New(`^[[:space:]]*(import[[:space:]]+ratelimit(_ip|_site)?([[:space:]].*)?|# ratelimit off)[[:space:]]*$`)
+	rlMarkerRe   = rx.New(`^[[:space:]]*# rate limit \(opencli domains-ratelimit\)[[:space:]]*$`)
+	rlDefaultRe  = rx.New(`^[[:space:]]*import[[:space:]]+ratelimit[[:space:]]`)
+	rlCustomRe   = rx.New(`^[[:space:]]*import[[:space:]]+ratelimit_(ip|site)[[:space:]]`)
+	rlRedirectRe = rx.New(`import /etc/openpanel/caddy/redirects.conf`)
+	rlRedirectAw = rx.New(`import /etc/openpanel/caddy/redirects\.conf`)
+	rlServersRe  = rx.New(`^[[:space:]]*servers([[:space:]]|\{)`)
+	rlTrustedRe  = rx.New(`^[[:space:]]*(trusted_proxies|client_ip_headers)[[:space:]]`)
+	rlGlobalRe   = rx.New(`^\{[[:space:]]*$`)
+	rlDigitsRe   = rx.New(`^[0-9]+$`)
+	rlUserRe     = rx.New(`^[A-Za-z0-9_.-]+$`)
+	rlTsRe       = rx.New(`"ts":[0-9.]+`)
+	rlStatusRe   = rx.New(`"size":[0-9]+,"status":[0-9]+`)
+	rlIPRe       = rx.New(`"client_ip":"[^"]*"`)
 )
 
 func rlUsage() {
@@ -278,7 +278,7 @@ func rlSetDomain(file, mode, ip, site string) {
 			}
 		}
 	}
-	// cat -s
+	// several empty lines become one
 	var b strings.Builder
 	prevEmpty := false
 	for _, l := range out {
@@ -448,7 +448,7 @@ func rlCpA(src, dst string) error {
 
 var rlBackupDir string
 
-// snapshot of everything this script may touch, put back if caddy rejects the result
+// snapshot of everything touched here, put back if caddy rejects the result
 func rlBackup() {
 	dir, err := os.MkdirTemp("", "tmp.")
 	if err != nil {
@@ -498,7 +498,7 @@ func rlApply() {
 				hits = append(hits, l)
 			}
 		}
-		// grep finding nothing fails the pipeline and set -e ends the script before the restore
+		// no match ends the command before the restore
 		if len(hits) == 0 {
 			cli.Exit(1)
 		}

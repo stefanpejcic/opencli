@@ -38,7 +38,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +50,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -84,7 +84,7 @@ func migrate(args []string) int {
 	m := &migration{}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		// shift 2 on a last arg looped forever in bash, a missing value now ends up as the usage error
+		// a missing value ends up as the usage error
 		val := func() string {
 			if i+1 < len(args) {
 				i++
@@ -236,7 +236,7 @@ func (m *migration) checkDiskUsedOnSource() {
 	m.usedBytes = n * 1024 // 1K blocks
 }
 
-var migrateDigits = regexp.MustCompile(`^[0-9]+$`)
+var migrateDigits = rx.New(`^[0-9]+$`)
 
 func (m *migration) checkIfDestHasSpace() {
 	fmt.Println("Checking available disk on destination server ...")
@@ -280,8 +280,8 @@ func migrateCurl(url string, timeout time.Duration) (string, bool) {
 }
 
 var (
-	ipv4Re      = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
-	privateIPRe = regexp.MustCompile(`^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)`)
+	ipv4Re      = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
+	privateIPRe = rx.New(`^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)`)
 )
 
 func (m *migration) getServerIPv4() {
@@ -335,7 +335,7 @@ func (m *migration) getUsersCountOnDestination() {
 	}
 }
 
-// migrateUIDRange is awk -F: '$3 >= 1000 && $3 < 65534'
+// migrateUIDRange is true for accounts with a uid from 1000 to 65533
 func migrateUIDRange(line string) bool {
 	f := strings.Split(line, ":")
 	if len(f) < 3 {
@@ -448,7 +448,7 @@ func (m *migration) storeRunningContainersForUsers() {
 			b.WriteString(username + ": no containers\n")
 		}
 	}
-	os.WriteFile(migrateContainersFile, []byte(b.String()), 0o644)
+	conf.WriteTmp(migrateContainersFile, []byte(b.String()), 0o644)
 	m.rsyncCmd(migrateContainersFile, m.dest()+":"+migrateContainersFile).Run()
 }
 
@@ -478,7 +478,7 @@ func (m *migration) setupRemotePodmanForAllUsers() {
 			b.WriteString(f[0] + ":" + f[2] + "\n")
 		}
 	}
-	os.WriteFile("/tmp/userlist.txt", []byte(b.String()), 0o644)
+	conf.WriteTmp("/tmp/userlist.txt", []byte(b.String()), 0o644)
 	lines := text.Lines(b.String())
 	total := len(lines)
 	for i, l := range lines {
@@ -530,7 +530,7 @@ const migrateUpgradeDB = `for i in $(seq 1 45); do podman exec openpanel_mysql s
 podman exec openpanel_mysql sh -c 'mariadb-upgrade --force -uroot -p"$MYSQL_ROOT_PASSWORD"' </dev/null >/dev/null 2>&1 || echo "[!] The panel database could not be upgraded on destination, run there: podman exec openpanel_mysql sh -c 'mariadb-upgrade --force -uroot -p\"\$MYSQL_ROOT_PASSWORD\"'"
 `
 
-var mariadbVersionRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)-MariaDB`)
+var mariadbVersionRe = rx.New(`(\d+)\.(\d+)\.(\d+)-MariaDB`)
 
 // mariadbNewer is true when version string a is a newer major.minor than b
 func mariadbNewer(a, b string) bool {
@@ -645,7 +645,7 @@ func (m *migration) ipSedExpr() string {
 	return fmt.Sprintf(`s/(^|[^0-9.])%s\b/\1%s/g`, strings.ReplaceAll(m.currentIP, ".", `\.`), m.remoteIP)
 }
 
-// shellQuote quotes for the remote shell, it stands in for bash's printf %q
+// shellQuote quotes for the remote shell
 func shellQuote(s string) string {
 	if s == "" {
 		return "''"
@@ -875,7 +875,7 @@ func (m *migration) sendMigrationSummary() {
 	domainCount := q("SELECT COUNT(*) FROM domains;")
 	siteCount := q("SELECT COUNT(*) FROM sites;")
 
-	// grep -c || echo 0 prints 0 twice when the file exists without a match, kept as is
+	// prints 0 twice when the file exists without a match, kept as is
 	mailCount := "0"
 	if b, err := os.ReadFile("/usr/local/mail/openmail/docker-data/dms/config/postfix-accounts.cf"); err == nil {
 		n := 0

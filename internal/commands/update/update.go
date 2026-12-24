@@ -441,7 +441,7 @@ func (u *updater) updateCheck() {
 	fmt.Printf(`{"status": "%s", "installed_version": "%s", "latest_version": "%s"}`+"\n", status, local, remote)
 }
 
-// latestFromCheck is opencli update --check | jq -r '.latest_version'
+// latestFromCheck is latest_version of opencli update --check
 func latestFromCheck() string {
 	out := sh.Opencli("update", "--check").NoErr().Str()
 	o, err := ojson.ParseObject(strings.TrimSpace(out))

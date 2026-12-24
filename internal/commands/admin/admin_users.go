@@ -51,6 +51,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/reseller"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -69,7 +70,7 @@ func get4(url string) (string, bool) {
 	return string(b), err == nil
 }
 
-var ipv4Re = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+var ipv4Re = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func publicIP() string {
 	ip, ok := get4("https://ip.openpanel.com")
@@ -81,7 +82,7 @@ func publicIP() string {
 	if ip != "" && ipv4Re.MatchString(ip) {
 		return ip
 	}
-	// hostname -I | awk '{print $1}'
+	// first IP of the host
 	ifaces, _ := net.Interfaces()
 	var v4, v6 []string
 	for _, ifc := range ifaces {
@@ -113,8 +114,8 @@ func hash(password string) string {
 	return sh.C("openssl", "passwd", "-6", "-salt", hex.EncodeToString(b), "-stdin").Stdin(password + "\n").Str()
 }
 
-var nameRe = regexp.MustCompile(`^[a-zA-Z0-9_]{5,30}$`)
-var passRe = regexp.MustCompile(`^[^[:space:]]{6,30}$`)
+var nameRe = rx.New(`^[a-zA-Z0-9_]{5,30}$`)
+var passRe = rx.New(`^[^[:space:]]{6,30}$`)
 
 // only letters and numbers allowed, added this check in 0.2.8
 func validateName(input, field string) {
@@ -235,7 +236,7 @@ func numArr(v any) []any {
 	return out
 }
 
-// jq unique on a list of numbers
+// sorted, without duplicates
 func uniqueNums(items []any) []any {
 	sort.SliceStable(items, func(i, j int) bool {
 		a, _ := strconv.ParseFloat(ojson.Text(items[i]), 64)
@@ -256,7 +257,7 @@ func uniqueNums(items []any) []any {
 	return out
 }
 
-// jq -r '.k // 0' on a plan file
+// 0 when the plan file has no such key
 func planVal(o *ojson.Object, k string) string {
 	v, _ := o.Get(k)
 	if v == nil || v == false {
@@ -589,7 +590,7 @@ func unsuspendOwned(username string) {
 	}
 }
 
-var suspendedRe = regexp.MustCompile(`^SUSPENDED_[0-9]{14}_`)
+var suspendedRe = rx.New(`^SUSPENDED_[0-9]{14}_`)
 
 // owned accounts would keep running with an owner that no longer exists, so they move to admin or get deleted with --with-users
 func handleOwned(username, withUsers string) bool {

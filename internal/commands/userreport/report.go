@@ -439,7 +439,6 @@ func (r *report) printSummary(issues []string) {
 		return
 	}
 	fmt.Println()
-	// errors first, then warnings, then info
 	for _, want := range []string{"error", "warning", "info"} {
 		for _, l := range issues {
 			f := bread(l, "\t", 3)

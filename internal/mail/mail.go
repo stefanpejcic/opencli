@@ -46,6 +46,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/hostcert"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -61,7 +62,7 @@ func token(n int) string {
 	return string(b)
 }
 
-var adminPortRe = regexp.MustCompile(`localhost:([0-9]+)`)
+var adminPortRe = rx.New(`localhost:([0-9]+)`)
 
 // AdminPort is the OpenAdmin port from the hostname block of the Caddyfile
 func AdminPort() string {
@@ -173,7 +174,7 @@ func Send(recipient, subject, body string, extra ...string) bool {
 	return strings.Contains(string(b), "sent successfully")
 }
 
-var safeUser = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var safeUser = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // UserAddress is the user's email from the panel database
 func UserAddress(username string) string {
@@ -209,7 +210,7 @@ func SendUser(username, subject, body, key string, extra ...string) bool {
 	return Send(email, subject, body, append([]string{"user"}, extra...)...)
 }
 
-var sizeRe = regexp.MustCompile(`^([0-9]+([.][0-9]+)?)([KMGT]?)B?$`)
+var sizeRe = rx.New(`^([0-9]+([.][0-9]+)?)([KMGT]?)B?$`)
 
 // PlanSizeMB converts "10 GB", "1G" or "500 MB" to MB, a bare number is GB, "" means unlimited
 func PlanSizeMB(raw string) (string, bool) {
@@ -249,7 +250,7 @@ func PlanSizeLabel(raw string) string {
 	return fmt.Sprintf("%d MB", int(m))
 }
 
-var digits = regexp.MustCompile(`^[0-9]+$`)
+var digits = rx.New(`^[0-9]+$`)
 
 // LimitRaised is true when the upsell limit is higher, unlimited counts as higher, kind is size or count
 func LimitRaised(cur, up, kind string) bool {

@@ -2,7 +2,6 @@ package email
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -22,9 +22,9 @@ type rlCounter struct {
 }
 
 var (
-	rlRateRuleRe = regexp.MustCompile(`^id=limit_(.+)_rate ; \w+=~\.\+@([^ $]+)\$? ;`)
-	rlRateActRe  = regexp.MustCompile(`rate\(op_account/([0-9]+)/`)
-	rlDumpRe     = regexp.MustCompile(`%op_account=(\S+)\s+-> %limit_\S+_rate\+([0-9]+)_3600\s+-> \$(count|until)\s+-> '([0-9]+)`)
+	rlRateRuleRe = rx.New(`^id=limit_(.+)_rate ; \w+=~\.\+@([^ $]+)\$? ;`)
+	rlRateActRe  = rx.New(`rate\(op_account/([0-9]+)/`)
+	rlDumpRe     = rx.New(`%op_account=(\S+)\s+-> %limit_\S+_rate\+([0-9]+)_3600\s+-> \$(count|until)\s+-> '([0-9]+)`)
 )
 
 // rlCounters lists every limit in the rules, accounts share one counter per limit so domains with a custom limit get their own entry

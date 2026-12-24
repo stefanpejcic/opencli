@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 
@@ -42,6 +41,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -65,9 +65,9 @@ func listenUsage() int {
 }
 
 var (
-	suspendedRe = regexp.MustCompile(`^SUSPENDED_[0-9]{14}_`)
-	backWsRe    = regexp.MustCompile(`^(nginx|apache|openresty)$`)
-	phpNameRe   = regexp.MustCompile(`^php-fpm-[0-9.]+$`)
+	suspendedRe = rx.New(`^SUSPENDED_[0-9]{14}_`)
+	backWsRe    = rx.New(`^(nginx|apache|openresty)$`)
+	phpNameRe   = rx.New(`^php-fpm-[0-9.]+$`)
 )
 
 // listenSetEnv replaces KEY="value" in the env file or appends it
@@ -134,7 +134,7 @@ parse:
 		switch {
 		case a == "--webserver":
 			if len(args) < 2 {
-				// bash looped forever here
+				// a missing value just ends the parsing
 				backWs = ""
 				break parse
 			}

@@ -46,6 +46,7 @@ import (
 	"opencli/internal/dnszone"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -205,7 +206,7 @@ func (j *addJob) postfwdTask(t addTask) {
 
 // ---------------------------------------------------------------- caddy
 
-var addSecRule = regexp.MustCompile(`SecRuleEngine .*`)
+var addSecRule = rx.New(`SecRuleEngine .*`)
 
 func bindInBlock(confPath, header, ip string) {
 	b, err := os.ReadFile(confPath)
@@ -306,7 +307,7 @@ func (j *addJob) writeCaddyFile() {
 		conf.WriteFileKeep(domainsFile, strings.Join(ls, "\n"), false)
 	}
 
-	// varnish routing is skipped on purpose, bash only set VARNISH in another subshell so it was always false here
+	// varnish routing is skipped on purpose, it was always off here
 
 	j.checkCaddy(domainsFile)
 }
@@ -459,11 +460,11 @@ func (j *addJob) updateNamedConf(t addTask) {
 }
 
 var (
-	slaveAllowRe  = regexp.MustCompile(`^.*allow-transfer\s+\{\s*([^}]*)`)
-	slaveNotifyRe = regexp.MustCompile(`^.*also-notify\s+\{\s*([^}]*)`)
+	slaveAllowRe  = rx.New(`^.*allow-transfer\s+\{\s*([^}]*)`)
+	slaveNotifyRe = rx.New(`^.*also-notify\s+\{\s*([^}]*)`)
 )
 
-// grep -oP '^(?!\s*//).*key\s+\{\s*\K[^}]*' joined and stripped of whitespace
+// the key's block from lines that aren't comments, joined without whitespace
 func slaveList(lines []string, re *regexp.Regexp) (string, bool) {
 	var parts []string
 	found := false
@@ -489,8 +490,8 @@ func splitSemi(s string) []string {
 
 func (j *addJob) slaveDNS(t addTask) {
 	lines := conf.Lines(addBindConfig)
-	transfer, ok1 := slaveList(lines, slaveAllowRe)
-	notify, ok2 := slaveList(lines, slaveNotifyRe)
+	transfer, ok1 := slaveList(lines, slaveAllowRe.Get())
+	notify, ok2 := slaveList(lines, slaveNotifyRe.Get())
 	if !ok1 || !ok2 {
 		return
 	}
@@ -547,14 +548,13 @@ func (j *addJob) mailTask(t addTask) {
 	if j.enterprise == "" || !conf.IsFile(addMailCompose) {
 		return
 	}
-	storeIn := ""
 	var vals []string
 	for _, l := range conf.Lines(conf.AdminINI) {
 		if strings.HasPrefix(l, "email_storage_location=") {
 			vals = append(vals, l[len("email_storage_location="):])
 		}
 	}
-	storeIn = text.Xargs(strings.Join(vals, "\n"))
+	storeIn := text.Xargs(strings.Join(vals, "\n"))
 
 	mailData := "/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_mail_data"
 	os.MkdirAll(mailData+"/_data/", 0o755)
@@ -580,8 +580,7 @@ func (j *addJob) mailTask(t addTask) {
 			return nil
 		})
 	}
-	// the backup container can't follow the mail_data symlink, so it gets the real mail dir mounted too; the mail server
-	// makes a domain's dir only with its first mail, and a missing mount source keeps the backup container from starting
+	// the backup container can't follow the mail_data symlink, so it gets the real mail dir mounted, made here since a missing mount source keeps it from starting
 	ensureMailDir(backups.MailDir(j.ctx, j.domain))
 	if backups.MountAdd(j.ctx, backups.MailDir(j.ctx, j.domain), "/backup/emails/"+j.domain) {
 		backups.ServiceReload(j.user, j.ctx)
@@ -620,7 +619,7 @@ func (j *addJob) mailTask(t addTask) {
 
 func (j *addJob) torSetup(t addTask) {
 	torDir := "/home/" + j.ctx + "/tor"
-	folder := "hidden_service"
+	var folder string
 	if !conf.IsDir(torDir+"/hidden_service") || !conf.IsFile(torDir+"/torrc") {
 		folder = "hidden_service"
 	} else {

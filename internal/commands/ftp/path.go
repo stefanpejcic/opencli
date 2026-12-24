@@ -72,7 +72,7 @@ func path(args []string) int {
 	if strings.Contains(p, "|") {
 		cli.Fail("ERROR: The path cannot contain the '|' character.")
 	}
-	// the path also goes into users.list through sed, so keep it to plain path characters
+	// the path also goes into users.list, so keep it to plain path characters
 	if !addDirRe.MatchString(p) {
 		cli.Fail("ERROR: The path can only contain letters, numbers, dots, dashes, underscores and slashes.")
 	}
@@ -87,7 +87,7 @@ func path(args []string) int {
 	if ftpExec("usermod", "-d", cpath, username).Run() == nil {
 		list := usersDir + ctx + "/users.list"
 		if b, err := os.ReadFile(list); err == nil {
-			// sed address is a regex, so dots in the username match any char
+			// dots in the username match any char
 			re := regexp.MustCompile("^" + username + `\|`)
 			dirRe := regexp.MustCompile(`/var/www/html/[^|]*`)
 			lines := strings.SplitAfter(string(b), "\n")

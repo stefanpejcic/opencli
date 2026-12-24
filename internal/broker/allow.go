@@ -32,24 +32,25 @@ package broker
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
+
+	"opencli/internal/rx"
 )
 
 // kind checks one value
 type kind func(string) bool
 
 var (
-	domainRe = regexp.MustCompile(`^(?i)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))+\.?$`)
-	userRe   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
-	emailRe  = regexp.MustCompile(`^[^\s@"'\\/]{1,64}@[A-Za-z0-9_.-]{1,253}$`)
-	wordRe   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,40}$`)
-	numRe    = regexp.MustCompile(`^[0-9]{1,12}$`)
-	quotaRe  = regexp.MustCompile(`^(?i)[0-9]+(\.[0-9]+)?\s?[KMGT]?B?$|^unlimited$|^0$`)
-	ipListRe = regexp.MustCompile(`^[0-9A-Fa-f:.,/ ]*$`)
-	ruleRe   = regexp.MustCompile(`^[A-Za-z0-9_ .-]*$`)
-	phpRe    = regexp.MustCompile(`^[0-9]\.[0-9]{1,2}$`)
-	relRe    = regexp.MustCompile(`^[^\x00\n\r]*$`)
+	domainRe = rx.New(`^(?i)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))+\.?$`)
+	userRe   = rx.New(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$`)
+	emailRe  = rx.New(`^[^\s@"'\\/]{1,64}@[A-Za-z0-9_.-]{1,253}$`)
+	wordRe   = rx.New(`^[a-z][a-z0-9_-]{0,40}$`)
+	numRe    = rx.New(`^[0-9]{1,12}$`)
+	quotaRe  = rx.New(`^(?i)[0-9]+(\.[0-9]+)?\s?[KMGT]?B?$|^unlimited$|^0$`)
+	ipListRe = rx.New(`^[0-9A-Fa-f:.,/ ]*$`)
+	ruleRe   = rx.New(`^[A-Za-z0-9_ .-]*$`)
+	phpRe    = rx.New(`^[0-9]\.[0-9]{1,2}$`)
+	relRe    = rx.New(`^[^\x00\n\r]*$`)
 )
 
 func clean(s string) bool { return !strings.ContainsAny(s, "\x00\n\r") }
@@ -241,13 +242,13 @@ var allowed = map[string][]spec{
 var panelSvcSpecs = []spec{
 	{pos: []kind{lit("caddy-reload")}},
 	{pos: []kind{lit("containers")}, flags: f("-a")},
-	{pos: []kind{lit("running"), regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`).MatchString}},
+	{pos: []kind{lit("running"), rx.New(`^[a-z0-9][a-z0-9_.-]{0,63}$`).MatchString}},
 	{pos: []kind{lit("dns-check"), domain}},
 	{pos: []kind{lit("dns-reload"), domain}},
 	{pos: []kind{lit("mail-dkim"), domain}},
 	{pos: []kind{lit("mail-master"), lit("ensure")}},
 	{pos: []kind{lit("doveconf"), lit("quota_mail_size", "plugin/quota_max_mail_size")}},
-	{pos: []kind{lit("webmail-token"), regexp.MustCompile(`^wmt_[A-Za-z0-9_-]{16,64}$`).MatchString, email}},
+	{pos: []kind{lit("webmail-token"), rx.New(`^wmt_[A-Za-z0-9_-]{16,64}$`).MatchString, email}},
 	{pos: []kind{lit("golub-sso"), email}},
 	{pos: []kind{lit("clamav-scan")}},
 	{pos: []kind{lit("clamav-kill"), num}},

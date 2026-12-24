@@ -34,14 +34,16 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
-	"regexp"
+	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -52,7 +54,7 @@ const (
 
 var (
 	csfConf     = "/etc/csf/csf.conf"
-	csfTCPIn    = regexp.MustCompile(`^(TCP6?_IN = ")([^"]*)(".*)$`)
+	csfTCPIn    = rx.New(`^(TCP6?_IN = ")([^"]*)(".*)$`)
 	pmaCertWait = 10 * time.Minute
 )
 
@@ -105,6 +107,11 @@ func editTCPIn(lines []string, port int, open bool) ([]string, bool) {
 }
 
 func setCSFPort(port int, open bool) bool {
+	// phpMyAdmin's and the webmail port can change at the same moment
+	if f, err := os.OpenFile("/run/opencli-csf-port.lock", os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		defer f.Close()
+		syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	}
 	lines, changed := editTCPIn(conf.Lines(csfConf), port, open)
 	if !changed {
 		return false

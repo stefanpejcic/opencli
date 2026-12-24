@@ -46,6 +46,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/notify"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -59,7 +60,7 @@ func init() {
 	})
 }
 
-var statsRetentionRe = regexp.MustCompile(`resource_usage_retention=[0-9]+`)
+var statsRetentionRe = rx.New(`resource_usage_retention=[0-9]+`)
 
 type statsServer struct {
 	memory    int64
@@ -94,7 +95,7 @@ func statsHumanBits(n float64) string {
 	return awkNum(n) + "bit"
 }
 
-// awk prints integral numbers without decimals
+// integral numbers have no decimals
 func awkNum(n float64) string {
 	if n == float64(int64(n)) {
 		return strconv.FormatInt(int64(n), 10)
@@ -203,7 +204,7 @@ func (s *statsServer) processUser(user string, delay float64) {
 	}
 	timestamp := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 
-	// everything below is awk's double math
+	// everything below is float math, the output depends on it
 	var anon, file, kernel float64
 	for _, l := range strings.Split(memStat, "\n") {
 		f := strings.Fields(l)

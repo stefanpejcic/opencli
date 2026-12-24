@@ -33,15 +33,16 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sync"
+
+	"opencli/internal/rx"
 )
 
 // https://github.com/stefanpejcic/OpenPanel/security/advisories/GHSA-mv84-pchp-qmxm
 const Dir = "/var/log/openpanel/updates"
 
 // podman-compose prints whole podman run lines, -e MYSQL_ROOT_PASSWORD=... included
-var secretRe = regexp.MustCompile(`(?i)\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)[A-Z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'",\]]+)`)
+var secretRe = rx.New(`(?i)\b([A-Z0-9_.-]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY)[A-Z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s'",\]]+)`)
 
 // Redact masks every KEY=value whose key looks like a password, secret or token
 func Redact(b []byte) []byte {

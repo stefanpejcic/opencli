@@ -34,7 +34,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -44,6 +43,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/paneldb"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -62,9 +62,9 @@ const (
 )
 
 var (
-	dbpwValid  = regexp.MustCompile(`^[A-Za-z0-9._-]{16,128}$`)
-	dbpwCnfRe  = regexp.MustCompile(`(?m)^(\s*password\s*=\s*).*$`)
-	dbpwUserRe = regexp.MustCompile(`(?m)^\s*user\s*=\s*(\S+)`)
+	dbpwValid  = rx.New(`^[A-Za-z0-9._-]{16,128}$`)
+	dbpwCnfRe  = rx.New(`(?m)^(\s*password\s*=\s*).*$`)
+	dbpwUserRe = rx.New(`(?m)^\s*user\s*=\s*(\S+)`)
 )
 
 func dbpwUsage() {

@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -48,11 +49,11 @@ const (
 	suComposeFile = mailDir + "/compose.yml"
 )
 
-var suEmailRe = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+var suEmailRe = rx.New(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
 
 func suEprintf(format string, a ...any) { fmt.Fprintf(os.Stderr, format, a...) }
 
-// suHasKey is grep -q "^key<sep>" with dots escaped, so a plain prefix match
+// suHasKey is true when a line starts with key and sep
 func suHasKey(file, key, sep string, ci bool) bool {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -73,7 +74,7 @@ func suHasKey(file, key, sep string, ci bool) bool {
 	return false
 }
 
-// suEdit is sed -i over a file, fn gets each line without the newline and says whether to keep it and its new text
+// suEdit goes over a file, fn gets each line without the newline and says whether to keep it and its new text
 func suEdit(file string, fn func(l string) (string, bool)) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -123,7 +124,8 @@ func suHash(email, password string) (string, bool) {
 		suEprintf("Error: could not determine mailserver image from '%s'\n", suComposeFile)
 		return "", false
 	}
-	out, _ := sh.C("podman", "run", "--rm", "--entrypoint", "doveadm", image, "pw", "-s", "SHA512-CRYPT", "-u", email, "-p", password).Timeout(30 * time.Second).NoErr().Out()
+	// doveadm asks for the password twice
+	out, _ := sh.C("podman", "run", "--rm", "-i", "--entrypoint", "doveadm", image, "pw", "-s", "SHA512-CRYPT", "-u", email).Stdin(password + "\n" + password + "\n").Timeout(30 * time.Second).NoErr().Out()
 	return out, true
 }
 

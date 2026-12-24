@@ -55,3 +55,22 @@ func TestVersionLess(t *testing.T) {
 		t.Error("sort -V order is wrong")
 	}
 }
+
+func TestIEC(t *testing.T) {
+	// checked against numfmt 9.4
+	for n, want := range map[int64]string{0: "0", 999: "999", 1023: "1023", 1024: "1.0K", 1025: "1.1K", 10239: "10K", 10241: "11K", 1048575: "1.0M", 1048576: "1.0M", 1572864: "1.5M", 5368709120: "5.0G", -2048: "-2.0K"} {
+		if got := IEC(n); got != want {
+			t.Errorf("IEC(%d) = %q, want %q", n, got, want)
+		}
+	}
+	for in, want := range map[string]int64{"0": 0, "7": 7, "512": 512, "1K": 1024, "512M": 512 << 20, "20G": 20 << 30, "2T": 2 << 40} {
+		if got, ok := FromIEC(in); !ok || got != want {
+			t.Errorf("FromIEC(%q) = %d %v, want %d", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"", "1.5G", "1k", "G", "-1", "1Ki", "1 G", "12345678901234567890"} {
+		if _, ok := FromIEC(in); ok {
+			t.Errorf("FromIEC(%q) should be left to numfmt", in)
+		}
+	}
+}

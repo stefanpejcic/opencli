@@ -55,6 +55,7 @@ import (
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -216,7 +217,7 @@ func accountAge(u string) string {
 	if n, err := strconv.ParseInt(born, 10, 64); err == nil && regexp.MustCompile(`^[0-9]+$`).MatchString(born) && n > 0 {
 		return strconv.FormatInt(time.Now().Unix()-n, 10)
 	}
-	return db.Cmd("SELECT UNIX_TIMESTAMP() - UNIX_TIMESTAMP(registered_date) FROM users WHERE server = '"+u+"' LIMIT 1", "-N", "-B").Timeout(10 * time.Second).NoErr().Str()
+	return db.Cmd("SELECT UNIX_TIMESTAMP() - UNIX_TIMESTAMP(registered_date) FROM users WHERE server = '"+db.Escape(u)+"' LIMIT 1", "-N", "-B").Timeout(10 * time.Second).NoErr().Str()
 }
 
 func firstMatchValue(file, prefix string) string {
@@ -385,7 +386,7 @@ func phpBusy(sock, name string) string {
 	return ""
 }
 
-// pgrepF is pgrep -f >/dev/null
+// pgrepF is true when a process has the pattern in its command line
 func pgrepF(pattern string) bool { return sh.C("pgrep", "-f", pattern).Quiet().Run() == nil }
 
 // starts containers a feature needs but that podman never saw "die" and stops the ones nothing uses anymore
@@ -453,8 +454,7 @@ func (r *run) startContainersForUser(u string, rr *restartResults) {
 	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded)
 }
 
-// on boot blocks while IO pressure or load is high so user starts don't pile up, gives up after 10s
-// the starts themselves keep the load up, so a longer wait only keeps the remaining sites down
+// on boot waits while IO pressure or load is high, 10s at most since the starts themselves keep the load up
 func waitForIOToSettle(cores int) {
 	for waited := 0; waited < 10; waited += 2 {
 		io := 0
@@ -490,8 +490,7 @@ func (r *run) stopFTPIfUnneeded() bool {
 	if ftpAccountsExist() {
 		return false
 	}
-	// ftp-add starts the container before it writes users.list; from the panel it runs as `opencli broker --exec ftp-add`,
-	// which the pattern missed, so the container was stopped in the middle of the first account's ftp-add
+	// ftp-add starts the container before it writes users.list, from the panel as `opencli broker --exec ftp-add`, stopping it then breaks the first account
 	if pgrepF(`/usr/local/opencli/ftp/[a]dd\.sh|opencli[^ ]*( broker --exec)? ftp-ad[d]`) {
 		return false
 	}
@@ -691,8 +690,8 @@ func restartSummary(verb string, st restartState) string {
 }
 
 var (
-	ipv4Re    = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
-	privateRe = regexp.MustCompile(`^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)`)
+	ipv4Re    = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
+	privateRe = rx.New(`^(10\.|127\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.)`)
 )
 
 // passive FTP hands out FTP_PASV_ADDRESS from /root/.env, after a reboot on a new IP rewrite it and recreate openadmin_ftp since env is fixed at create
@@ -757,9 +756,9 @@ func (r *run) updateFTPPasvAddress() {
 	}
 }
 
-var rebootRe = regexp.MustCompile(`Power key pressed|Power button|System is rebooting|System is powering down|The system will (reboot|power off)|Shutdown scheduled|unattended-upgrade.*[Rr]eboot|COMMAND=.*(reboot|shutdown|poweroff|halt|init [06])|Kernel panic|Out of memory: Killed|watchdog: .*(hard|soft) LOCKUP|Linux version [0-9]|Stopped target multi-user\.target`)
+var rebootRe = rx.New(`Power key pressed|Power button|System is rebooting|System is powering down|The system will (reboot|power off)|Shutdown scheduled|unattended-upgrade.*[Rr]eboot|COMMAND=.*(reboot|shutdown|poweroff|halt|init [06])|Kernel panic|Out of memory: Killed|watchdog: .*(hard|soft) LOCKUP|Linux version [0-9]|Stopped target multi-user\.target`)
 
-var isoTSRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T`)
+var isoTSRe = rx.New(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T`)
 
 func readMaybeGz(p string) string {
 	f, err := os.Open(p)
@@ -820,11 +819,13 @@ func prefix19(s string) string {
 	return s
 }
 
+var yearRe = rx.New(`^[0-9]{4}-`)
+
 // last log line written before this boot, to tell how long the server was down
 func lastLogBeforeBoot(bootISO string) string {
 	ts := ""
 	for _, l := range strings.Split(tmo(10, "journalctl", "-b", "-1", "-n", "1", "--no-pager", "-o", "short-iso").NoErr().Str(), "\n") {
-		if f := field(l, 1); regexp.MustCompile(`^[0-9]{4}-`).MatchString(f) {
+		if f := field(l, 1); yearRe.MatchString(f) {
 			ts = f
 		}
 	}
@@ -834,7 +835,7 @@ func lastLogBeforeBoot(bootISO string) string {
 		}
 		ls := lines(conf.Read(f))
 		for i := len(ls) - 1; i >= 0; i-- {
-			if f1 := field(ls[i], 1); regexp.MustCompile(`^[0-9]{4}-`).MatchString(f1) && prefix19(f1) < bootISO {
+			if f1 := field(ls[i], 1); yearRe.MatchString(f1) && prefix19(f1) < bootISO {
 				ts = f1
 				break
 			}
@@ -843,7 +844,7 @@ func lastLogBeforeBoot(bootISO string) string {
 	return ts
 }
 
-// dateEpoch is date -d "$s" +%s
+// dateEpoch is the date as unix time
 func dateEpoch(s string) (int64, bool) {
 	out, err := sh.C("date", "-d", s, "+%s").NoErr().Out()
 	if err != nil {
@@ -852,6 +853,8 @@ func dateEpoch(s string) (int64, bool) {
 	n, err := strconv.ParseInt(out, 10, 64)
 	return n, err == nil
 }
+
+var kernelStartRe = rx.New(`Linux version [0-9]`)
 
 // one or two lines on why the server went down, from the logs of the previous boot
 func detectRebootCause() string {
@@ -864,7 +867,7 @@ func detectRebootCause() string {
 	// only what happened after the previous boot started
 	var buf []string
 	for _, l := range rebootMarkerLines(bootISO) {
-		if regexp.MustCompile(`Linux version [0-9]`).MatchString(l) {
+		if kernelStartRe.MatchString(l) {
 			buf = nil
 			continue
 		}
@@ -938,7 +941,7 @@ func detectRebootCause() string {
 	return cause
 }
 
-var dnsPortRe = regexp.MustCompile(`^( *- *")([0-9.]+:)?(53:53/(tcp|udp)")`)
+var dnsPortRe = rx.New(`^( *- *")([0-9.]+:)?(53:53/(tcp|udp)")`)
 
 // pinDNSPorts puts the server's main IP on the DNS port when it has none or one the server lost, IPs an admin added next to it stay
 func pinDNSPorts(compose string, hostIPs []string) string {

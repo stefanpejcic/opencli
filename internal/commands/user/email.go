@@ -31,11 +31,11 @@ package user
 
 import (
 	"fmt"
-	"regexp"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -48,7 +48,7 @@ func init() {
 	})
 }
 
-var emailRe = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+var emailRe = rx.New(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
 
 func emailUsage() {
 	fmt.Println("Usage: opencli user-email <USERNAME> <NEW_EMAIL>")
@@ -92,7 +92,7 @@ func emailUpdate(username, newEmail string) bool {
 		eprintln("Error: Invalid email format: " + newEmail)
 		return false
 	}
-	// set -e kills the script when mariadb fails here
+	// a failed query ends the command here
 	if err := db.Exec("UPDATE users SET email = '" + db.Escape(newEmail) + "' WHERE username = '" + esc + "';"); err != nil {
 		cli.Exit(1)
 	}

@@ -40,6 +40,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -74,7 +75,6 @@ func (c *ipCtx) currentIP() string {
 	return c.serverIP
 }
 
-// jq -r '.ip'
 func ipFromFile(path string) string {
 	o, err := ojson.ParseObject(conf.Read(path))
 	if err != nil {
@@ -127,9 +127,9 @@ func (c *ipCtx) checkUsage(ip string) {
 	}
 }
 
-var ipBindLine = regexp.MustCompile(`^[[:space:]]*bind `)
+var ipBindLine = rx.New(`^[[:space:]]*bind `)
 
-// sed keeps a missing final newline as it was
+// a missing final newline stays missing
 func splitLines(s string) ([]string, bool) {
 	if s == "" {
 		return nil, false
@@ -159,7 +159,7 @@ func ipReadLines(file string) ([]string, bool, bool) {
 	return l, nl, true
 }
 
-// header lines are matched as a literal prefix, the sed n command eats the following line
+// header lines are matched as a literal prefix, the line after one is dropped
 func ipBlockEdit(file, header string, apply func(prev, next string) []string) {
 	lines, nl, ok := ipReadLines(file)
 	if !ok {

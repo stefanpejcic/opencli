@@ -61,7 +61,7 @@ func httpClient(connect, total time.Duration, follow bool) *http.Client {
 	return c
 }
 
-// curlBody is curl -s url, no timeout and no redirects like the script
+// curlBody has no timeout and follows no redirects
 func curlBody(url string, total time.Duration) string {
 	resp, err := httpClient(0, total, false).Get(url)
 	if err != nil {
@@ -153,7 +153,7 @@ func wgetOnce(ctx context.Context, url string, w io.Writer, timeout time.Duratio
 	return 0
 }
 
-// wgetSpider is wget --spider -q url
+// wgetSpider is true when the url answers
 func wgetSpider(url string) bool {
 	if exists, ok := masterHas(url); ok {
 		return exists
@@ -177,23 +177,7 @@ func curlHeadCode(url string) string {
 	return strconv.Itoa(resp.StatusCode)
 }
 
-// curlSave is curl -sSL url -o dest, any http answer counts as success like curl without -f
-func curlSave(url, dest string) bool {
-	resp, err := httpClient(0, 0, true).Get(url)
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	f, err := os.Create(dest)
-	if err != nil {
-		return false
-	}
-	_, err = io.Copy(f, resp.Body)
-	f.Close()
-	return err == nil
-}
-
-// jsonStream is jq empty, every value in the file has to parse
+// jsonStream is true when every value in the file parses
 func jsonStream(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -307,7 +291,7 @@ func firstSubdir(dir string) string {
 	}
 }
 
-// awkLines splits like awk reads records, the last line doesn't need a newline
+// awkLines splits into lines, the last one doesn't need a newline
 func awkLines(s string) []string {
 	if s == "" {
 		return nil

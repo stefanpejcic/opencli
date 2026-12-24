@@ -40,6 +40,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -53,8 +54,8 @@ func init() {
 }
 
 var (
-	blockIPRe   = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[1-2][0-9]|3[0-2]))?$`)
-	blockListRe = regexp.MustCompile(`remote_ip\s+([0-9./]+)`)
+	blockIPRe   = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[1-2][0-9]|3[0-2]))?$`)
+	blockListRe = rx.New(`remote_ip\s+([0-9./]+)`)
 )
 
 func blockValid(ip string) bool {
@@ -63,7 +64,7 @@ func blockValid(ip string) bool {
 	}
 	only, _, _ := strings.Cut(ip, "/")
 	for _, o := range strings.Split(only, ".") {
-		// leading zero is octal in bash arithmetic, three digits can't pass 255 that way
+		// a leading zero means octal, three digits can't pass 255 that way
 		if len(o) > 1 && o[0] == '0' {
 			continue
 		}

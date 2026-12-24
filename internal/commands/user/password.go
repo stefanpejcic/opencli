@@ -33,7 +33,6 @@ import (
 	"crypto/rand"
 	"fmt"
 	"math/big"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
@@ -41,7 +40,7 @@ import (
 	"opencli/internal/grant"
 	"opencli/internal/passwd"
 	"opencli/internal/redis"
-	"opencli/internal/sh"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -78,7 +77,7 @@ func pwGenerate() string {
 	return string(pw)
 }
 
-var pwDigits = regexp.MustCompile(`^[0-9]+$`)
+var pwDigits = rx.New(`^[0-9]+$`)
 
 func password(args []string) int {
 	if len(args) != 2 {
@@ -106,11 +105,10 @@ func password(args []string) int {
 	if !random {
 		passwd.RequireNotCommon(newPassword)
 	}
-	salt := pwPick("0123456789abcdef", 16)
-	hashed, _ := sh.C("openssl", "passwd", "-6", "-salt", salt, newPassword).Out()
+	hashed := passwd.Hash(newPassword, pwPick("0123456789abcdef", 16))
 
 	q := "UPDATE users SET password='" + db.Escape(hashed) + "' WHERE username='" + db.Escape(username) + "';"
-	if db.Exec(q) != nil {
+	if hashed == "" || db.Exec(q) != nil {
 		cli.Fail("Error: Data insertion failed.")
 	}
 	scan, _ := redis.CLI("--scan", "--pattern", "session:"+userID+":*").Out()

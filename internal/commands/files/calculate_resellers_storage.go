@@ -38,6 +38,7 @@ import (
 	"syscall"
 
 	"opencli/internal/cli"
+	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/reseller"
@@ -68,7 +69,7 @@ func calcResellersStorage(args []string) int {
 	fmt.Println("Total resellers: " + strconv.Itoa(len(strings.Fields(resellers))))
 	fmt.Println()
 
-	quotaJSON := sh.Opencli("user-quota").NoErr().Str()
+	used := calcDiskUsed(sh.Opencli("user-quota").NoErr().Str())
 
 	for _, rs := range strings.Fields(resellers) {
 		users, _ := db.Cmd("SELECT username FROM users WHERE owner='"+db.Escape(rs)+"';", "-N").Out()
@@ -94,13 +95,12 @@ func calcResellersStorage(args []string) int {
 			fmt.Println("Warning: Reseller config file not found: " + file)
 		}
 
-		used := calcDiskUsed(quotaJSON)
 		for _, u := range strings.Fields(users) {
 			totalUsed += used[u]
 		}
 
 		tmp := "/tmp/" + rs + "_config.json"
-		os.WriteFile(tmp, nil, 0o666&^calcUmask())
+		conf.WriteTmp(tmp, nil, 0o666&^calcUmask())
 		switch {
 		case obj == nil && loadErr == nil:
 			fmt.Fprintf(os.Stderr, "jq: error: Could not open %s: No such file or directory\n", file)
@@ -109,7 +109,7 @@ func calcResellersStorage(args []string) int {
 		default:
 			obj.Set("current_disk_blocks", json.Number(strconv.FormatInt(totalUsed, 10)))
 			obj.Set("max_disk_blocks", hard)
-			if os.WriteFile(tmp, []byte(ojson.Pretty(obj)+"\n"), 0o666&^calcUmask()) == nil {
+			if conf.WriteTmp(tmp, []byte(ojson.Pretty(obj)+"\n"), 0o666&^calcUmask()) == nil {
 				if os.Rename(tmp, file) != nil {
 					sh.Quiet("mv", tmp, file)
 				}
@@ -129,7 +129,7 @@ func calcUmask() os.FileMode {
 	return os.FileMode(m)
 }
 
-// calcDiskUsed is jq `.users[] | select(.username==$u) | .disk_used // 0` summed per user
+// calcDiskUsed is disk_used summed per user
 func calcDiskUsed(quota string) map[string]int64 {
 	res := map[string]int64{}
 	v, err := ojson.Parse(quota)

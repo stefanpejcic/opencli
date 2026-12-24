@@ -68,6 +68,7 @@ func users(args []string) int {
 		}
 	}
 	fmt.Println(all)
-	os.WriteFile("/etc/openpanel/ftp/all.users", []byte("USERS=\""+all+"\"\n"), 0o644)
+	os.WriteFile(allUsers, []byte("USERS=\""+all+"\"\n"), 0o640)
+	lockLists()
 	return 0
 }

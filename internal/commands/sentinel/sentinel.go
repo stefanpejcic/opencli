@@ -34,7 +34,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,6 +45,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -67,7 +67,6 @@ func init() {
 	})
 }
 
-// config
 const (
 	confFile               = "/etc/openpanel/openpanel/conf/openpanel.config"
 	iniFile                = "/etc/openpanel/openadmin/config/notifications.ini"
@@ -121,18 +120,11 @@ var (
 	optSMTPBlock                                       string
 )
 
-// keyGet is awk -F= "/^key=/{print $2; exit}" file
+// keyGet is the value of the first key= line, up to the next =
 func keyGet(file, key string) string {
-	re, err := regexp.Compile("^" + key + "=")
-	if err != nil {
-		re = regexp.MustCompile("^" + regexp.QuoteMeta(key) + "=")
-	}
-	for _, l := range conf.Lines(file) {
-		if re.MatchString(l) {
-			return strings.Split(l, "=")[1]
-		}
-	}
-	return ""
+	v, _ := conf.Raw(file, key)
+	v, _, _ = strings.Cut(v, "=")
+	return v
 }
 
 func confGet(k string) string { return keyGet(confFile, k) }
@@ -146,8 +138,8 @@ func validateYesNo(v string) string {
 }
 
 var (
-	numRe   = regexp.MustCompile(`^([1-9][0-9]?|100)$`)
-	countRe = regexp.MustCompile(`^[1-9][0-9]{0,6}$`)
+	numRe   = rx.New(`^([1-9][0-9]?|100)$`)
+	countRe = rx.New(`^[1-9][0-9]{0,6}$`)
 )
 
 func validateNumber(v string, d int) int {
@@ -427,7 +419,7 @@ func sentinel(args []string) int {
 		results[i] = result{buf, tr, done}
 		go func(fn func(*run)) {
 			ok := false
-			// an exit inside a check only ends that check, like exit in the bash subshell
+			// an exit inside a check only ends that check
 			cli.Invoke(&cli.Command{Run: func([]string) int { fn(tr); ok = true; return 0 }}, nil)
 			done <- ok
 		}(t.fn)
@@ -549,7 +541,7 @@ func ageSecs(p string) (int, bool) {
 	return int(time.Now().Unix() - st.ModTime().Unix()), true
 }
 
-// readFirst is $(cat file 2>/dev/null)
+// readTrim is the file without trailing newlines, empty when it isn't there
 func readTrim(p string) string { return strings.TrimRight(conf.Read(p), "\n") }
 
 // bashLines is what a while read loop sees, a last line without newline is skipped
@@ -588,7 +580,7 @@ func atSock(sock string, args ...string) *sh.Cmd {
 	return sh.C("podman", args...).Env("CONTAINER_HOST=unix://" + sock)
 }
 
-// grepW is grep -w for a fixed word on any line
+// grepW looks for a whole word on any line
 func grepW(text, word string) bool {
 	if word == "" {
 		return false

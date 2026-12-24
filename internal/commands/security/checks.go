@@ -36,7 +36,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,6 +43,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/waflog"
 )
@@ -67,7 +67,7 @@ var (
 
 const quick = 15 * time.Second
 
-var csfLineRe = regexp.MustCompile(`^\s*([A-Z0-9_]+)\s*=\s*"(.*)"`)
+var csfLineRe = rx.New(`^\s*([A-Z0-9_]+)\s*=\s*"(.*)"`)
 
 func csfValues() map[string]string {
 	m := map[string]string{}
@@ -167,7 +167,7 @@ func firewall() Layer {
 }
 
 // lfd.log lines start with a syslog date that has no year
-var lfdBlockRe = regexp.MustCompile(`^(\w{3}\s+\d+ \d\d:\d\d:\d\d) .*Blocked in csf`)
+var lfdBlockRe = rx.New(`^(\w{3}\s+\d+ \d\d:\d\d:\d\d) .*Blocked in csf`)
 
 func bruteForce() Layer {
 	l := Layer{ID: "brute_force", Facts: map[string]any{}}
@@ -235,8 +235,8 @@ func blocklists() Layer {
 }
 
 var (
-	engineOnRe      = regexp.MustCompile(`(?im)^\s*SecRuleEngine\s+On\b`)
-	engineMonitorRe = regexp.MustCompile(`(?im)^\s*SecRuleEngine\s+DetectionOnly\b`)
+	engineOnRe      = rx.New(`(?im)^\s*SecRuleEngine\s+On\b`)
+	engineMonitorRe = rx.New(`(?im)^\s*SecRuleEngine\s+DetectionOnly\b`)
 )
 
 func waf() Layer {
@@ -293,7 +293,7 @@ const (
 	lfdLogTailBytes = 16 * 1024 * 1024
 )
 
-var wafUnixRe = regexp.MustCompile(`"unix_timestamp":\s*(\d+)`)
+var wafUnixRe = rx.New(`"unix_timestamp":\s*(\d+)`)
 
 // audit logs keep every 4xx/5xx, only is_interrupted ones were stopped by the WAF, capped is true when a cap cut the count short
 func wafBlocks24h() (blocked, logged int, capped bool) {
@@ -392,7 +392,7 @@ func wafBlocksIn(path string, cut, limit int64) (blocked, logged int, read int64
 	return
 }
 
-var crsVersionRe = regexp.MustCompile(`(?m)^## Version ([0-9.]+)`)
+var crsVersionRe = rx.New(`(?m)^## Version ([0-9.]+)`)
 
 func wafRules() Layer {
 	l := Layer{ID: "waf_rules", Facts: map[string]any{}}
@@ -734,10 +734,10 @@ func aptSimulate() (string, error) {
 }
 
 // kernelPkgRe matches kernel packages on Debian, Ubuntu and RHEL-likes, headers and tools are only needed for building so they don't count
-var kernelPkgRe = regexp.MustCompile(`^(linux-image-|linux-modules-|linux-generic|linux-virtual|linux-kvm|linux-aws|linux-azure|linux-gcp|linux-oracle|kernel$|kernel-core$|kernel-modules)`)
+var kernelPkgRe = rx.New(`^(linux-image-|linux-modules-|linux-generic|linux-virtual|linux-kvm|linux-aws|linux-azure|linux-gcp|linux-oracle|kernel$|kernel-core$|kernel-modules)`)
 
 // kernelImageRe takes the release off linux-image-6.8.0-163-generic, metapackages have none
-var kernelImageRe = regexp.MustCompile(`^linux-image-(?:unsigned-)?([0-9].*)$`)
+var kernelImageRe = rx.New(`^linux-image-(?:unsigned-)?([0-9].*)$`)
 
 // aptNewerKernel is the newest kernel apt offers above the running one, from any repo
 func aptNewerKernel(out, running string) string {
@@ -778,10 +778,10 @@ func splitAptSecurity(out string) (pkgs, kernel []string) {
 	return pkgs, kernel
 }
 
-var dateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
+var dateRe = rx.New(`^[0-9]{4}-[0-9]{2}-[0-9]{2}`)
 
 // rpmNameRe takes the name off kernel-core-6.12.0-55.el10.x86_64
-var rpmNameRe = regexp.MustCompile(`^(.+?)-[0-9][^-]*-[^-]+$`)
+var rpmNameRe = rx.New(`^(.+?)-[0-9][^-]*-[^-]+$`)
 
 // splitDnfSecurity reads dnf updateinfo list --security, one advisory and package per line
 func splitDnfSecurity(out string) (pkgs, kernel []string) {
@@ -811,7 +811,7 @@ func splitDnfSecurity(out string) (pkgs, kernel []string) {
 }
 
 // advisory ids like ALSA-2025:1234 or FEDORA-2025-1a2b, so dnf5's table header and notices don't count
-var advisoryRe = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]{4}[-:][0-9A-Za-z]+\s`)
+var advisoryRe = rx.New(`^[A-Z][A-Z0-9]*-[0-9]{4}[-:][0-9A-Za-z]+\s`)
 
 // sshEffective is what sshd really uses, a var so tests can make it fail
 var sshEffective = func() map[string]string {

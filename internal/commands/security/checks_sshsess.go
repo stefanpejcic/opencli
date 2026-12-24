@@ -32,11 +32,11 @@ package security
 import (
 	"net"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -50,9 +50,9 @@ var (
 	sshJournal = func(since, grep string) string {
 		return sh.LowPrio("journalctl", "-q", "--since", since, "-o", "short-iso", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "-g", grep).Timeout(30 * time.Second).NoErr().Str()
 	}
-	ssPIDRe     = regexp.MustCompile(`pid=(\d+)`)
-	sshAcceptRe = regexp.MustCompile(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port`)
-	sshFailedRe = regexp.MustCompile(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: (?:Failed \S+ for|Invalid user)`)
+	ssPIDRe     = rx.New(`pid=(\d+)`)
+	sshAcceptRe = rx.New(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port`)
+	sshFailedRe = rx.New(`^(\S+) \S+ sshd(?:-session)?\[\d+\]: (?:Failed \S+ for|Invalid user)`)
 )
 
 type sshSession struct {

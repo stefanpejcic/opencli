@@ -45,6 +45,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/dnszone"
 	"opencli/internal/domlog"
+	"opencli/internal/mail"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -269,7 +270,7 @@ func (j *delJob) removeOnionFiles() {
 			lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
 			var out []string
 			for i := 0; i < len(lines); i++ {
-				// sed N drops the next line too, on the last line it prints and stops
+				// the next line goes too, except when this is the last one
 				if re.MatchString(lines[i]) && i+1 < len(lines) {
 					i++
 					continue
@@ -322,7 +323,6 @@ func (j *delJob) dnsStuff() {
 	if !strings.Contains(line, "dns") {
 		return
 	}
-	// zone file
 	zone := "/etc/bind/zones/" + j.domain + ".zone"
 	if backups.MountRemove(j.ctx, "/backup/dns/"+j.domain+".zone") {
 		backups.ServiceReload(j.user, j.ctx)
@@ -337,7 +337,6 @@ func (j *delJob) dnsStuff() {
 	} else {
 		j.log("DNS zone file does not exist: " + zone)
 	}
-	// named.conf.local
 	re := regexp.MustCompile(`zone "` + sedRegexLiteral(j.domain) + `"`)
 	if re.MatchString(conf.Read(addNamedConfLocal)) {
 		j.log("Removing zone information from the server.")
@@ -354,8 +353,8 @@ func (j *delJob) dnsStuff() {
 
 func (j *delJob) slaves() {
 	lines := conf.Lines(addBindConfig)
-	transfer, ok1 := slaveList(lines, slaveAllowRe)
-	notify, ok2 := slaveList(lines, slaveNotifyRe)
+	transfer, ok1 := slaveList(lines, slaveAllowRe.Get())
+	notify, ok2 := slaveList(lines, slaveNotifyRe.Get())
 	if !ok1 || !ok2 {
 		return
 	}
@@ -402,7 +401,7 @@ func (j *delJob) deleteMailMountpoint() {
 	}
 	remove := "/home/" + j.user + "/mail/" + j.domain + "/:/var/mail/" + j.domain + "/"
 	j.log("Removing volume: " + remove + " from mailserver")
-	// the pattern is built the way the sed was, with the extra "  - " in it, so it never matches a real volume line
+	// the extra "  - " in the pattern means it never matches a real volume line
 	vre := regexp.MustCompile(`^\s*-   - ` + sedRegexLiteral(remove))
 	b, _ := os.ReadFile(addMailCompose)
 	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
@@ -436,34 +435,11 @@ func (j *delJob) deleteMailMountpoint() {
 }
 
 func (j *delJob) deleteDKIM() {
-	dir := "/usr/local/mail/openmail/docker-data/dms/config/opendkim"
-	if !conf.IsDir(dir + "/keys/" + j.domain) {
+	if !mail.HasDKIM(j.domain) {
 		return
 	}
 	j.log("Removing DKIM keys for the domain")
-	os.RemoveAll(dir + "/keys/" + j.domain)
-	for _, table := range []string{"KeyTable", "SigningTable"} {
-		p := dir + "/" + table
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var buf bytes.Buffer
-		for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
-			first := ""
-			if f := strings.Fields(l); len(f) > 0 {
-				first = f[0]
-			}
-			drop := first == "*@"+j.domain
-			if i := strings.Index(first, "._domainkey."); i >= 0 && first[i+12:] == j.domain {
-				drop = true
-			}
-			if !drop {
-				buf.WriteString(l + "\n")
-			}
-		}
-		conf.WriteInPlace(p, buf.String())
-	}
+	mail.RemoveDKIM(j.domain)
 }
 
 func (j *delJob) deleteEmails() {
@@ -514,7 +490,7 @@ func (j *delJob) deleteEmails() {
 			}
 			target := ""
 			if len(f) > 1 {
-				// read keeps the original spacing of the rest of the line
+				// the rest of the line keeps its spacing
 				rest := strings.TrimLeft(l, " \t")
 				rest = strings.TrimLeft(rest[len(f[0]):], " \t")
 				target = strings.TrimRight(rest, " \t")
@@ -557,7 +533,7 @@ func (j *delJob) deleteFTPAccounts() {
 				}
 			}
 			writeLines(file, keep)
-			sh.C("podman", "exec", "openadmin_ftp", "sh", "-c", "deluser "+acc).Quiet().Background()
+			sh.C("podman", "exec", "openadmin_ftp", "deluser", acc).Quiet().Background()
 		}
 	}
 	if sh.C("podman", "exec", "openadmin_ftp", "getent", "group", j.ctx).Quiet().OK() {

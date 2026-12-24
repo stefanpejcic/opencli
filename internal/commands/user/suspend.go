@@ -32,7 +32,6 @@ package user
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -42,6 +41,7 @@ import (
 	"opencli/internal/grant"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -60,7 +60,7 @@ const (
 	caddyVhostDir = "/etc/openpanel/caddy/domains"
 )
 
-var suspendMarked = regexp.MustCompile(`^# suspended_by:|suspended_domain\.html`)
+var suspendMarked = rx.New(`^# suspended_by:|suspended_domain\.html`)
 
 type suspendCtx struct {
 	username string
@@ -107,7 +107,7 @@ func suspend(args []string) int {
 
 func (s *suspendCtx) getContext() {
 	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+db.Escape(s.username)+"';", "-s").Out()
-	// awk takes the first two fields of each line, only one row is expected
+	// only one row is expected
 	f := strings.Fields(strings.SplitN(info, "\n", 2)[0])
 	if len(f) > 0 {
 		s.userID = f[0]

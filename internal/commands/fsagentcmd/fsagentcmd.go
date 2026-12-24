@@ -38,12 +38,12 @@ import (
 	"opencli/internal/landlock"
 	"os"
 	"path/filepath"
-	"regexp"
 	"syscall"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/fsagent"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -56,7 +56,7 @@ func init() {
 	})
 }
 
-var userRE = regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]{0,63}$`)
+var userRE = rx.New(`^[a-z0-9_][a-z0-9_.-]{0,63}$`)
 
 func run(args []string) int {
 	if len(args) == 1 && args[0] == "--system" {

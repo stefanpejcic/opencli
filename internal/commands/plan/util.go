@@ -31,19 +31,20 @@ package plan
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+
+	"opencli/internal/rx"
 )
 
 var (
-	intRe     = regexp.MustCompile(`^-?[0-9]+$`)
-	numRe     = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
-	quotaRe   = regexp.MustCompile(`^([0-9]+([.][0-9]+)?)([BkMGT]?)$`)
-	nameRe    = regexp.MustCompile(`^[a-zA-Z0-9_. -]+$`)
-	featureRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	intRe     = rx.New(`^-?[0-9]+$`)
+	numRe     = rx.New(`^-?[0-9]+(\.[0-9]+)?$`)
+	quotaRe   = rx.New(`^([0-9]+([.][0-9]+)?)([BkMGT]?)$`)
+	nameRe    = rx.New(`^[a-zA-Z0-9_. -]+$`)
+	featureRe = rx.New(`^[a-zA-Z0-9_-]+$`)
 )
 
-// bash [[ =~ ]] with $ also matches before a trailing newline, go's $ doesn't
+// a trailing newline is accepted too, go's $ doesn't
 func chomp(s string) string { return strings.TrimSuffix(s, "\n") }
 
 func isInteger(s string) bool { return intRe.MatchString(chomp(s)) }

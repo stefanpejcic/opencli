@@ -31,6 +31,7 @@ package domains
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"opencli/internal/cli"
@@ -67,7 +68,13 @@ func whoowns(args []string) int {
 		}
 	}
 
-	f := readFields(dbOut("SELECT user_id, docroot FROM domains WHERE domain_url = '"+db.Escape(domain)+"'", 10*time.Second), 2)
+	domainQ := " FROM domains WHERE domain_url = '" + db.Escape(domain) + "' LIMIT 1"
+	q := "SELECT user_id, docroot" + domainQ
+	if !contextFlag {
+		q += "; SELECT username FROM users WHERE id = (SELECT user_id" + domainQ + ")"
+	}
+	row, username, _ := strings.Cut(dbOut(q, 10*time.Second), "\n")
+	f := readFields(row, 2)
 	userID, docroot := f[0], f[1]
 	if userID == "" {
 		fmt.Printf("Domain '%s' not found in the database.\n", domain)
@@ -85,7 +92,6 @@ func whoowns(args []string) int {
 		}
 		return 0
 	}
-	username := dbOut("SELECT username FROM users WHERE id = '"+userID+"'", 10*time.Second)
 	if username == "" {
 		fmt.Printf("User does not exist with that ID '%s'.\n", userID)
 	} else if docrootFlag {

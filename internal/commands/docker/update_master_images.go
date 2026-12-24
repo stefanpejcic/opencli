@@ -38,8 +38,7 @@ import (
 	"opencli/internal/sh"
 )
 
-// the master pulls an image from the registry once and every slave copies it from there, a slave
-// that can't reach the master (or is paused) goes to the registry as before
+// the master pulls an image once and every slave copies it from there, a slave that can't reach the master goes to the registry
 
 // image -> id of the image the master has for its digest, the id stays the same however it's copied
 var updMasterIDs sync.Map

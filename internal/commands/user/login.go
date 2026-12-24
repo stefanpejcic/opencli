@@ -35,13 +35,13 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -68,7 +68,7 @@ func loginURLEncode(s string) string {
 	return b.String()
 }
 
-var loginIPRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+var loginIPRe = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func loginPublicIP() string {
 	ip, ok := curl4("https://ip.openpanel.com", time.Second)
@@ -81,7 +81,7 @@ func loginPublicIP() string {
 	return ip
 }
 
-// awk range between two markers, markers themselves not included
+// lines between two markers, markers themselves not included
 func loginBlock(lines []string, start, end string) []string {
 	var out []string
 	flag := false
@@ -101,10 +101,10 @@ func loginBlock(lines []string, start, end string) []string {
 }
 
 var (
-	loginBlank   = regexp.MustCompile(`^\s*$`)
-	loginComment = regexp.MustCompile(`^\s*#`)
-	loginBrace   = regexp.MustCompile(`[[:space:]]*\{`)
-	loginIPFind  = regexp.MustCompile(`\b([0-9]{1,3}\.){3}[0-9]{1,3}\b`)
+	loginBlank   = rx.New(`^\s*$`)
+	loginComment = rx.New(`^\s*#`)
+	loginBrace   = rx.New(`[[:space:]]*\{`)
+	loginIPFind  = rx.New(`\b([0-9]{1,3}\.){3}[0-9]{1,3}\b`)
 )
 
 func loginFirst(block []string) string {

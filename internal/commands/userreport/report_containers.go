@@ -104,10 +104,10 @@ func numOf(v any) float64 {
 	return 0
 }
 
-// cG is awk's printf "%g"
+// cG has up to 6 digits
 func cG(f float64) string { return strconv.FormatFloat(f, 'g', 6, 64) }
 
-// pf0 is bash printf '%.0f'
+// pf0 rounds to a whole number
 func pf0(s string) string { return fmt.Sprintf("%.0f", awkNum(s)) }
 
 // startedEpoch parses podman's StartedAt the way the script fed it to date -d

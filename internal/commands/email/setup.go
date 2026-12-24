@@ -44,7 +44,9 @@ import (
 	"opencli/internal/dnszone"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/text"
 )
 
 func init() {
@@ -65,10 +67,10 @@ func init() {
 }
 
 var (
-	suFillNewRe = regexp.MustCompile(`^\* ([^ ]+) \((  /  \) \[%\]| 0 / ~ \) \[0%\])$`)
-	suFillOldRe = regexp.MustCompile(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[[0-9]+%\]$`)
-	suDigitsRe  = regexp.MustCompile(`^[0-9]+$`)
-	suSubcmdRe  = regexp.MustCompile(`^(add|del)$`)
+	suFillNewRe = rx.New(`^\* ([^ ]+) \((  /  \) \[%\]| 0 / ~ \) \[0%\])$`)
+	suFillOldRe = rx.New(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[[0-9]+%\]$`)
+	suDigitsRe  = rx.New(`^[0-9]+$`)
+	suSubcmdRe  = rx.New(`^(add|del)$`)
 )
 
 // sa returns the nth arg or empty, like an unset $n
@@ -79,7 +81,20 @@ func sa(a []string, i int) string {
 	return ""
 }
 
+// numfmt answers plain sizes itself, a mailbox list needs up to 3 per mailbox, the odd ones still go to numfmt
 func numfmt(args ...string) (string, bool) {
+	in := args[len(args)-1]
+	n, err := strconv.ParseInt(in, 10, 64)
+	ok := err == nil && n >= 0
+	if args[0] == "--from=iec" {
+		n, ok = text.FromIEC(in)
+	}
+	if ok && args[len(args)-2] == "--to=iec" {
+		return text.IEC(n), true
+	}
+	if ok {
+		return strconv.FormatInt(n, 10), true
+	}
 	out, err := sh.C("numfmt", args...).NoErr().Out()
 	return out, err == nil
 }
@@ -382,7 +397,7 @@ func suEnforceSendList() bool {
 
 func suAddUpdDel(s string) bool { return s == "add" || s == "update" || s == "del" }
 
-// suSetUID is the sed that keeps the first two fields of the account line and sets the uid as the third
+// suSetUID keeps the first two fields of the account line and sets the uid as the third
 func suSetUID(email, uid string) {
 	set := func(l string) (string, bool) {
 		if !strings.HasPrefix(l, email+"|") {
@@ -392,7 +407,7 @@ func suSetUID(email, uid string) {
 		if len(f) < 2 {
 			f = append(f, "")
 		}
-		// s/^\([^|]*|[^|]*\).*/\1|UID/
+		// email|hash, then the uid
 		return f[0] + "|" + f[1] + "|" + uid, true
 	}
 	if suAccountsOnHost() {
@@ -458,7 +473,7 @@ func suEditInContainer(file string, fn func(l string) (string, bool)) {
 var (
 	suZoneDir = "/etc/bind/zones/"
 	suDKIMDir = mailDir + "/docker-data/dms/config/opendkim/keys/"
-	suDKIMRe  = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+	suDKIMRe  = rx.New(`^mail\._domainkey[[:space:]]+IN`)
 )
 
 func suBumpSerial(zone string, now time.Time) string { return dnszone.BumpSerial(zone, now) }

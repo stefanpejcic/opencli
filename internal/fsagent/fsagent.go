@@ -15,7 +15,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"opencli/internal/grant"
+	"opencli/internal/rx"
 )
 
 // Dir holds one socket per account, <user>.sock, made by openpanel-fsagent@<user>.socket
@@ -266,7 +266,7 @@ func (a *Agent) changed(r Request) bool {
 // SystemHomeFiles are the root-owned files in a home the system agent serves, /home/<user>/<name>
 var SystemHomeFiles = []string{"backup.env"}
 
-var homeFileRE = regexp.MustCompile(`^/home/([a-z0-9_][a-z0-9_.-]{0,63})/([^/]+)$`)
+var homeFileRE = rx.New(`^/home/([a-z0-9_][a-z0-9_.-]{0,63})/([^/]+)$`)
 
 // homeFile is a SystemHomeFiles path, the root of its home is opened for the one op and closed after
 func (a *Agent) homeFile(p string) (*os.Root, string, bool) {

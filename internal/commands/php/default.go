@@ -31,12 +31,12 @@ package php
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 	"opencli/internal/text"
 )
 
@@ -49,7 +49,7 @@ func init() {
 	})
 }
 
-var versionRe = regexp.MustCompile(`^[0-9]\.[0-9]$`)
+var versionRe = rx.New(`^[0-9]\.[0-9]$`)
 
 func defaultVersion(args []string) int {
 	if len(args) < 1 {
@@ -92,7 +92,7 @@ func defaultVersion(args []string) int {
 		return 0
 	}
 
-	// awk -F= on every line mentioning the key, second field, whitespace dropped
+	// second field of every line mentioning the key, whitespace dropped
 	version := ""
 	for _, l := range conf.Lines(envFile) {
 		if strings.Contains(l, "DEFAULT_PHP_VERSION") {

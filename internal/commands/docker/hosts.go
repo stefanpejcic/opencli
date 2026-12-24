@@ -41,6 +41,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -67,8 +68,8 @@ const (
 var hostsProbePorts = []string{"443", "465"}
 
 var (
-	hostnameRe   = regexp.MustCompile(`^([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$`)
-	caddyBlockRe = regexp.MustCompile(`^([A-Za-z0-9.-]*)[ \t\n\v\f\r]*\{`)
+	hostnameRe   = rx.New(`^([A-Za-z0-9-]+\.)+[A-Za-z]{2,}$`)
+	caddyBlockRe = rx.New(`^([A-Za-z0-9.-]*)[ \t\n\v\f\r]*\{`)
 )
 
 func hostsUsage() {
@@ -88,7 +89,7 @@ func hostsPanelDomain() string {
 	for _, block := range []string{"USERPANEL DOMAIN", "HOSTNAME DOMAIN"} {
 		start := "# START " + block + " #"
 		end := "# END " + block + " #"
-		// sed -n '/start/,/end/p' then the first line that looks like "domain {"
+		// the first line between the markers that looks like "domain {"
 		in := false
 		first := ""
 		for _, l := range lines {
@@ -168,6 +169,8 @@ func hostsReachable(netns, addr string) bool {
 	return false
 }
 
+var pastaAddrRe = rx.New(`"(-a|--address)"`)
+
 // hostsPinnedNetns is true when pasta_options give the rootless netns its own address (-a), then --map-guest-addr points at that private address and not at the host
 func hostsPinnedNetns() bool {
 	if !conf.IsFile(hostsNetConf) {
@@ -175,7 +178,7 @@ func hostsPinnedNetns() bool {
 	}
 	for _, l := range conf.Lines(hostsNetConf) {
 		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "pasta_options") && regexp.MustCompile(`"(-a|--address)"`).MatchString(l) {
+		if strings.HasPrefix(l, "pasta_options") && pastaAddrRe.MatchString(l) {
 			return true
 		}
 	}

@@ -66,7 +66,9 @@ type purgeCtx struct {
 func purgeTrash(args []string) int {
 	p := &purgeCtx{tmpDir: "/tmp/trash_purge_" + strconv.Itoa(os.Getpid())}
 	targetUser := ""
-	os.MkdirAll(p.tmpDir, 0o777&^calcUmask())
+	os.RemoveAll(p.tmpDir) // left by an older run with the same pid
+	os.Mkdir(p.tmpDir, 0o700)
+	defer os.RemoveAll(p.tmpDir)
 
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -139,12 +141,14 @@ func purgeTrash(args []string) int {
 	}
 
 	var wg sync.WaitGroup
+	// du reads the whole trash, all homes at once would keep the disk busy
+	sem := make(chan struct{}, 4)
 	for _, h := range homes {
-		wg.Add(1)
-		go func(h string) {
-			defer wg.Done()
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
 			p.userTrash(h)
-		}(h)
+		})
 	}
 	wg.Wait()
 
@@ -182,7 +186,6 @@ func purgeTrash(args []string) int {
 		fmt.Println("✅ Total freed across all users: " + hrTotal)
 	}
 
-	os.RemoveAll(p.tmpDir)
 	return 0
 }
 
@@ -211,7 +214,7 @@ func purgeLines(path string) []string {
 	return strings.Split(s, "\n")
 }
 
-// purgeDu is du -sb | cut -f1
+// purgeDu is the size in bytes
 func purgeDu(path string) string {
 	out := sh.LowPrio("du", "-sb", path).NoErr().Str()
 	if i := strings.IndexByte(out, '\t'); i >= 0 {
@@ -248,6 +251,19 @@ func purgeReadRestore(r *os.Root) []byte {
 // purgeName is true for a plain entry of the trash folder, .trash_restore lines can't point anywhere else
 func purgeName(n string) bool {
 	return n != "" && n != "." && n != ".." && n != ".trash_restore" && !strings.ContainsAny(n, "/\x00")
+}
+
+// purgeEpoch reads the date the panel writes, anything else is left to date -d, 0 when it isn't a date
+func purgeEpoch(s string) int64 {
+	if t, err := time.ParseInLocation("2006-01-02T15:04:05", s, time.Local); err == nil {
+		return t.Unix()
+	}
+	out, err := sh.C("date", "-d", s, "+%s").NoErr().Out()
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.ParseInt(out, 10, 64)
+	return n
 }
 
 func (p *purgeCtx) userTrash(userHome string) {
@@ -307,11 +323,7 @@ func (p *purgeCtx) userTrash(userHome string) {
 		if j := strings.Index(line, "deletion_date="); j >= 0 {
 			deletionDate = line[j+len("deletion_date="):]
 		}
-		epochStr, err := sh.C("date", "-d", deletionDate, "+%s").NoErr().Out()
-		if err != nil {
-			epochStr = "0"
-		}
-		epoch, _ := strconv.ParseInt(epochStr, 10, 64)
+		epoch := purgeEpoch(deletionDate)
 		if epoch == 0 {
 			continue
 		}
@@ -328,7 +340,7 @@ func (p *purgeCtx) userTrash(userHome string) {
 				fmt.Printf("[DRY-RUN] Would delete: %s (user: %s)\n", trashFile, userName)
 			} else {
 				r.RemoveAll(fileName)
-				// grep -Fxv of this line, then a new file renamed over the restore file
+				// drops this line from the restore file, a new file is renamed over it
 				var keep strings.Builder
 				for _, l := range strings.SplitAfter(string(purgeReadRestore(r)), "\n") {
 					if l != "" && strings.TrimSuffix(l, "\n") != line {

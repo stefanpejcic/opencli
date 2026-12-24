@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/sh"
@@ -103,9 +102,6 @@ func Split(out string) [][]string {
 
 // Exec runs a statement and returns its error, output goes to the terminal
 func Exec(sql string) error { return Cmd(sql).Run() }
-
-// ExecTimeout runs a statement with a timeout and no output, like `timeout N mariadb ... -e`
-func ExecTimeout(sql string, d time.Duration) error { return Cmd(sql).Timeout(d).Quiet().Run() }
 
 // Plain builds `mariadb <flags...> -e <sql>` without the defaults file and database, for scripts that called mariadb -se directly
 func Plain(sql string, flags ...string) *sh.Cmd {

@@ -131,7 +131,7 @@ func curl4(url string, timeout time.Duration) (string, bool) {
 	return strings.TrimRight(string(b), "\n"), err == nil
 }
 
-// userIDCtx is the `mariadb -se` + awk lookup of id and server
+// userIDCtx is the account's id and server
 func userIDCtx(username string) (string, string) {
 	info, _ := db.Plain("SELECT id, server FROM users WHERE username = '"+db.Escape(username)+"';", "-s").Out()
 	f := strings.Fields(strings.SplitN(info, "\n", 2)[0])
@@ -145,7 +145,7 @@ func userIDCtx(username string) (string, string) {
 	return id, ctx
 }
 
-// isTTY is [ -t fd ]
+// isTTY is true for a terminal
 func isTTY(f *os.File) bool {
 	var t syscall.Termios
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&t)))

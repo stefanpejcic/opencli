@@ -43,13 +43,14 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/waflog"
 )
 
 type dnsResult struct{ apex, ns, status, a, spf, dkim, dmarc string }
 
-var statusRe = regexp.MustCompile(`status: (\w+)`)
+var statusRe = rx.New(`status: (\w+)`)
 
 // dnsLookup does all lookups for one domain at the same time, only NS has to wait for the zone apex
 func dnsLookup(d string) dnsResult {
@@ -119,9 +120,9 @@ func dnsLookup(d string) dnsResult {
 }
 
 var (
-	zoneRecRe  = regexp.MustCompile(`^[^;$]*[[:space:]]IN[[:space:]]`)
-	updatedRe  = regexp.MustCompile(`updated=(\S+)`)
-	dkimQuoted = regexp.MustCompile(`"[^"]*"`)
+	zoneRecRe  = rx.New(`^[^;$]*[[:space:]]IN[[:space:]]`)
+	updatedRe  = rx.New(`updated=(\S+)`)
+	dkimQuoted = rx.New(`"[^"]*"`)
 )
 
 func secDNS(s *sec) {
@@ -322,7 +323,7 @@ func uniqCSorted(items []string) [][2]string {
 
 const acmeDir = "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory"
 
-var issuerRe = regexp.MustCompile(`(?:O = |O=)([^,/]+)`)
+var issuerRe = rx.New(`(?:O = |O=)([^,/]+)`)
 
 func certEnd(end string) int64 {
 	if t, err := time.Parse("Jan _2 15:04:05 2006 MST", end); err == nil {
@@ -488,13 +489,13 @@ func wafRecent(v any, since int64) bool {
 }
 
 var (
-	ruleEngineRe = regexp.MustCompile(`^\s*SecRuleEngine\s+(On|Off|DetectionOnly)`)
-	paranoiaRe   = regexp.MustCompile(`blocking_paranoia_level=(\d+)`)
-	inboundRe    = regexp.MustCompile(`inbound_anomaly_score_threshold=(\d+)`)
-	includeRe    = regexp.MustCompile(`^\s*Include`)
-	profileRe    = regexp.MustCompile(`/([a-z0-9]+)-rule-exclusions-plugin/plugins/`)
-	ruleIDRe     = regexp.MustCompile(`^\[id "(\d+)"\] \[rev "[^"]*"\] \[msg "[^"]*"`)
-	ruleMsgRe    = regexp.MustCompile(`^\[msg "([^"]*)`)
+	ruleEngineRe = rx.New(`^\s*SecRuleEngine\s+(On|Off|DetectionOnly)`)
+	paranoiaRe   = rx.New(`blocking_paranoia_level=(\d+)`)
+	inboundRe    = rx.New(`inbound_anomaly_score_threshold=(\d+)`)
+	includeRe    = rx.New(`^\s*Include`)
+	profileRe    = rx.New(`/([a-z0-9]+)-rule-exclusions-plugin/plugins/`)
+	ruleIDRe     = rx.New(`^\[id "(\d+)"\] \[rev "[^"]*"\] \[msg "[^"]*"`)
+	ruleMsgRe    = rx.New(`^\[msg "([^"]*)`)
 )
 
 // ruleMatches is grep -oP '\[id "\K\d+(?=...)|\[msg "\K[^"]*' on one line

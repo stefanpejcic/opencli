@@ -41,8 +41,7 @@ import (
 	"opencli/internal/sh"
 )
 
-// pullRules is git pull. An update that was interrupted (reboot, killed process) leaves new files git doesn't know yet and a lock,
-// and every later pull then refuses to overwrite them, so those are cleaned up and the pull is tried once more.
+// pullRules is git pull, files and a lock left by an interrupted one are cleaned up and it's tried once more
 func pullRules(dir string) bool {
 	removeStaleLock(dir)
 	if sh.C("git", "-C", dir, "pull", "--quiet", "--ff-only").Quiet().Run() == nil {

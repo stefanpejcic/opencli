@@ -261,7 +261,7 @@ func fileReadable(p string) bool {
 	return err == nil && st.Mode().IsRegular() && syscall.Access(p, 4) == nil
 }
 
-// ckPct is used * 100 / quota from bash arithmetic
+// ckPct is integer math
 func ckQuotaRow(c *checker, used, quota int64, fail, warn, pass, odd string) {
 	usage := used * 100 / quota
 	switch {

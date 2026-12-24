@@ -35,19 +35,25 @@ import (
 	"encoding/base64"
 	"fmt"
 	"os"
+	"os/user"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/passwd"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
-const usersDir = "/etc/openpanel/ftp/users/"
+const (
+	usersDir = "/etc/openpanel/ftp/users/"
+	allUsers = "/etc/openpanel/ftp/all.users"
+)
 
-var ftpNameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
+var ftpNameRe = rx.New(`^[A-Za-z0-9._@-]+$`)
 
 // validName is the username check shared by delete, password, path and quota
 func validName(u string) {
@@ -87,8 +93,23 @@ func ftpExec(args ...string) *sh.Cmd {
 	return sh.C("podman", append([]string{"exec", "openadmin_ftp"}, args...)...)
 }
 
+// lockLists leaves the password hashes readable only to root and the panel
+func lockLists() {
+	g, err := user.LookupGroup("openpanel")
+	if err != nil {
+		return
+	}
+	gid, _ := strconv.Atoi(g.Gid)
+	for p, mode := range map[string]os.FileMode{usersDir: 0o750, allUsers: 0o640} {
+		if os.Chown(p, 0, gid) == nil {
+			os.Chmod(p, mode)
+		}
+	}
+}
+
 func mkUsersList(ctx string) string {
 	os.MkdirAll(usersDir+ctx, 0o755)
+	lockLists()
 	f := usersDir + ctx + "/users.list"
 	if fh, err := os.OpenFile(f, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
 		fh.Close()
@@ -96,7 +117,7 @@ func mkUsersList(ctx string) string {
 	return f
 }
 
-// hasUser is grep -Fq "user|"
+// hasUser looks for "user|" anywhere in the file
 func hasUser(file, user string) bool {
 	b, err := os.ReadFile(file)
 	return err == nil && strings.Contains(string(b), user+"|")

@@ -32,7 +32,6 @@ package domains
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,6 +39,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -54,8 +54,8 @@ func init() {
 }
 
 var (
-	docrootValidRe = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
-	docrootPathRe  = regexp.MustCompile(`(/var/www/html/[^>;]*)`)
+	docrootValidRe = rx.New(`^/var/www/html/[A-Za-z0-9._/-]*$`)
+	docrootPathRe  = rx.New(`(/var/www/html/[^>;]*)`)
 )
 
 func docrootHelp() int {

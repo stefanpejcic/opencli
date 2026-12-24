@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -107,8 +108,8 @@ func cronD(word string, comment *regexp.Regexp) string {
 }
 
 var (
-	cronCommentWS = regexp.MustCompile(`^\s*#`)
-	cronComment   = regexp.MustCompile(`^#`)
+	cronCommentWS = rx.New(`^\s*#`)
+	cronComment   = rx.New(`^#`)
 )
 
 // mtimeFmt is date -r file '+%Y-%m-%d %H:%M'
@@ -298,7 +299,7 @@ func secFiles(s *sec) {
 
 	// files-purge_trash deletes items older than autopurge_trash days, but only when its cron runs
 	days := r.panelConfig("autopurge_trash")
-	purgeCron := cronD("files-purge_trash", cronCommentWS)
+	purgeCron := cronD("files-purge_trash", cronCommentWS.Get())
 	if reDigits.MatchString(days) && purgeCron != "" {
 		s.row("Auto-purge", "after "+days+" days, "+cronLabel(purgeCron))
 		if conf.IsFile(trash+"/.trash_restore") && trashN > 0 {
@@ -371,7 +372,7 @@ func secFiles(s *sec) {
 	scans := rpUsersCore + "/" + u.name + "/malware_scans.jsonl"
 	clam := r.rootState("clamav")
 	s.row("ClamAV", or(clam, "not installed"))
-	sched := cronD("files-malware_scan", cronComment)
+	sched := cronD("files-malware_scan", cronComment.Get())
 	if sched != "" {
 		s.row("Scheduled scan", cronLabel(sched))
 	} else {
@@ -469,7 +470,7 @@ func jqAlt(o *ojson.Object, keys ...string) any {
 	return nil
 }
 
-var envQuoteRe = regexp.MustCompile(`["'][[:space:]]*$`)
+var envQuoteRe = rx.New(`["'][[:space:]]*$`)
 
 // envValue is KEY from a shell-style env file, quotes stripped, commented lines ignored
 func envValue(file, key string) string {
@@ -489,7 +490,9 @@ func envValue(file, key string) string {
 	return ""
 }
 
-var tsRe = regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+`)
+var tsRe = rx.New(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+`)
+
+var backupStampRe = rx.New(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}`)
 
 func secBackups(s *sec) {
 	u := s.u
@@ -613,9 +616,7 @@ func secBackups(s *sec) {
 				count = jqLength(v)
 				if arr, ok := v.([]any); ok {
 					for _, it := range arr {
-						for _, m := range regexp.MustCompile(`[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}`).FindAllString(ojson.Text(jqPath(it, "backup_file")), -1) {
-							names = append(names, m)
-						}
+						names = append(names, backupStampRe.FindAllString(ojson.Text(jqPath(it, "backup_file")), -1)...)
 					}
 				}
 			}
@@ -697,8 +698,8 @@ func globQuote(s string) string {
 }
 
 var (
-	reverseProxyRe = regexp.MustCompile(`^[[:space:]]*reverse_proxy`)
-	fileServerRe   = regexp.MustCompile(`^[[:space:]]*file_server`)
+	reverseProxyRe = rx.New(`^[[:space:]]*reverse_proxy`)
+	fileServerRe   = rx.New(`^[[:space:]]*file_server`)
 )
 
 func secDomains(s *sec) {
@@ -807,7 +808,7 @@ func secDomains(s *sec) {
 	s.row("Suspended", strconv.Itoa(nSusp))
 }
 
-// fieldN is awk '{ print $n }'
+// fieldN is the nth word
 func fieldN(l string, n int) string {
 	f := strings.Fields(l)
 	if n-1 < len(f) {

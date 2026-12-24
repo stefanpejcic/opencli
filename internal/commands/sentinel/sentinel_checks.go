@@ -44,7 +44,9 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/text"
 )
 
 var isoLayouts = []string{"2006-01-02T15:04:05-0700", "2006-01-02T15:04:05-07:00", "2006-01-02T15:04:05.999999999-07:00", "2006-01-02T15:04:05.999999999-0700", "2006-01-02T15:04:05Z07:00"}
@@ -63,11 +65,11 @@ func isoMinute(ts string) string {
 }
 
 var (
-	memLimitRe = regexp.MustCompile(`memory: usage [0-9]+kB, limit ([0-9]+)kB`)
-	pidRe      = regexp.MustCompile(`.*,pid=([0-9]+)`)
-	ownerRe    = regexp.MustCompile(`.*task_memcg=[^,]*user-([0-9]+)\.slice`)
-	ctrRe      = regexp.MustCompile(`.*task_memcg=[^,]*libpod-([0-9a-f]{12,})\.scope`)
-	killedRe   = regexp.MustCompile(`Killed process ([0-9]+) \((.*)\).*anon-rss:([0-9]+)kB.*UID:([0-9]+)`)
+	memLimitRe = rx.New(`memory: usage [0-9]+kB, limit ([0-9]+)kB`)
+	pidRe      = rx.New(`.*,pid=([0-9]+)`)
+	ownerRe    = rx.New(`.*task_memcg=[^,]*user-([0-9]+)\.slice`)
+	ctrRe      = rx.New(`.*task_memcg=[^,]*libpod-([0-9a-f]{12,})\.scope`)
+	killedRe   = rx.New(`Killed process ([0-9]+) \((.*)\).*anon-rss:([0-9]+)kB.*UID:([0-9]+)`)
 )
 
 func sub1(re *regexp.Regexp, s string) string {
@@ -139,17 +141,17 @@ func (r *run) checkOOMLogs() {
 			mem = m[1]
 			continue
 		}
-		pid := sub1(pidRe, line)
+		pid := sub1(pidRe.Get(), line)
 		if pid != "" && mem != "" {
 			if v, _ := strconv.ParseInt(mem, 10, 64); v < 4294967296 {
 				memLimit[pid] = int(v / 1024)
 			}
 		}
 		mem = ""
-		if o := sub1(ownerRe, line); pid != "" && o != "" {
+		if o := sub1(ownerRe.Get(), line); pid != "" && o != "" {
 			owner[pid] = o
 		}
-		if id := sub1(ctrRe, line); pid != "" && id != "" {
+		if id := sub1(ctrRe.Get(), line); pid != "" && id != "" {
 			ctr[pid] = id
 		}
 	}
@@ -347,7 +349,7 @@ func (r *run) checkLicenseExpiry() {
 	r.writeNotification("warning", "system", "License expires "+when, "The OpenPanel Enterprise license on "+hostname+" expires on "+due+". Renew it at https://my.openpanel.com/clientarea.php?action=services to keep Enterprise features working.", "")
 }
 
-var dottedRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+var dottedRe = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func (r *run) checkNewLogins() {
 	if optLogin == "no" {
@@ -617,7 +619,7 @@ func diskPct() int {
 }
 
 func humanKB(kb int64) string {
-	return sh.C("numfmt", "--to=iec", strconv.FormatInt(kb*1024, 10)).Env("LC_ALL=C").NoErr().Str() + "B"
+	return text.IEC(kb*1024) + "B"
 }
 
 func cleanupJournal() {

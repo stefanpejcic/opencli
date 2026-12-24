@@ -49,6 +49,7 @@ import (
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -103,7 +104,7 @@ func (s *speed) envVal(key string) string {
 	return ""
 }
 
-// env_port is awk -F: '{print $(NF-1)}'
+// env_port is the second to last part of ip:port:port
 func (s *speed) envPort(key string) string {
 	v := s.envVal(key)
 	if v == "" {
@@ -379,11 +380,13 @@ func hostIPs() string {
 	return out
 }
 
+var onlyNumRe = rx.New(`^[0-9.]+$`)
+
 func dnsA(host string) []string {
 	out := sh.C("dig", "+short", host, "A", "@1.1.1.1").NoErr().Str()
 	var r []string
 	for _, l := range strings.Split(out, "\n") {
-		if regexp.MustCompile(`^[0-9.]+$`).MatchString(l) {
+		if onlyNumRe.MatchString(l) {
 			r = append(r, l)
 		}
 	}

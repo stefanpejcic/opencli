@@ -44,6 +44,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -70,11 +71,9 @@ func reportUsage() {
 }
 
 var (
-	redactRe = regexp.MustCompile(`^[[:space:]"-]*[a-z0-9_.]*(pass|secret|token|key|pwd)[a-z0-9_.]*"?[[:space:]]*[=:][[:space:]]*`)
-	plainRe  = regexp.MustCompile(`^"?(yes|no|on|off|true|false|[0-9]+)?"?$`)
+	redactRe = rx.NewLongest(`^[[:space:]"-]*[a-z0-9_.]*(pass|secret|token|key|pwd)[a-z0-9_.]*"?[[:space:]]*[=:][[:space:]]*`)
+	plainRe  = rx.New(`^"?(yes|no|on|off|true|false|[0-9]+)?"?$`)
 )
-
-func init() { redactRe.Longest() }
 
 // masks values of password/secret/token/key lines but keeps plain yes/no/number values so settings stay readable
 func redact(data string) string {
@@ -392,7 +391,7 @@ func report(args []string) int {
 			return 0
 		}
 	}
-	// every exit inside the flock subshell still ended the script with exit 0
+	// every exit below is 0 too, also for wrong options
 	nonInteractive, user := false, ""
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {

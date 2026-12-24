@@ -47,6 +47,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/waflog"
@@ -129,7 +130,7 @@ func (t *transferJob) log(msg string) {
 	appendFile(t.logFile, line)
 }
 
-// logpipe logs every line of r with two spaces in front, a last line without newline is dropped like read did
+// logpipe logs every line of r with two spaces in front, a last line without newline is dropped
 func (t *transferJob) logpipe(r io.Reader) {
 	br := bufio.NewReader(r)
 	for {
@@ -175,6 +176,8 @@ func (t *transferJob) q(sql string) string {
 	return out
 }
 
+var transferUserRe = rx.New(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
 func transfer(args []string) int {
 	t := &transferJob{user: "root", port: "22", start: time.Now()}
 	os.Setenv("OPENCLI_CLUSTER_LOCAL", "1")
@@ -216,6 +219,10 @@ func transfer(args []string) int {
 	}
 	if t.host == "" || t.username == "" {
 		cli.Fail("Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <OPENPANEL_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--live-transfer]")
+	}
+	// the name goes into SQL and commands on the other server
+	if !transferUserRe.MatchString(t.username) {
+		cli.Fail("[ERROR] Invalid account name: %s", t.username)
 	}
 	os.Setenv("SSHPASS", t.pass)
 
@@ -485,7 +492,7 @@ func (t *transferJob) usernameExists() string {
 
 func (t *transferJob) exportMySQL() {
 	tmp := fmt.Sprintf("/tmp/export_%s_%d", t.username, rand.Intn(32768))
-	os.MkdirAll(tmp, 0o755)
+	os.MkdirAll(tmp, 0o700) // has the password hash and 2FA secret
 	defer os.RemoveAll(tmp)
 
 	userID := t.q("SELECT id FROM users WHERE username = '" + t.username + "';")
@@ -500,19 +507,19 @@ func (t *transferJob) exportMySQL() {
          disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set,
          max_email_quota, max_hourly_email
   FROM plans WHERE id = `+t.planID+`;`, "-N", "-s").Raw()
-	os.WriteFile(tmp+"/plan.tsv", []byte(planTSV), 0o666)
+	os.WriteFile(tmp+"/plan.tsv", []byte(planTSV), 0o600)
 	os.WriteFile(tmp+"/plan_"+t.username+"_autoinc.sql", []byte(awkInsert(planTSV,
 		"INSERT INTO plans (name, description, domains_limit, websites_limit, email_limit, ftp_limit, disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set, max_email_quota, max_hourly_email) VALUES",
-		"('%s', '%s', %s, %s, %s, %s, '%s', %s, %s, '%s', '%s', %s, '%s', '%s', %s),\n", 15)), 0o666)
+		"('%s', '%s', %s, %s, %s, %s, '%s', %s, %s, '%s', '%s', %s, '%s', '%s', %s),\n", 15)), 0o600)
 
 	userTSV, _ := db.Cmd(`
   SELECT username, password, email, owner, user_domains, twofa_enabled, otp_secret,
          plan, registered_date, server, plan_id
   FROM users WHERE id = `+userID+`;`, "-N", "-s").Raw()
-	os.WriteFile(tmp+"/user.tsv", []byte(userTSV), 0o666)
+	os.WriteFile(tmp+"/user.tsv", []byte(userTSV), 0o600)
 	os.WriteFile(tmp+"/user_"+t.username+"_autoinc.sql", []byte(awkInsert(userTSV,
 		"INSERT INTO users (username, password, email, owner, user_domains, twofa_enabled, otp_secret, plan, registered_date, server, plan_id) VALUES",
-		"('%s', '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s', '%s', %s),\n", 11)), 0o666)
+		"('%s', '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s', '%s', %s),\n", 11)), 0o600)
 
 	// sites as tsv, domain_url included so the destination can resolve its own domain_id
 	sites, _ := db.Cmd(`
@@ -520,7 +527,7 @@ func (t *transferJob) exportMySQL() {
   FROM sites s JOIN domains d ON s.domain_id = d.domain_id
   WHERE d.user_id = `+userID+`;`, "-N", "-s").Raw()
 	sitesFile := tmp + "/sites_" + t.username + ".tsv"
-	os.WriteFile(sitesFile, []byte(sites), 0o666)
+	os.WriteFile(sitesFile, []byte(sites), 0o600)
 
 	// per-user tables the panel only creates on first use, ship the ddl too so a fresh destination has them
 	exportUserTables(tmp, userID, t.q, func(q string) string {
@@ -529,7 +536,7 @@ func (t *transferJob) exportMySQL() {
 	})
 
 	dst := t.remote("/tmp/user_import_" + t.username + "/")
-	t.ssh("mkdir -p /tmp/user_import_" + t.username + "/").Run()
+	t.ssh("mkdir -p -m 700 /tmp/user_import_" + t.username + "/").Run()
 	glob := func(p string) []string {
 		m, _ := filepath.Glob(p)
 		if len(m) == 0 {

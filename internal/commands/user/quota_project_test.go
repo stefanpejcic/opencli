@@ -56,3 +56,15 @@ GRUB_CMDLINE_LINUX="crashkernel=1G-4G:192M resume=/dev/mapper/rl-swap rd.lvm.lv=
 		}
 	}
 }
+
+func TestQuotaPlanLimits(t *testing.T) {
+	plans := map[string]string{"ana": "1000000\t10 GB", "bad": "5"}
+	if p, ok := quotaPlanLimits("ana", plans); !ok || p.files != "1000000" || p.disk != "10 GB" {
+		t.Errorf("got %+v %v", p, ok)
+	}
+	for _, u := range []string{"", "bad", "missing"} {
+		if _, ok := quotaPlanLimits(u, plans); ok {
+			t.Errorf("%q has no usable plan", u)
+		}
+	}
+}

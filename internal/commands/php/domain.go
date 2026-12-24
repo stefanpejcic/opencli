@@ -43,6 +43,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -55,7 +56,7 @@ func init() {
 		Usage: "opencli php-domain <DOMAIN_NAME> [--update <PHP_VERSION>]",
 		Run:   domain,
 	})
-	// the bash script detached this step with nohup so it outlives the command
+	// this step is detached so it outlives the command
 	cli.Register(&cli.Command{
 		Name:   "php-domain-bg",
 		Desc:   "Internal helper for php-domain.",
@@ -66,12 +67,12 @@ func init() {
 }
 
 var (
-	phpFpmRe    = regexp.MustCompile(`php-fpm-[0-9.]+`)
-	versionOnly = regexp.MustCompile(`[0-9.]+`)
-	webServerRe = regexp.MustCompile(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
+	phpFpmRe    = rx.New(`php-fpm-[0-9.]+`)
+	versionOnly = rx.New(`[0-9.]+`)
+	webServerRe = rx.New(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
 )
 
-// awkSecond is awk -F '=' '{print $2}' over every line, joined like the lines would be
+// awkSecond is the text after the first = of every line, up to the next one
 func awkSecond(lines []string) string {
 	var out []string
 	for _, l := range lines {
@@ -107,7 +108,7 @@ func domain(args []string) int {
 		newVer = v
 	}
 
-	// awk treats a separator longer than one char as a regex, so the dots in the domain match anything
+	// the separator is a regex, so the dots in the domain match anything
 	owner := ""
 	who, _ := sh.Opencli("domains-whoowns", dom).Out()
 	if re, err := regexp.Compile("Owner of '" + dom + "': "); err == nil {
@@ -219,7 +220,7 @@ func domain(args []string) int {
 				stopOld = "php-fpm-" + oldVer
 			}
 		} else {
-			// grep without -F, so the dots in the version match any char
+			// the dots in the version match any char
 			re := regexp.MustCompile("php-fpm-" + oldVer)
 			if !grepTree("/home/"+context+"/docker-data/volumes/"+context+"_webserver_data/_data/", re.MatchString) {
 				stopOld = "php-fpm-" + oldVer
@@ -263,7 +264,7 @@ func domainBg(args []string) int {
 	return 0
 }
 
-// grepTree is grep -rq over *.conf files, symlinks are skipped
+// grepTree looks through *.conf files, symlinks are skipped
 func grepTree(dir string, match func(string) bool) bool {
 	found := false
 	filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -312,10 +313,10 @@ func awkHas(s, needle, before, after string, hostonly bool) bool {
 }
 
 var (
-	contLineRe = regexp.MustCompile(`^#?[ \t]*container[ \t]*=`)
-	hashRe     = regexp.MustCompile(`^#[ \t]*`)
-	contKeyRe  = regexp.MustCompile(`^container[ \t]*=`)
-	cmdKeyRe   = regexp.MustCompile(`^command[ \t]*=`)
+	contLineRe = rx.New(`^#?[ \t]*container[ \t]*=`)
+	hashRe     = rx.New(`^#[ \t]*`)
+	contKeyRe  = rx.New(`^container[ \t]*=`)
+	cmdKeyRe   = rx.New(`^command[ \t]*=`)
 )
 
 // moveCrons rewrites the container line of this domain's jobs, returns how many it touched
@@ -352,7 +353,7 @@ func moveCrons(file, dom, root, old, new string) int {
 		}
 	}
 	tail := regexp.MustCompile(regexp.QuoteMeta(old) + `[ \t]*$`)
-	// the awk used the old version as a regex, so its dots match any char
+	// the old version is a regex, its dots match any char
 	if re, err := regexp.Compile(old + `[ \t]*$`); err == nil {
 		tail = re
 	}

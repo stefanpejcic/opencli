@@ -31,12 +31,12 @@ package general
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -59,10 +59,10 @@ func init() {
 }
 
 var (
-	faqSchemeRe = regexp.MustCompile(`^https?://`)
-	faqBraceRe  = regexp.MustCompile(`[[:space:]]*\{`)
-	faqPortRe   = regexp.MustCompile(`reverse_proxy[ \t]+\S+:([0-9]+)`)
-	faqIPRe     = regexp.MustCompile(`\b([0-9]{1,3}\.){3}[0-9]{1,3}\b`)
+	faqSchemeRe = rx.New(`^https?://`)
+	faqBraceRe  = rx.New(`[[:space:]]*\{`)
+	faqPortRe   = rx.New(`reverse_proxy[ \t]+\S+:([0-9]+)`)
+	faqIPRe     = rx.New(`\b([0-9]{1,3}\.){3}[0-9]{1,3}\b`)
 )
 
 func cutAt(s string, sep string) string {
@@ -78,7 +78,7 @@ func faqLinks() (userURL, adminURL string) {
 
 	// 1. domain and later will check for ssl
 	block := between(lines, "# START HOSTNAME DOMAIN #", "# END HOSTNAME DOMAIN #")
-	domain := subFirst(faqBraceRe, firstContentLine(block), "")
+	domain := subFirst(faqBraceRe.Get(), firstContentLine(block), "")
 	domain = text.Xargs(faqSchemeRe.ReplaceAllString(domain, ""))
 	domain = cutAt(cutAt(domain, ":"), ",")
 

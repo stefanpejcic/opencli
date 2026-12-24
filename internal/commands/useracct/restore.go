@@ -48,6 +48,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/reseller"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -866,7 +867,6 @@ func (r *restoreJob) restoreDatabase() {
 	userSQL := r.work + "/db/user.sql"
 	planSQL := r.work + "/db/plan.sql"
 
-	// Plan
 	plan := r.archivePlan()
 	planName := ""
 	if plan != nil {
@@ -891,7 +891,6 @@ func (r *restoreJob) restoreDatabase() {
 		r.warn("plan.sql in the archive could not be read, the account gets no plan.")
 	}
 
-	// User row
 	if conf.IsFile(userSQL) {
 		ins, err := parseInserts(conf.Read(userSQL))
 		if err != nil || len(ins) == 0 || !strings.EqualFold(ins[0].table, "users") || len(ins[0].rows) == 0 {
@@ -1014,10 +1013,12 @@ func (r *restoreJob) archivePlan() *archivePlan {
 	return p
 }
 
-// readLinesAll is like a sed pass, the last line counts even without a newline
+// readLinesAll counts the last line even without a newline
 func readLinesAll(path string) []string {
 	return conf.Lines(path)
 }
+
+var featureTxtRe = rx.New(`^[A-Za-z0-9_.-]+\.txt$`)
 
 // 4) Feature set + core config
 func (r *restoreJob) restoreStaticConfig() {
@@ -1026,7 +1027,7 @@ func (r *restoreJob) restoreStaticConfig() {
 		os.MkdirAll(fdir, 0o755)
 		for _, f := range fs {
 			bn := filepath.Base(f)
-			if !restoreRegular(f) || !regexp.MustCompile(`^[A-Za-z0-9_.-]+\.txt$`).MatchString(bn) {
+			if !restoreRegular(f) || !featureTxtRe.MatchString(bn) {
 				continue
 			}
 			if conf.IsFile(fdir + "/" + bn) {
@@ -1199,12 +1200,12 @@ func (r *restoreJob) restoreDomains() {
 }
 
 var (
-	restoreFTPLocalRe  = regexp.MustCompile(`^[a-z0-9._-]+$`)
-	restoreFTPDirRe    = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
-	restoreMailLocalRe = regexp.MustCompile(`^[A-Za-z0-9._%+-]*$`)
-	restoreMailRegexRe = regexp.MustCompile(`^\^?[A-Za-z0-9._%+*\\-]*$`)
-	restoreDKIMSelRe   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	restoreFTPHashRe   = regexp.MustCompile(`^\$[0-9a-z]+\$[A-Za-z0-9./$=]+$`)
+	restoreFTPLocalRe  = rx.New(`^[a-z0-9._-]+$`)
+	restoreFTPDirRe    = rx.New(`^/var/www/html/[A-Za-z0-9._/-]*$`)
+	restoreMailLocalRe = rx.New(`^[A-Za-z0-9._%+-]*$`)
+	restoreMailRegexRe = rx.New(`^\^?[A-Za-z0-9._%+*\\-]*$`)
+	restoreDKIMSelRe   = rx.New(`^[A-Za-z0-9_-]+$`)
+	restoreFTPHashRe   = rx.New(`^\$[0-9a-z]+\$[A-Za-z0-9./$=]+$`)
 )
 
 // mailKeyOK is an address (or @domain) on one of the domains this restore added
@@ -1307,7 +1308,7 @@ func restoreCopyFiles(src, dst string, mode fs.FileMode) {
 	}
 }
 
-// whoOwns is awk -F "Owner of '<domain>': " '{print $2}' on domains-whoowns output
+// whoOwns is the owner in domains-whoowns output
 func whoOwns(out, domain string) string {
 	re, err := regexp.Compile("Owner of '" + domain + "': ")
 	if err != nil {
@@ -1491,7 +1492,6 @@ func (r *restoreJob) restoreEmail() {
 	}
 	adst := cfg + "/postfix-accounts.cf"
 	r.log("Merging email accounts ...")
-	var skippedList []string
 	for _, l := range readLines(asrc) {
 		addr, hash, _ := strings.Cut(l, "|")
 		if addr == "" {
@@ -1513,7 +1513,6 @@ func (r *restoreJob) restoreEmail() {
 		if exists {
 			r.log("[skip] Mailbox '" + addr + "' exists.")
 			r.emailsSkipped++
-			skippedList = append(skippedList, addr)
 			continue
 		}
 		appendFile(adst, addr+"|"+hash+"\n")

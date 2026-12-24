@@ -212,7 +212,6 @@ func errReportUser(username string, dryRun bool) int {
 	return 0
 }
 
-// jsonArr returns o[key] as an array
 func jsonArr(o *ojson.Object, key string) ([]any, bool) {
 	v, _ := o.Get(key)
 	a, ok := v.([]any)

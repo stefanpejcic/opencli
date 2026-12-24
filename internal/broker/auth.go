@@ -12,7 +12,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/grant"
 	"opencli/internal/passkey"
+	"opencli/internal/rx"
 	"opencli/internal/totp"
 	"opencli/internal/werkzeug"
 )
@@ -408,7 +408,7 @@ func takeChallenge(ch string) bool {
 	return ok && now().Sub(at) <= 5*time.Minute
 }
 
-var siteRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$`)
+var siteRe = rx.New(`^[A-Za-z0-9_][A-Za-z0-9_./-]{0,254}$`)
 
 // autoUpdateOn reads the site's auto-update.json in the account's own home, through a root that can't be left
 func autoUpdateOn(ctx, site string) bool {

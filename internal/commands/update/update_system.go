@@ -53,9 +53,7 @@ func ctxTimeout(d time.Duration) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), d)
 }
 
-func deadline(ctx context.Context) time.Time { t, _ := ctx.Deadline(); return t }
-
-// helpers for major updates only, the bash version ran this in $() so an unsupported distro only printed the error and went on with ""
+// helpers for major updates only, an unsupported distro only prints the error and goes on with ""
 func (u *updater) detectSystem() string {
 	switch {
 	case sh.Has("apt"):
@@ -113,7 +111,7 @@ func sortUniqV(list []string) []string {
 	return out
 }
 
-// installedDpkg is dpkg-query -W -f='${Package} ${Status}\n' <patterns> | awk '$NF == "installed" {print $1}'
+// installedDpkg is the installed packages that match the patterns
 func installedDpkg(patterns ...string) []string {
 	out := sh.C("dpkg-query", append([]string{"-W", "-f=${Package} ${Status}\n"}, patterns...)...).NoErr().Str()
 	var pk []string

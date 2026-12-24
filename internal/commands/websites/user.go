@@ -98,12 +98,23 @@ func userDomains(userID, typeFilter, domainsFilter string) string {
 	return userQuery(q)
 }
 
-func userSites(domainID, typeFilter string) string {
-	q := "SELECT site_name, type, version, ports, path, d.docroot FROM sites s INNER JOIN domains d ON s.domain_id = d.domain_id WHERE s.domain_id = '" + db.Escape(domainID) + "'"
+// userSites reads the sites of all the user's domains at once, domain id to its rows
+func userSites(userID, typeFilter string) map[string][]string {
+	q := "SELECT s.domain_id, site_name, type, version, ports, path, d.docroot FROM sites s INNER JOIN domains d ON s.domain_id = d.domain_id WHERE d.user_id = '" + db.Escape(userID) + "'"
 	if typeFilter != "" {
 		q += " AND s.type = '" + db.Escape(strings.ToLower(typeFilter)) + "'"
 	}
-	return userQuery(q)
+	return userSiteRows(userQuery(q + " ORDER BY s.id"))
+}
+
+func userSiteRows(out string) map[string][]string {
+	sites := map[string][]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if id, row, ok := strings.Cut(l, "\t"); ok {
+			sites[id] = append(sites[id], row)
+		}
+	}
+	return sites
 }
 
 func user(args []string) int {
@@ -133,6 +144,10 @@ func user(args []string) int {
 	}
 
 	domains := userDomains(userID, filterType, filterDomains)
+	var sites map[string][]string
+	if domains != "" {
+		sites = userSites(userID, filterType)
+	}
 	if format == "json" {
 		if domains == "" {
 			fmt.Println("{}")
@@ -145,10 +160,9 @@ func user(args []string) int {
 				out += ","
 			}
 			out += `"` + strings.ReplaceAll(f[1], "/", `\/`) + `": {"php": "php` + f[2] + `"`
-			sites := userSites(f[0], filterType)
-			if sites != "" {
+			if rows := sites[f[0]]; len(rows) > 0 {
 				out += `, "sites": [`
-				for j, sl := range strings.Split(sites, "\n") {
+				for j, sl := range rows {
 					s := readFields(sl, 6, " \t\n")
 					path := s[4]
 					if path == "" {
@@ -175,10 +189,9 @@ func user(args []string) int {
 		f := readFields(line, 3, " \t\n")
 		fmt.Println("Domain: " + f[1])
 		fmt.Println("PHP version: php" + f[2])
-		sites := userSites(f[0], filterType)
-		if sites != "" {
+		if rows := sites[f[0]]; len(rows) > 0 {
 			fmt.Println("  Sites:")
-			for _, sl := range strings.Split(sites, "\n") {
+			for _, sl := range rows {
 				s := readFields(sl, 6, " \t\n")
 				path := s[4]
 				if path == "" {

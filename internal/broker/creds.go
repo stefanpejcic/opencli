@@ -37,7 +37,6 @@ import (
 	"encoding/hex"
 	"log"
 	"net/mail"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,6 +46,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/grant"
 	"opencli/internal/owner"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/totp"
 	"opencli/internal/werkzeug"
@@ -77,10 +77,10 @@ var exec1 = func(sql string) error {
 }
 
 var (
-	hexRe     = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	b64Re     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	prefixRe  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,20}$`)
-	featureRe = regexp.MustCompile(`^[A-Za-z0-9_, -]*$`)
+	hexRe     = rx.New(`^[0-9a-f]{64}$`)
+	b64Re     = rx.New(`^[A-Za-z0-9_-]+$`)
+	prefixRe  = rx.New(`^[A-Za-z0-9_-]{1,20}$`)
+	featureRe = rx.New(`^[A-Za-z0-9_, -]*$`)
 )
 
 func q(s string) string { return "'" + db.Escape(s) + "'" }

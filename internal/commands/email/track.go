@@ -253,19 +253,25 @@ func trSync() (int, error) {
 
 	days, now := trDays(), time.Now()
 	saved := 0
-	owners, err := trOwners()
-	if err != nil {
-		return 0, err
-	}
+	// asked only when there is something to save, most minutes on a quiet server there isn't
+	var owners map[string]trOwner
 	cutoff := now.Unix() - int64(days)*86400
-	flush := func() {
+	flush := func() error {
+		if owners == nil && st.Parser.pending() {
+			if owners, err = trOwners(); err != nil {
+				return err
+			}
+		}
 		saved += trSave(st.Parser, owners, cutoff)
 		st.Parser.forget()
+		return nil
 	}
 	if err := trRead(st, flush); err != nil {
 		return 0, err
 	}
-	flush()
+	if err := flush(); err != nil {
+		return 0, err
+	}
 
 	// once an hour, and right away when the number of days was changed
 	if st.Days != days || now.Unix()-st.Pruned > 3600 {
@@ -311,7 +317,7 @@ func trDBs() []string {
 }
 
 // trRead feeds new lines to the parser, with the end of the rotated file when the log was rotated in between
-func trRead(st *trStateFile, flush func()) error {
+func trRead(st *trStateFile, flush func() error) error {
 	f, err := os.Open(trLog)
 	if err != nil {
 		return errors.New("mail server log not found: " + trLog)
@@ -352,7 +358,7 @@ func trRead(st *trStateFile, flush func()) error {
 }
 
 // trFeed returns where the last full line ended, postfix may still be writing the next one
-func trFeed(f *os.File, from int64, p *trParser, flush func()) (int64, error) {
+func trFeed(f *os.File, from int64, p *trParser, flush func() error) (int64, error) {
 	if _, err := f.Seek(from, io.SeekStart); err != nil {
 		return from, err
 	}
@@ -368,7 +374,9 @@ func trFeed(f *os.File, from int64, p *trParser, flush func()) (int64, error) {
 		from += int64(len(l))
 		p.line(strings.TrimRight(l, "\r\n"))
 		if n%trBatch == 0 {
-			flush()
+			if err := flush(); err != nil {
+				return from, err
+			}
 		}
 	}
 }
@@ -515,6 +523,19 @@ func trRejectRow(r trReject, owners map[string]trOwner) (string, trRow, bool) {
 	}
 	row.Events = []trEvent{{T: r.T, Code: "connected", Text: start}, {T: r.T, Code: "rejected", Text: r.Text}}
 	return o.name, row, true
+}
+
+// pending is true when trSave has something to look at
+func (p *trParser) pending() bool {
+	if len(p.rejects) > 0 {
+		return true
+	}
+	for _, m := range p.Msgs {
+		if m.dirty {
+			return true
+		}
+	}
+	return false
 }
 
 func trSave(p *trParser, owners map[string]trOwner, cutoff int64) int {

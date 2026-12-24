@@ -35,6 +35,7 @@ import (
 	"strings"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
 var (
@@ -45,8 +46,8 @@ var (
 	adminDisabled = "/root/openadmin_is_disabled"
 	adminOn443    = "/root/disable_2087_port"
 	adminRunning  = func() bool { return active("admin") }
-	caddyPortRe   = regexp.MustCompile(`reverse_proxy\s+localhost:(\d+)`)
-	caddySiteRe   = regexp.MustCompile(`^\s*(?:https?://)?([A-Za-z0-9.-]+)\s*\{`)
+	caddyPortRe   = rx.New(`reverse_proxy\s+localhost:(\d+)`)
+	caddySiteRe   = rx.New(`^\s*(?:https?://)?([A-Za-z0-9.-]+)\s*\{`)
 )
 
 // adminProxy is the OpenAdmin port and the hostname caddy serves it on over 443, from the HOSTNAME DOMAIN block

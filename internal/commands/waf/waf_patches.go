@@ -37,12 +37,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -84,9 +84,9 @@ func patchesState() string {
 }
 
 var (
-	patchContinued = regexp.MustCompile(`\\\r?\n[ \t]*`)
-	patchID        = regexp.MustCompile(`\bid:(\d+)`)
-	patchCVE       = regexp.MustCompile(`tag:'(CVE-\d{4}-\d+)'`)
+	patchContinued = rx.New(`\\\r?\n[ \t]*`)
+	patchID        = rx.New(`\bid:(\d+)`)
+	patchCVE       = rx.New(`tag:'(CVE-\d{4}-\d+)'`)
 )
 
 // the file goes into every WordPress domain, so anything but SecRule lines with ids from our range is refused

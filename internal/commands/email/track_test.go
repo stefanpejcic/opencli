@@ -204,7 +204,7 @@ func TestTrackReadRotation(t *testing.T) {
 	st := &trStateFile{Parser: newTrParser()}
 	read := func(want int) {
 		t.Helper()
-		if err := trRead(st, func() {}); err != nil || len(st.Parser.Msgs) != want {
+		if err := trRead(st, func() error { return nil }); err != nil || len(st.Parser.Msgs) != want {
 			t.Fatalf("want %d messages, got %d, err %v", want, len(st.Parser.Msgs), err)
 		}
 	}
@@ -234,8 +234,14 @@ func TestTrackDatabase(t *testing.T) {
 1.1+00:00 server postfix/smtpd[1]: NOQUEUE: reject: RCPT from u[5.6.7.8]: 550 5.1.1 <no@a.com>: Recipient address rejected: User unknown; from=<s@x.net> to=<no@a.com> proto=ESMTP helo=<x>`) {
 		p.line(l)
 	}
+	if !p.pending() {
+		t.Fatal("new messages have to be saved")
+	}
 	if n := trSave(p, trTestOwners, 0); n != 2 {
 		t.Fatalf("saved %d", n)
+	}
+	if p.pending() {
+		t.Fatal("saved ones are not saved again")
 	}
 	res, err := trFind([]string{"ana"}, map[string]string{})
 	if err != nil || res.Total != 2 || len(res.Rows) != 2 || res.Counts["delivered"] != 1 || res.Counts["rejected"] != 1 {

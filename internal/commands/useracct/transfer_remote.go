@@ -31,7 +31,7 @@ package useracct
 
 import "strings"
 
-// heredoc bodies from the old script, kept as is since they run on the destination, ´ stands for a backtick
+// kept as is, they run on the destination, ´ stands for a backtick
 const trCopyUser = `
 export CONTEXT="$CONTEXT"
 
@@ -220,8 +220,7 @@ grep -qF "zone \"$domain\"" /etc/bind/named.conf.local || \
 echo 'zone "$domain" IN { type master; file "/etc/bind/zones/$domain.zone"; };' >> /etc/bind/named.conf.local
 `
 
-// remoteUp starts what isn't running yet. podman-compose up on running services recreates them when the compose file was edited since,
-// that dropped every site on the destination
+// remoteUp starts only what isn't running yet, up on running services recreates them when the compose file was edited since
 func remoteUp(dir string, services ...string) string {
 	s := "cd " + dir + " && { "
 	for _, c := range services {
@@ -231,8 +230,7 @@ func remoteUp(dir string, services ...string) string {
 	return s + "}; "
 }
 
-// trPorts gives the account free ports where the ones it came with belong to another account there, its domain would show that one's
-// site. Ports it already had there from an earlier move stay. One at a time, bulk moves run two at once. Prints "old new" per change.
+// trPorts gives the account free ports where its own are taken there, one at a time since bulk moves run two at once, prints "old new" per change
 const trPorts = `exec 9>/run/lock/openpanel-transfer-ports; flock -w 60 9
 home=${TR_HOME:-/home}; env="$home/$CONTEXT/.env"; prev="${TR_RUN:-/run}/openpanel_ports_$CONTEXT"
 [ -f "$env" ] || exit 0

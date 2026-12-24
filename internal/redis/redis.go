@@ -30,12 +30,12 @@
 package redis
 
 import (
+	"slices"
 	"strings"
 
 	"opencli/internal/sh"
 )
 
-// Container is the redis container name
 const Container = "openpanel_redis"
 
 // Socket is where the panel Redis listens, since 2.0.30 it has no TCP port
@@ -68,9 +68,14 @@ func scan(pattern string) []string {
 // DropPattern unlinks the panel cache keys matching each pattern, keep patterns targeted
 func DropPattern(patterns ...string) {
 	for _, p := range patterns {
-		for _, k := range scan(p) {
-			CLI("UNLINK", k).Quiet().Run()
-		}
+		unlink(scan(p))
+	}
+}
+
+// unlink sends many keys at once, every CLI call is a whole podman exec
+func unlink(keys []string) {
+	for batch := range slices.Chunk(keys, 500) {
+		CLI(append([]string{"UNLINK"}, batch...)...).Quiet().Run()
 	}
 }
 
@@ -95,7 +100,5 @@ func DropUserSessions(userID string) {
 	if userID == "" {
 		return
 	}
-	for _, k := range scan("session:" + userID + ":*") {
-		CLI("UNLINK", k).Quiet().Run()
-	}
+	unlink(scan("session:" + userID + ":*"))
 }

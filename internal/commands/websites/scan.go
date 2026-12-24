@@ -42,6 +42,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -58,10 +59,10 @@ func init() {
 const scanUsage = "Usage: opencli websites-scan <USERNAME> OR opencli websites-scan -all"
 
 var (
-	scanDataPath = regexp.MustCompile(`^.*/_data/`)
-	scanNumeric  = regexp.MustCompile(`^[0-9]+$`)
-	scanVersion  = regexp.MustCompile(`^[0-9]+(\.[0-9]+)+([-.A-Za-z0-9]*)?$`)
-	scanVerNum   = regexp.MustCompile(`\d+\.\d+`)
+	scanDataPath = rx.New(`^.*/_data/`)
+	scanNumeric  = rx.New(`^[0-9]+$`)
+	scanVersion  = rx.New(`^[0-9]+(\.[0-9]+)+([-.A-Za-z0-9]*)?$`)
+	scanVerNum   = rx.New(`\d+\.\d+`)
 	scanHostSubs = func(host string) []*regexp.Regexp {
 		var res []*regexp.Regexp
 		for _, v := range []string{`localhost`, `localhost:3306`, `127\.0\.0\.1`, `127\.0\.0\.1:3306`} {

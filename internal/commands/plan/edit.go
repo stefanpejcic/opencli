@@ -32,13 +32,13 @@ package plan
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -79,7 +79,7 @@ Example:
 	return 1
 }
 
-var usernameRe = regexp.MustCompile(`"username": "[^"]*`)
+var usernameRe = rx.New(`"username": "[^"]*`)
 
 func edit(args []string) int {
 	db.Require()

@@ -41,16 +41,18 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
-// jqStr is how jq string interpolation prints a value
+// jqStr is a json value as text
 func jqStr(v any) string {
 	if v == nil {
 		return "null"
@@ -87,7 +89,7 @@ func containerRunning(name string) bool {
 	return tmo(20, "podman", "inspect", "-f", "{{.State.Running}}", name).NoErr().Str() == "true"
 }
 
-// parseStream reads one json value per line like jq -s
+// parseStream reads one json value per line
 func parseStream(s string) ([]*ojson.Object, bool) {
 	var out []*ojson.Object
 	d := json.NewDecoder(strings.NewReader(s))
@@ -218,7 +220,7 @@ func (r *run) checkMailQueue() {
 		out, _ := tmo(60, "podman", "exec", "-i", container, "postsuper", "-h", "-").Stdin(strings.Join(ids, "\n") + "\n").Combined()
 		var nums []string
 		for _, m := range regexp.MustCompile(`[0-9]+ message`).FindAllString(out, -1) {
-			nums = append(nums, regexp.MustCompile(`[0-9]+`).FindString(m))
+			nums = append(nums, firstNumRe.FindString(m))
 		}
 		held = strings.Join(nums, "\n")
 		if held != "" {
@@ -236,6 +238,10 @@ func (r *run) checkMailQueue() {
 	r.writeNotification("warning", "security", title, fmt.Sprintf("%d emails are waiting in the mail queue (threshold %d). Top senders:\n%s%s If you didn't expect this, a mailbox password may be stolen or a website form abused by spammers.", total, mailQueueMax, lns, strings.TrimPrefix(note, " ")),
 		ojson.Compact(ojson.New().Set("kind", "mail_queue").Set("total", total).Set("top_senders", lns).Set("held_sender", heldSender)))
 }
+
+var firstNumRe = rx.New(`[0-9]+`)
+
+var lastNumRe = rx.New(`[0-9]+$`)
 
 // once a day: yesterday's totals from pflogsumm, alert only when bounces, deferrals or rejects are high or the mailserver is down
 func (r *run) checkMailReport() {
@@ -302,10 +308,10 @@ func (r *run) checkMailReport() {
 	received, delivered, deferred, bounced, rejected := or0(num("received")), or0(num("delivered")), or0(num("deferred")), or0(num("bounced")), or0(num("rejected"))
 	var dl, rp []string
 	for _, m := range regexp.MustCompile(`deferred +\( *[0-9]+`).FindAllString(totals, -1) {
-		dl = append(dl, regexp.MustCompile(`[0-9]+$`).FindString(m))
+		dl = append(dl, lastNumRe.FindString(m))
 	}
 	for _, m := range regexp.MustCompile(`rejected \([0-9]+%`).FindAllString(totals, -1) {
-		rp = append(rp, regexp.MustCompile(`[0-9]+`).FindString(m))
+		rp = append(rp, firstNumRe.FindString(m))
 	}
 	deferrals, rejectPct := strings.Join(dl, "\n"), strings.Join(rp, "\n")
 	d, b, df := atoi(delivered), atoi(bounced), atoi(deferred)
@@ -517,7 +523,7 @@ func mailSentByThisServer() (bool, string) {
 	return true, ""
 }
 
-var ipv4PartsRe = regexp.MustCompile(`^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$`)
+var ipv4PartsRe = rx.New(`^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$`)
 
 // once a day: is the server's IPv4 on a mail blocklist, only when this server delivers its own mail
 func (r *run) checkRBL() {
@@ -753,8 +759,8 @@ func topUsers(kind string) string {
 	homes, _ := filepath.Glob("/home/*")
 	sort.Strings(homes)
 	for _, h := range homes {
-		if uid := sh.C("stat", "-c", "%u", h).NoErr().Str(); uid != "" {
-			ctxOf[uid] = filepath.Base(h)
+		if st, err := os.Lstat(h); err == nil {
+			ctxOf[strconv.Itoa(int(st.Sys().(*syscall.Stat_t).Uid))] = filepath.Base(h)
 		}
 	}
 	c1 := map[string]int64{}

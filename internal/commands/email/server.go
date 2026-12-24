@@ -48,6 +48,7 @@ import (
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	wm "opencli/internal/webmail"
@@ -72,8 +73,8 @@ const (
 
 var (
 	srvDebug  bool
-	srvIPRe   = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
-	srvPrivRe = regexp.MustCompile(`^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)`)
+	srvIPRe   = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
+	srvPrivRe = rx.New(`^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)`)
 )
 
 func srvRun(c *sh.Cmd) {
@@ -349,7 +350,6 @@ func srvStatus() {
 	srvPrint("Postfix", postfix)
 	fmt.Println()
 
-	// Supervisor
 	sup, _ := srvExec("supervisorctl", "status").Raw()
 	sorted, _ := sh.C("sort", "-b", "-k2,2").Stdin(sup).Out()
 	srvPrint("Supervisor", sorted)
@@ -454,7 +454,7 @@ func srvPflogsumm() {
 	os.RemoveAll("/tmp/PFLogSumm-HTML-GUI")
 }
 
-// srvSedKey is sed -i "s|KEY=.*|KEY=value|" on a file, only the first match in a line
+// srvSedKey sets KEY=value, only the first match in a line
 func srvSedKey(file, key, val string) {
 	conf.SedFile(file, func(lines []string) []string {
 		for i, l := range lines {
@@ -466,7 +466,7 @@ func srvSedKey(file, key, val string) {
 	})
 }
 
-// srvSedLine is sed -i '/^KEY=/c\KEY=value', or a delete when del is set
+// srvSedLine replaces the KEY= line, or removes it when del is set
 func srvSedLine(file, key, val string, del bool) {
 	conf.SedFile(file, func(lines []string) []string {
 		var out []string
@@ -722,7 +722,7 @@ func srvServerFQDN() string {
 	return srvValidFQDN(h)
 }
 
-var srvFQDNRe = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
+var srvFQDNRe = rx.New(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$`)
 
 func srvValidFQDN(h string) string {
 	h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
@@ -777,7 +777,7 @@ func srvInstall() {
 	srvEnableEmails()
 	srvSection("CONFIGURING FIREWALL")
 	if sh.Has("csf") {
-		for _, p := range []string{"25", "143", "465", "587", "993"} {
+		for _, p := range []string{"25", "143", "465", "587", "993", "8080"} {
 			srvOpenCSF(p)
 		}
 	} else {
@@ -795,6 +795,8 @@ func srvInstall() {
 	if sh.Has("csf") {
 		srvSection("RELOADING FIREWALL")
 		srvRun(sh.C("csf", "-r"))
+		// webmail starts on http://IP:8080, this closes it once the webmail domain works
+		sh.Opencli("domain-bg", "webmail-port").Quiet().Background()
 	}
 }
 
@@ -810,7 +812,7 @@ func srvMasterLogin() {
 	fmt.Println("Warning: webmail logins from OpenPanel are not ready, restart OpenPanel once the mail server runs: podman restart openpanel")
 }
 
-// srvOwner is `echo "$out" | awk -F "Owner of 'X': " '{print $2}'`, the separator is a regex
+// srvOwner is the owner in domains-whoowns output, the separator is a regex
 func srvOwner(out, base string) string {
 	re, err := regexp.Compile("Owner of '" + base + "': ")
 	if err != nil {
@@ -1120,7 +1122,7 @@ func srvPostfwdRecreate() {
 	sh.C("podman-compose", "up", "-d", "--no-deps", "postfwd").Dir(mailDir).Quiet().Run()
 }
 
-// srvPostfwd returns the exit code and true when the script ends there without the trailing blank line
+// srvPostfwd returns the exit code, and true when the command ends there without the trailing blank line
 func srvPostfwd(action string) (int, bool) {
 	disabledCF := mailDir + "/postfwd/postfix-main.cf"
 	activeCF := mailDir + "/docker-data/dms/config/postfix-main.cf"
@@ -1138,7 +1140,7 @@ func srvPostfwd(action string) (int, bool) {
 		inserted := false
 		for _, l := range recLines(conf.Read(srvCompose)) {
 			if strings.HasPrefix(l, "services:") && !inserted {
-				// the awk ends the block with a bare print, which repeats this line
+				// the end of the block prints this line twice
 				out.WriteString(l + "\n" + srvPostfwdBlock + l + "\n")
 				inserted = true
 				continue

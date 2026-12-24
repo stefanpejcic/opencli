@@ -106,7 +106,7 @@ func rename(args []string) int {
 		ids = append(ids, text.Field(l, 1))
 		ctxs = append(ctxs, text.Field(l, 2))
 	}
-	// echo "$id,$ctx" | cut -d, -f1 keeps every line
+	// every line is kept, the lookup can return more than one
 	userID := strings.Join(ids, "\n")
 	context := strings.Join(ctxs, "\n")
 	if userID == "" {
@@ -175,7 +175,7 @@ func renameMoveData(oldName, newName, context string) {
 	}
 }
 
-// cpNoClobber is cp -a -n src/. dst/
+// cpNoClobber copies what isn't in dst yet
 func cpNoClobber(src, dst string) error {
 	ents, err := os.ReadDir(src)
 	if err != nil {

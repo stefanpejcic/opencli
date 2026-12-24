@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"os"
 	"os/user"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,6 +41,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 )
 
 const (
@@ -55,9 +55,9 @@ var (
 	// unix time the kernel log was read up to, not in /tmp so a reboot doesn't start over
 	smtpBlockStateFile = "/var/lib/openpanel/sentinel.smtp_block"
 
-	smtpDropRe  = regexp.MustCompile(`\*TCP6?_?OUT Blocked\*`)
-	smtpFieldRe = regexp.MustCompile(`\b(DST|DPT|UID)=(\S+)`)
-	smtpCSFRe   = regexp.MustCompile(`^(SMTP_BLOCK|SMTP_PORTS)\s*=\s*"(.*)"`)
+	smtpDropRe  = rx.New(`\*TCP6?_?OUT Blocked\*`)
+	smtpFieldRe = rx.New(`\b(DST|DPT|UID)=(\S+)`)
+	smtpCSFRe   = rx.New(`^(SMTP_BLOCK|SMTP_PORTS)\s*=\s*"(.*)"`)
 )
 
 // smtpHit is one linux user's blocked attempts in the window

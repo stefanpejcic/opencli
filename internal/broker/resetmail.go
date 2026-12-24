@@ -41,13 +41,13 @@ import (
 	"net/smtp"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -78,7 +78,7 @@ func line(s string) string {
 	return s
 }
 
-var themeRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+var themeRe = rx.New(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
 var themesDir = "/etc/openpanel/openpanel/templates"
 

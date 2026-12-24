@@ -34,11 +34,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -248,7 +248,7 @@ func (maldetScanner) ready() error {
 	return nil
 }
 
-var maldetReportRe = regexp.MustCompile(`maldet --report ([0-9]+-[0-9]+\.[0-9]+)`)
+var maldetReportRe = rx.New(`maldet --report ([0-9]+-[0-9]+\.[0-9]+)`)
 
 func (maldetScanner) scan(t []target, ext extSet) ([]hit, int, error) {
 	files := expand(t, ext)

@@ -33,11 +33,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/user"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -57,8 +57,8 @@ var smtpBlockCSF = "/etc/csf/csf.conf"
 const smtpBlockPorts = "25"
 
 var (
-	smtpBlockUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	smtpBlockKeyRe  = regexp.MustCompile(`^([A-Z0-9_]+)\s*=\s*"(.*)"`)
+	smtpBlockUserRe = rx.New(`^[a-z_][a-z0-9_-]{0,31}$`)
+	smtpBlockKeyRe  = rx.New(`^([A-Z0-9_]+)\s*=\s*"(.*)"`)
 )
 
 type smtpBlockState struct {

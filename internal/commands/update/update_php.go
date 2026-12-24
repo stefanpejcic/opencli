@@ -32,7 +32,6 @@ package update
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,11 +40,12 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
 // ---------------------- PHP: SYNC FILES AND ADD NEW PHP VERSIONS ---------------------- #
-var phpSvcRe = regexp.MustCompile(`^ *["']?php-fpm-([0-9][0-9.]*)["']?:[[:space:]]*(#.*)?$`)
+var phpSvcRe = rx.New(`^ *["']?php-fpm-([0-9][0-9.]*)["']?:[[:space:]]*(#.*)?$`)
 
 func lineIndent(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 

@@ -46,6 +46,7 @@ import (
 	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -91,7 +92,7 @@ func dnsUsage() {
 		{"hard-restart", "Hard restart: terminates container and start again."},
 		{"stop", "Stop the DNS server."},
 	}
-	// the dashes line up by hand in the bash, keep the same padding
+	// the dashes are padded by hand, keep the same padding
 	pad := map[string]string{
 		"reconfig": "               ", "check <DOMAIN>": "         ", "reload <DOMAIN>": "        ", "show <DOMAIN>": "          ",
 		"list": "                   ", "create <DOMAIN>": "        ", "delete <DOMAIN>": "        ", "default <DOMAIN>": "       ",
@@ -220,7 +221,7 @@ func dns(args []string) int {
 			dnsStop()
 			return 0
 		case "hard-restart":
-			// stop and start each exit in the bash, so both steps are inline here
+			// stop on its own ends the command, so both steps are inline here
 			fmt.Println("Stopping DNS service..")
 			dnsStop()
 			fmt.Println("Starting DNS service..")
@@ -396,7 +397,7 @@ func (d *dnsJob) addSubdomains(apex string) {
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", apex).Run()
 }
 
-// get_config_value of the bash, every matching line joined with whitespace removed
+// every matching line, joined with whitespace removed
 func dnsConfigValue(key string) string {
 	re := regexp.MustCompile(`^\s*` + key + `=`)
 	var sb strings.Builder
@@ -490,7 +491,7 @@ func editZone(domain string, edit func(string) string) bool {
 	return os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644) == nil
 }
 
-var masterZoneRe = regexp.MustCompile(`(?m)^\s*zone\s+"([A-Za-z0-9._-]+)"[^;]*type\s+(?:master|primary)\s*;`)
+var masterZoneRe = rx.New(`(?m)^\s*zone\s+"([A-Za-z0-9._-]+)"[^;]*type\s+(?:master|primary)\s*;`)
 
 // dnsRepair fixes the subdomain records written before 2.0.40, zones without any stay untouched
 func dnsRepair() int {

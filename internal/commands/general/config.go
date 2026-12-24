@@ -88,7 +88,7 @@ func config(args []string) int {
 	return 0
 }
 
-// keyRe treats the name like grep did, as a regex anchored at line start
+// keyRe treats the name as a regex anchored at line start
 func keyRe(param string) *regexp.Regexp {
 	re, err := regexp.Compile("^" + param + "=")
 	if err != nil {

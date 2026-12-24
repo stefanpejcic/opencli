@@ -32,7 +32,6 @@ package docker
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -43,6 +42,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -65,8 +65,8 @@ const (
 )
 
 var (
-	backupParallelRe = regexp.MustCompile(`^[1-9][0-9]*$`)
-	backupJobRe      = regexp.MustCompile(`(?m)^[ \t\n\v\f\r]*\[job-`)
+	backupParallelRe = rx.New(`^[1-9][0-9]*$`)
+	backupJobRe      = rx.New(`(?m)^[ \t\n\v\f\r]*\[job-`)
 )
 
 // backupRun is the per user state, parallel workers write to their own log file and stay silent
@@ -85,7 +85,7 @@ func (r *backupRun) file() string {
 	return backupLog
 }
 
-// echo text | tee -a logfile
+// raw prints a line and adds it to the log file
 func (r *backupRun) raw(text string) {
 	if !r.quiet {
 		fmt.Println(text)
@@ -316,7 +316,7 @@ func (r *backupRun) processOne(username string) int {
 	return 0
 }
 
-// the log line goes to the file only, bash captured it in the command substitution
+// the log line goes to the file only
 func (r *backupRun) activeUsers() ([]string, bool) {
 	out, _ := sh.Opencli("user-list", "--local", "--json").NoErr().Out()
 	var users []string

@@ -46,6 +46,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -98,11 +99,11 @@ metadata_expire=300
 )
 
 var (
-	portRe        = regexp.MustCompile(`(?m)^\s*listen_uri:\s*127\.0\.0\.1:(\d+)`)
-	sharingRe     = regexp.MustCompile(`(?m)^\s*sharing:\s*(true|false)`)
-	listenLineRe  = regexp.MustCompile(`(?m)^(\s*listen_uri:[ \t]*)\S*`)
-	sharingLineRe = regexp.MustCompile(`(?m)^(\s*sharing:[ \t]*)\S*`)
-	apiKeyRe      = regexp.MustCompile(`(?m)^api:`)
+	portRe        = rx.New(`(?m)^\s*listen_uri:\s*127\.0\.0\.1:(\d+)`)
+	sharingRe     = rx.New(`(?m)^\s*sharing:\s*(true|false)`)
+	listenLineRe  = rx.New(`(?m)^(\s*listen_uri:[ \t]*)\S*`)
+	sharingLineRe = rx.New(`(?m)^(\s*sharing:[ \t]*)\S*`)
+	apiKeyRe      = rx.New(`(?m)^api:`)
 	// what the hub gives for a caddy web server, wordpress included since most sites run it
 	collections = []string{"crowdsecurity/caddy", "crowdsecurity/base-http-scenarios", "crowdsecurity/http-cve", "crowdsecurity/wordpress"}
 )

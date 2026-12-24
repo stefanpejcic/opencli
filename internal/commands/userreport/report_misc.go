@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/waflog"
 )
@@ -165,10 +166,10 @@ func cronNextRun(specS, tz string) string {
 }
 
 var (
-	cronSvcRe = regexp.MustCompile(`^ +cron:$`)
-	svcKeyRe  = regexp.MustCompile(`^ +[A-Za-z0-9_.-]+:$`)
-	tzRe      = regexp.MustCompile(`\bTZ[=:]\s*(\S+)`)
-	tzVarRe   = regexp.MustCompile(`^\$\{([A-Za-z0-9_]+)(:-([^}]*))?\}$`)
+	cronSvcRe = rx.New(`^ +cron:$`)
+	svcKeyRe  = rx.New(`^ +[A-Za-z0-9_.-]+:$`)
+	tzRe      = rx.New(`\bTZ[=:]\s*(\S+)`)
+	tzVarRe   = rx.New(`^\$\{([A-Za-z0-9_]+)(:-([^}]*))?\}$`)
 )
 
 // cronTimezone follows the Cron Jobs page: TZ in the cron service's environment, else the host's when /etc/localtime is mounted, else UTC
@@ -214,15 +215,15 @@ func (s *sec) cronTimezone() string {
 }
 
 var (
-	cronCommentLine = regexp.MustCompile(`^[ \t]*[#;][ \t]*`)
-	cronJobHead     = regexp.MustCompile(`^\[job-[a-z-]+ +"[^"]*"\]`)
-	cronJobPrefix   = regexp.MustCompile(`^\[job-[a-z-]+ +"`)
-	cronJobSuffix   = regexp.MustCompile(`"\].*`)
+	cronCommentLine = rx.New(`^[ \t]*[#;][ \t]*`)
+	cronJobHead     = rx.New(`^\[job-[a-z-]+ +"[^"]*"\]`)
+	cronJobPrefix   = rx.New(`^\[job-[a-z-]+ +"`)
+	cronJobSuffix   = rx.New(`"\].*`)
 	cronKey         = func(k string) *regexp.Regexp { return regexp.MustCompile(`^[ \t]*` + k + `[ \t]*=`) }
 	cronSchedRe     = cronKey("schedule")
 	cronCtrRe       = cronKey("container")
 	cronCmdRe       = cronKey("command")
-	cronValRe       = regexp.MustCompile(`^[^=]*=[ \t]*`)
+	cronValRe       = rx.New(`^[^=]*=[ \t]*`)
 )
 
 // cronJobs parses [job-exec "name"] blocks, a disabled job has every line commented out
@@ -242,7 +243,7 @@ func cronJobs(content string) []string {
 		}
 		if cronJobHead.MatchString(line) {
 			flush()
-			name = cronJobSuffix.ReplaceAllString(sedFirst(cronJobPrefix, line, ""), "")
+			name = cronJobSuffix.ReplaceAllString(sedFirst(cronJobPrefix.Get(), line, ""), "")
 			dis = d
 			continue
 		}
@@ -251,11 +252,11 @@ func cronJobs(content string) []string {
 		}
 		switch {
 		case cronSchedRe.MatchString(line):
-			sched = sedFirst(cronValRe, line, "")
+			sched = sedFirst(cronValRe.Get(), line, "")
 		case cronCtrRe.MatchString(line):
-			ctr = sedFirst(cronValRe, line, "")
+			ctr = sedFirst(cronValRe.Get(), line, "")
 		case cronCmdRe.MatchString(line):
-			cmd = sedFirst(cronValRe, line, "")
+			cmd = sedFirst(cronValRe.Get(), line, "")
 		}
 	}
 	flush()
@@ -395,7 +396,7 @@ func secStats(s *sec) {
 	s.section("STATISTICS")
 
 	// 'opencli domains-stats' builds the goaccess pages, from cron
-	sched := cronD("domains-stats", cronCommentWS)
+	sched := cronD("domains-stats", cronCommentWS.Get())
 	if sched != "" {
 		s.row("Stats generated", cronLabel(sched))
 	} else {
@@ -462,12 +463,12 @@ func padRunes(s string, n int) string {
 }
 
 var (
-	lastLoginRe = regexp.MustCompile(`^IP: ([^ ]+) - Country: ([^ ]*) - Login Time: (.*)`)
-	loginIPRe   = regexp.MustCompile(`^IP: (\S+)`)
-	denyIPRe    = regexp.MustCompile(`remote_ip\s+([\d./:a-fA-F]+)`)
-	cfOnlyRe    = regexp.MustCompile(`^\s*import[ \t]+cloudflare-only([ \t]|$)`)
-	sshKeyRe    = regexp.MustCompile(`^(ssh|ecdsa)-`)
-	shellOffRe  = regexp.MustCompile(`(nologin|false)$`)
+	lastLoginRe = rx.New(`^IP: ([^ ]+) - Country: ([^ ]*) - Login Time: (.*)`)
+	loginIPRe   = rx.New(`^IP: (\S+)`)
+	denyIPRe    = rx.New(`remote_ip\s+([\d./:a-fA-F]+)`)
+	cfOnlyRe    = rx.New(`^\s*import[ \t]+cloudflare-only([ \t]|$)`)
+	sshKeyRe    = rx.New(`^(ssh|ecdsa)-`)
+	shellOffRe  = rx.New(`(nologin|false)$`)
 )
 
 // passwdShell is getent passwd <user> | cut -d: -f7

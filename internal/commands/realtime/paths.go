@@ -33,12 +33,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"opencli/internal/rx"
 )
 
 const (
@@ -62,7 +63,7 @@ const slowEvery = 15 * time.Minute
 const defaultExtensions = "php,php3,php4,php5,php7,php8,phtml,pht,phar,phps,inc,js,mjs,html,htm,shtml,svg,htaccess,pl,py,cgi,sh,so,exe,ico,suspected"
 
 // same folders ImunifyAV watches, group 1 is the account's context
-var volRe = regexp.MustCompile(`^(/home/([^/]+)/docker-data/volumes/[^/]+_html_data/_data)(?:/(.*))?$`)
+var volRe = rx.New(`^(/home/([^/]+)/docker-data/volumes/[^/]+_html_data/_data)(?:/(.*))?$`)
 
 type target struct {
 	path string

@@ -36,11 +36,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -56,8 +56,8 @@ const (
 var Cnf = "/etc/openpanel/mysql/container_my.cnf"
 
 var (
-	userRe = regexp.MustCompile(`(?m)^(\s*user\s*=\s*)(\S*).*$`)
-	passRe = regexp.MustCompile(`(?m)^(\s*password\s*=\s*)(\S*).*$`)
+	userRe = rx.New(`(?m)^(\s*user\s*=\s*)(\S*).*$`)
+	passRe = rx.New(`(?m)^(\s*password\s*=\s*)(\S*).*$`)
 )
 
 // secretColumns of users stay out of the panel's reach

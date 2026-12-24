@@ -38,13 +38,13 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"opencli/internal/db"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -388,7 +388,7 @@ func (s *Snapshot) Sent(uid int) uint64 {
 	return total
 }
 
-var redirectRe = regexp.MustCompile(`Redirect to device (\S+?)\)`)
+var redirectRe = rx.New(`Redirect to device (\S+?)\)`)
 
 // filterTarget is what the mark's filter does in `tc filter show` output: the ifb it redirects to, "pass", or "" when there is none
 func filterTarget(out string, mark uint32) string {
@@ -413,7 +413,7 @@ func filterTarget(out string, mark uint32) string {
 	return ""
 }
 
-var sentRe = regexp.MustCompile(`Sent (\d+) bytes`)
+var sentRe = rx.New(`Sent (\d+) bytes`)
 
 // filterSent finds the fw filter with the mark in `tc -s filter show` output and returns its action's byte count
 func filterSent(out string, mark uint32) (uint64, bool) {

@@ -33,12 +33,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"opencli/internal/adminsvc"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -72,8 +72,8 @@ func isExec(p string) bool {
 	return err == nil && (st.IsDir() || st.Mode().Perm()&0o111 != 0)
 }
 
-var apiExecRe = regexp.MustCompile(`^ExecStart=(\S+)`)
-var apiURLRe = regexp.MustCompile(`https?://[^ ]+`)
+var apiExecRe = rx.New(`^ExecStart=(\S+)`)
+var apiURLRe = rx.New(`https?://[^ ]+`)
 
 // the list is built into the openadmin binary, from the same file as the swagger docs on Settings > API
 func apiListEndpoints() int {

@@ -44,7 +44,7 @@ import (
 	wm "opencli/internal/webmail"
 )
 
-// the bash script detached these steps with nohup so they outlive the command
+// these steps are detached so they outlive the command
 func setupBg(args []string) int {
 	switch cli.Arg(args, 0) {
 	case "start-mailserver":

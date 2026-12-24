@@ -49,6 +49,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -85,7 +86,7 @@ func (f *future) get() string {
 	}
 }
 
-var titleRe = regexp.MustCompile(`== ([^=]+) ==`)
+var titleRe = rx.New(`== ([^=]+) ==`)
 
 // padR is printf %-Ns, bash pads by bytes
 func padR(s string, n int) string {
@@ -95,7 +96,7 @@ func padR(s string, n int) string {
 	return s + strings.Repeat(" ", n-len(s))
 }
 
-// padL is printf %Ns
+// padL pads on the left
 func padL(s string, n int) string {
 	if len(s) >= n {
 		return s
@@ -125,7 +126,7 @@ func cutC(s string, n int) string {
 
 func jsonNum(s string) json.Number { return json.Number(s) }
 
-var awkNumRe = regexp.MustCompile(`^[ \t\n]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`)
+var awkNumRe = rx.New(`^[ \t\n]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?`)
 
 // awkNum is how awk turns a string into a number, the leading numeric part or 0
 func awkNum(s string) float64 {
@@ -209,7 +210,7 @@ func printfD(s string) int64 {
 	return n
 }
 
-var reDigits = regexp.MustCompile(`^[0-9]+$`)
+var reDigits = rx.New(`^[0-9]+$`)
 
 // cronLabel is "daily at 04:45" for simple schedules, the raw expression otherwise
 func cronLabel(expr string) string {
@@ -246,8 +247,8 @@ func humanAge(sec int64) string {
 }
 
 var (
-	composeSvcRe = regexp.MustCompile(`^ +[A-Za-z0-9_.-]+:`)
-	leadSpaces   = regexp.MustCompile(`^ +`)
+	composeSvcRe = rx.New(`^ +[A-Za-z0-9_.-]+:`)
+	leadSpaces   = rx.New(`^ +`)
 )
 
 // composeServices lists service names under the top-level services: key, whatever the indent
@@ -330,7 +331,7 @@ func sql(q string) string {
 	return out
 }
 
-var ipv4Re = regexp.MustCompile(`^[0-9]+(\.[0-9]+){3}$`)
+var ipv4Re = rx.New(`^[0-9]+(\.[0-9]+){3}$`)
 
 // curlGet is curl -s with a max time, -4 when v4, -k when insecure
 func curlGet(url string, maxTime time.Duration, v4, insecure bool, hdr map[string]string) (string, error) {
@@ -422,10 +423,10 @@ func idxS(a []string, i int) string {
 }
 
 var (
-	opencliVerRe = regexp.MustCompile(`(?m)^readonly OPENCLI_VERSION="([^"]+)`)
-	aboutVerRe   = regexp.MustCompile(`Version:\s+(\S+)`)
-	ansiRe       = regexp.MustCompile("\x1b\\[[0-9;]*m")
-	availRe      = regexp.MustCompile(`available on: (\S+)`)
+	opencliVerRe = rx.New(`(?m)^readonly OPENCLI_VERSION="([^"]+)`)
+	aboutVerRe   = rx.New(`Version:\s+(\S+)`)
+	ansiRe       = rx.New("\x1b\\[[0-9;]*m")
+	availRe      = rx.New(`available on: (\S+)`)
 )
 
 // panel version, urls and os, the same for every user, as key=value lines
@@ -560,7 +561,7 @@ func jobAliasList() string {
 	return sh.Opencli("email-setup", "alias", "list").Timeout(20 * time.Second).NoErr().Str()
 }
 
-var fromRe = regexp.MustCompile(`from=<([^>]+)`)
+var fromRe = rx.New(`from=<([^>]+)`)
 
 func jobMailRejects() string {
 	logs, _ := sh.C("podman", "logs", "--since", "24h", "openadmin_mailserver").Timeout(60 * time.Second).Combined()
@@ -743,7 +744,7 @@ func userRows(table, id string) string {
 	return strings.Join(out, "\n")
 }
 
-var awkNumStr = regexp.MustCompile(`^[ \t]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[ \t]*$`)
+var awkNumStr = rx.New(`^[ \t]*[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[ \t]*$`)
 
 // awkEq is awk's == between a field and a -v var, numeric when both look like numbers
 func awkEq(a, b string) bool {
@@ -769,8 +770,8 @@ type ruser struct {
 	futs                                                 map[string]*future
 }
 
-var suspRe = regexp.MustCompile(`^SUSPENDED_([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2}).*`)
-var suspPrefixRe = regexp.MustCompile(`^SUSPENDED_[0-9]+_$`)
+var suspRe = rx.New(`^SUSPENDED_([0-9]{4})([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2}).*`)
+var suspPrefixRe = rx.New(`^SUSPENDED_[0-9]+_$`)
 
 // loadUser looks a user up, exact name first, else SUSPENDED_<timestamp>_<name>
 func (r *report) loadUser(name string) *ruser {
@@ -882,14 +883,6 @@ func (u *ruser) pod(t time.Duration, args ...string) *sh.Cmd {
 	uid := st.Sys().(*syscall.Stat_t).Uid
 	return sh.C("podman", append([]string{"--remote"}, args...)...).
 		Env(fmt.Sprintf("CONTAINER_HOST=unix:///hostfs/run/user/%d/podman/podman.sock", uid)).Timeout(t).NoErr()
-}
-
-func (u *ruser) sock() string {
-	st, err := os.Stat("/home/" + u.context)
-	if err != nil {
-		return ""
-	}
-	return fmt.Sprintf("unix:///hostfs/run/user/%d/podman/podman.sock", st.Sys().(*syscall.Stat_t).Uid)
 }
 
 // the user's containers: name, state, status, id, last line says whether podman answered
@@ -1135,6 +1128,6 @@ func (s *sec) info(msg string) { s.issue("info", s.r.cCyan, "[INFO]", msg) }
 func (s *sec) dim(msg string) { s.line("  " + s.r.cDim + msg + s.r.cReset) }
 
 var (
-	regexpFirstFrac = regexp.MustCompile(`\.[0-9]+`)
-	regexpTZName    = regexp.MustCompile(` [A-Z]+$`)
+	regexpFirstFrac = rx.New(`\.[0-9]+`)
+	regexpTZName    = rx.New(` [A-Z]+$`)
 )

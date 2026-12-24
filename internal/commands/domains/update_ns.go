@@ -34,12 +34,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -54,9 +54,9 @@ func init() {
 
 const nsZoneDir = "/etc/bind/zones"
 
-var nsRecordRe = regexp.MustCompile(`^[^;].*IN[[:space:]]*NS[[:space:]]*`)
+var nsRecordRe = rx.New(`^[^;].*IN[[:space:]]*NS[[:space:]]*`)
 
-// cutField2 is grep '^key=' | cut -d= -f2
+// cutField2 is the value of every key= line, up to the next =
 func cutField2(file, key string) string {
 	var res []string
 	for _, l := range conf.Lines(file) {

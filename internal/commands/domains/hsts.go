@@ -32,11 +32,11 @@ package domains
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -50,9 +50,9 @@ func init() {
 }
 
 var (
-	hstsTLSOpen   = regexp.MustCompile(`^[[:space:]]*tls[[:space:]]*\{`)
-	hstsBlockEnd  = regexp.MustCompile(`^[[:space:]]*\}`)
-	hstsTLSCustom = regexp.MustCompile(`^[[:space:]]*tls[[:space:]]+[^ {]`)
+	hstsTLSOpen   = rx.New(`^[[:space:]]*tls[[:space:]]*\{`)
+	hstsBlockEnd  = rx.New(`^[[:space:]]*\}`)
+	hstsTLSCustom = rx.New(`^[[:space:]]*tls[[:space:]]+[^ {]`)
 )
 
 func hstsUsage() int {
@@ -135,7 +135,7 @@ func hsts(args []string) int {
 			fmt.Println("HSTS enabled for " + domain)
 		}
 	} else {
-		// sed '/# HSTS/,+3d'
+		// drops the # HSTS line and the 3 after it
 		conf.SedFile(file, func(lines []string) []string {
 			var out []string
 			skip := 0

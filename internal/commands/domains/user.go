@@ -31,6 +31,7 @@ package domains
 
 import (
 	"fmt"
+	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
@@ -64,11 +65,6 @@ func userDomains(args []string) int {
 			return 1
 		}
 	}
-	userID := dbOut("SELECT id FROM users WHERE username = '"+db.Escape(username)+"'", 0)
-	if userID == "" {
-		fmt.Printf("User '%s' not found in the database.\n", username)
-		return 0
-	}
 	fields := "domain_url"
 	if inclDocroot {
 		fields += ", docroot"
@@ -76,7 +72,13 @@ func userDomains(args []string) int {
 	if inclPHP {
 		fields += ", php_version"
 	}
-	domains := dbOut("SELECT "+fields+" FROM domains WHERE user_id = '"+userID+"'", 0)
+	// both in one call, the first line is the user's id and the rest are the domains
+	userQ := "SELECT id FROM users WHERE username = '" + db.Escape(username) + "'"
+	userID, domains, _ := strings.Cut(dbOut(userQ+"; SELECT "+fields+" FROM domains WHERE user_id = ("+userQ+")", 0), "\n")
+	if userID == "" {
+		fmt.Printf("User '%s' not found in the database.\n", username)
+		return 0
+	}
 	if domains == "" {
 		fmt.Printf("No domains found for user '%s'.\n", username)
 	} else {

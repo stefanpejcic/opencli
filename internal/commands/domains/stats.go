@@ -105,8 +105,19 @@ func stats(args []string) int {
 	return 0
 }
 
+// statsGeoReady is true when the database was already unpacked and copied from this archive
+func statsGeoReady(archive, unpacked, copied string) bool {
+	a, err1 := os.Stat(archive)
+	u, err2 := os.Stat(unpacked)
+	c, err3 := os.Stat(copied)
+	return err1 == nil && err2 == nil && err3 == nil && c.Size() > 0 && c.Size() == u.Size() && c.ModTime().After(a.ModTime())
+}
+
 // setup database and data for container
 func statsConfigure() {
+	if statsGeoReady(statsConfDir+"/GeoLite2-City_20231219.tar.gz", statsConfDir+"/GeoLite2-City_20231219/GeoLite2-City.mmdb", "/usr/local/share/GeoIP/GeoLite2-City_20231219/GeoLite2-City.mmdb") {
+		return
+	}
 	sh.C("tar", "-xzvf", statsConfDir+"/GeoLite2-City_20231219.tar.gz", "-C", statsConfDir+"/").NoOut().Run()
 	src := statsConfDir + "/GeoLite2-City_20231219/"
 	dst := "/usr/local/share/GeoIP/GeoLite2-City_20231219"

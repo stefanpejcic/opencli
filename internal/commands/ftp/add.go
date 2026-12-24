@@ -39,6 +39,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -54,11 +55,11 @@ func init() {
 }
 
 var (
-	addLocalRe = regexp.MustCompile(`^[a-z0-9._-]+$`)
-	addOpRe    = regexp.MustCompile(`^[a-z0-9_-]+$`)
-	addQuotaRe = regexp.MustCompile(`^([0-9]+[MG]?|UNLIMITED)$`)
-	addDirRe   = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
-	addGlobRe  = regexp.MustCompile(`[*?\\\[]\]`)
+	addLocalRe = rx.New(`^[a-z0-9._-]+$`)
+	addOpRe    = rx.New(`^[a-z0-9_-]+$`)
+	addQuotaRe = rx.New(`^([0-9]+[MG]?|UNLIMITED)$`)
+	addDirRe   = rx.New(`^/var/www/html/[A-Za-z0-9._/-]*$`)
+	addGlobRe  = rx.New(`[*?\\\[]\]`)
 )
 
 func add(args []string) int {
@@ -194,7 +195,7 @@ func addCreate(ctx, username, password, directory, opUser, quota, usersList stri
 			fmt.Println("ERROR: Failed to create FTP user with command:")
 			fmt.Printf("podman exec openadmin_ftp useradd -d %s -s /sbin/nologin -g %s %s\n", newDir, ctx, username)
 		} else {
-			fmt.Printf("ERROR: Failed to create FTP user. To debug, run: opencli ftp-add %s %s '%s' %s --debug\n", username, password, newDir, ctx)
+			fmt.Printf("ERROR: Failed to create FTP user. To debug, run: opencli ftp-add %s <password> '%s' %s --debug\n", username, newDir, ctx)
 		}
 		cli.Exit(1)
 	}

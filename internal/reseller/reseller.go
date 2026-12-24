@@ -32,12 +32,12 @@ package reseller
 import (
 	"encoding/json"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -151,7 +151,7 @@ func OverDisk(file string) bool {
 	return max > 0 && num(o, "current_disk_blocks") >= max
 }
 
-var planName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var planName = rx.New(`^[A-Za-z0-9_-]{1,64}$`)
 
 // PlanFile returns the reseller plan's file, "" when the name is invalid or the plan doesn't exist
 func PlanFile(name string) string {
@@ -215,7 +215,7 @@ func OwnPlans(file string) string {
 	return ojson.Compact(out)
 }
 
-var logoURL = regexp.MustCompile(`^https?://[A-Za-z0-9._~:/?#@!&()*+,;=%\[-]+$`)
+var logoURL = rx.New(`^https?://[A-Za-z0-9._~:/?#@!&()*+,;=%\[-]+$`)
 
 // LogoURLValid only allows plain http(s) urls since they end up in every owned account's .env
 func LogoURLValid(url string) bool {

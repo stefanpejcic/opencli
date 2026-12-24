@@ -44,6 +44,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -118,11 +119,11 @@ func (j *addJob) err(msg string) {
 func (j *addJob) warn(msg string) { fmt.Fprintln(os.Stderr, "WARNING: "+msg) }
 
 var (
-	addDomainRe  = regexp.MustCompile(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+(xn--[a-z0-9-]+|[a-zA-Z]{2,})$`)
-	addOnionRe   = regexp.MustCompile(`^[a-zA-Z0-9]{16}\.onion$`)
-	addDocrootRe = regexp.MustCompile(`^/var/www/html/[A-Za-z0-9._/-]*$`)
-	addPHPRe     = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
-	addWSRe      = regexp.MustCompile(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
+	addDomainRe  = rx.New(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+(xn--[a-z0-9-]+|[a-zA-Z]{2,})$`)
+	addOnionRe   = rx.New(`^[a-zA-Z0-9]{16}\.onion$`)
+	addDocrootRe = rx.New(`^/var/www/html/[A-Za-z0-9._/-]*$`)
+	addPHPRe     = rx.New(`^[0-9]+\.[0-9]+$`)
+	addWSRe      = rx.New(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
 )
 
 func add(args []string) int {
@@ -289,7 +290,7 @@ func (j *addJob) detectApexOrOnion() {
 func (j *addJob) readConfigFile() {
 	b, _ := os.ReadFile(conf.Panel)
 	s := string(b)
-	// read skips a last line without newline
+	// a last line without a newline is skipped
 	if i := strings.LastIndex(s, "\n"); i >= 0 {
 		s = s[:i+1]
 	} else {
@@ -448,7 +449,7 @@ func (j *addJob) getContext() {
 	}
 	if len(f) > 1 {
 		j.ctx = strings.Join(f[1:], " ")
-		// read keeps the original spacing of the rest, trailing blanks trimmed
+		// the rest keeps its spacing, trailing blanks trimmed
 		if i := strings.IndexAny(row, " \t"); i >= 0 {
 			j.ctx = strings.TrimRight(strings.TrimLeft(row[i:], " \t"), " \t")
 		}
@@ -486,7 +487,7 @@ func (j *addJob) checkDomainsLimit() {
 	}
 }
 
-var addVerRe = regexp.MustCompile(`\d+\.\d+`)
+var addVerRe = rx.New(`\d+\.\d+`)
 
 func (j *addJob) getPHPVersion() {
 	if j.php != "" {

@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/text"
 	"opencli/internal/waflog"
 )
@@ -61,12 +62,12 @@ func sedFirst(re *regexp.Regexp, s, repl string) string {
 }
 
 var (
-	wsRootRe     = regexp.MustCompile(`^\s*(?:DocumentRoot|root|docRoot|vhRoot)\s+([^;\s]+)`)
-	severeRe     = regexp.MustCompile(`(\[[a-z_]+:|\[)(crit|alert|emerg)\]`)
-	errorLineRe  = regexp.MustCompile(`(\[[a-z_]+:|\[)error\]`)
-	emergErrRe   = regexp.MustCompile(`(?i)emerg|error`)
-	logStripRes  = []*regexp.Regexp{regexp.MustCompile(`^\[[^\]]*\] `), regexp.MustCompile(`\[pid [^\]]*\] `), regexp.MustCompile(`\[client [^\]]*\] `), regexp.MustCompile(`^[0-9/: ]+\[error\] [0-9#]+: \*?[0-9]* ?`)}
-	bracketStrip = regexp.MustCompile(`^\[[^\]]*\] `)
+	wsRootRe     = rx.New(`^\s*(?:DocumentRoot|root|docRoot|vhRoot)\s+([^;\s]+)`)
+	severeRe     = rx.New(`(\[[a-z_]+:|\[)(crit|alert|emerg)\]`)
+	errorLineRe  = rx.New(`(\[[a-z_]+:|\[)error\]`)
+	emergErrRe   = rx.New(`(?i)emerg|error`)
+	logStripRes  = []*rx.Regexp{rx.New(`^\[[^\]]*\] `), rx.New(`\[pid [^\]]*\] `), rx.New(`\[client [^\]]*\] `), rx.New(`^[0-9/: ]+\[error\] [0-9#]+: \*?[0-9]* ?`)}
+	bracketStrip = rx.New(`^\[[^\]]*\] `)
 )
 
 func grepLines(s string, match func(string) bool) []string {
@@ -230,7 +231,7 @@ func secWebserver(s *sec) {
 		var st []string
 		for _, l := range errors {
 			for _, re := range logStripRes {
-				l = sedFirst(re, l, "")
+				l = sedFirst(re.Get(), l, "")
 			}
 			st = append(st, l)
 		}
@@ -268,10 +269,10 @@ func (r *report) needPHPLevels() map[string]string {
 func (r *report) phpLevel(v string) string { return or(r.needPHPLevels()[v], "unsupported") }
 
 var (
-	phpFpmVerRe = regexp.MustCompile(`^php-fpm-([0-9.]+)`)
-	vhostPHPRe  = regexp.MustCompile(`php-fpm-([0-9]+\.[0-9]+):[0-9]`)
-	iniSkipRe   = regexp.MustCompile(`^[ \t]*([;#]|\[|$)`)
-	disableRe   = regexp.MustCompile(`\b(exec|shell_exec)\b`)
+	phpFpmVerRe = rx.New(`^php-fpm-([0-9.]+)`)
+	vhostPHPRe  = rx.New(`php-fpm-([0-9]+\.[0-9]+):[0-9]`)
+	iniSkipRe   = rx.New(`^[ \t]*([;#]|\[|$)`)
+	disableRe   = rx.New(`\b(exec|shell_exec)\b`)
 )
 
 func iniNorm(v string) string {
@@ -342,7 +343,7 @@ func phpIniDiff(def, user string) [][4]string {
 	return out
 }
 
-// sedRange is sed -n '/start/,/end/p'
+// sedRange is the lines from start to end, both included
 func sedRange(lines []string, start, end func(string) bool) []string {
 	var out []string
 	in := false
@@ -590,13 +591,13 @@ func secPHP(s *sec) {
 					}
 				}
 			}
-			s.err("PHP " + v + " can't start: " + cutC(sedFirst(bracketStrip, why, ""), 120))
+			s.err("PHP " + v + " can't start: " + cutC(sedFirst(bracketStrip.Get(), why, ""), 120))
 		}
 		s.row("Errors (6h)", fmt.Sprint(countLines(strings.Join(fatal, "\n"))))
 		if len(fatal) > 0 {
 			var st []string
 			for _, l := range fatal {
-				st = append(st, sedFirst(bracketStrip, l, ""))
+				st = append(st, sedFirst(bracketStrip.Get(), l, ""))
 			}
 			s.topCounts(st, 110, 3)
 		}
@@ -621,7 +622,7 @@ func ghGet(url string) (string, bool) {
 	return string(b), true
 }
 
-// maxVersion is sort -V | tail -n1
+// maxVersion is the highest version
 func maxVersion(v []string) string {
 	if len(v) == 0 {
 		return ""
@@ -728,7 +729,7 @@ func jobLatest() string {
 		return "{}"
 	}
 	j := ojson.Pretty(o)
-	os.WriteFile(latestCache, []byte(j+"\n"), 0o644)
+	conf.WriteTmp(latestCache, []byte(j+"\n"), 0o644)
 	return j
 }
 
@@ -806,6 +807,8 @@ func (s *sec) wafBlockReason(site string) {
 	sort.Strings(ids)
 	s.err(site + " is blocked by the WAF for normal visitors (HTTP 403, rules " + or(strings.Join(uniq(ids), ","), "unknown") + ").")
 }
+
+var versionStartRe = rx.New(`^v?[0-9]`)
 
 func secWebsites(s *sec) {
 	u, r := s.u, s.r
@@ -898,7 +901,7 @@ func secWebsites(s *sec) {
 				s.err(site + " app container " + strings.ToLower(ctr) + " isn't running.")
 			}
 		}
-		if lat != "" && ver != "" && regexp.MustCompile(`^v?[0-9]`).MatchString(ver) {
+		if lat != "" && ver != "" && versionStartRe.MatchString(ver) {
 			v := strings.TrimPrefix(ver, "v")
 			if maxVersion([]string{v, lat}) != v {
 				outdated = append(outdated, site+" ("+ver+" -> "+lat+")")

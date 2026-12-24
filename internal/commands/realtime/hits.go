@@ -34,7 +34,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -42,6 +41,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -149,7 +149,7 @@ type outcome struct {
 	cleaned bool
 }
 
-var ctxRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var ctxRe = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // userOf is the panel username for a context, the context itself when the database has no answer
 func userOf(ctx string) string {
@@ -284,16 +284,6 @@ func handleCleaned(hits []hit, scannerName, action string, cleaned map[string]bo
 		out = append(out, o)
 	}
 	return out
-}
-
-func countRemoved(out []outcome) int {
-	n := 0
-	for _, o := range out {
-		if o.removed {
-			n++
-		}
-	}
-	return n
 }
 
 func countQuarantined(out []outcome) int {

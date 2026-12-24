@@ -43,6 +43,7 @@ import (
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -345,7 +346,7 @@ func rlDeleteDomain(domain string) {
 	fmt.Printf("Done. %d lines in %s\n", rlLines(rlOutput), rlOutput)
 }
 
-var rlRejectRe = regexp.MustCompile(`^([0-9T:.-]+)[^ ]* .*reached limit of ([0-9]+) emails per hour.* from=<([^>]+)>.*`)
+var rlRejectRe = rx.New(`^([0-9T:.-]+)[^ ]* .*reached limit of ([0-9]+) emails per hour.* from=<([^>]+)>.*`)
 
 type rlSummary struct {
 	user, limit, first, last string
@@ -444,7 +445,7 @@ func rlNotify() {
 	}
 }
 
-// ts is substr($1, 12, 5)
+// ts is the time part of the log line
 func ts(s string) string {
 	if len(s) < 12 {
 		return ""

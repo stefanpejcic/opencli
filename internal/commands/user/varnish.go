@@ -38,6 +38,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -49,7 +50,7 @@ func init() {
 	})
 }
 
-var varnishWS = regexp.MustCompile(`nginx|openresty|apache|openlitespeed|litespeed`)
+var varnishWS = rx.New(`nginx|openresty|apache|openlitespeed|litespeed`)
 
 type varnishCtx struct {
 	ctx string
@@ -92,7 +93,7 @@ func (v *varnishCtx) check(action string) {
 	}
 }
 
-// sedRange is sed -i "/container_name: WS$/,/HTTPS_PORT/ s|from|to|" on the compose file
+// sedRange replaces from with to between container_name: WS and HTTPS_PORT in the compose file
 func varnishSedRange(file, ws, from, to string) {
 	b, err := os.ReadFile(file)
 	if err != nil {

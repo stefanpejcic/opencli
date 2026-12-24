@@ -33,12 +33,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"opencli/internal/db"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -83,7 +83,7 @@ func Bin() string {
 	return ""
 }
 
-var masterRe = regexp.MustCompile(`"role": *"master"`)
+var masterRe = rx.New(`"role": *"master"`)
 
 // Slaves lists live slaves, nothing when this isn't a master with slaves
 func Slaves() string {
@@ -101,7 +101,7 @@ func Slaves() string {
 	return sh.C(bin, "cluster-exec", "servers").NoErr().Str()
 }
 
-var slaveRe = regexp.MustCompile(`"role": *"slave"`)
+var slaveRe = rx.New(`"role": *"slave"`)
 
 // SlaveBin is the openadmin binary when this server is a slave, it takes images and update downloads from the master;
 // "" on a master or a single server, and with OPENCLI_FROM_REGISTRY=1

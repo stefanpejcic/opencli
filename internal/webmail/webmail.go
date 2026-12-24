@@ -46,7 +46,6 @@ func Service() string {
 	return "roundcube"
 }
 
-// Container is the container name of Service.
 func Container() string { return "openadmin_" + Service() }
 
 // Name is how the client shows up on the OpenAdmin services page.

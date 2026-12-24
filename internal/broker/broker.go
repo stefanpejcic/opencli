@@ -206,8 +206,7 @@ func Serve(socket string, logf func(string, ...any)) error {
 	}
 }
 
-// cmdSlots bounds the commands running at once. It's taken once the request is known to be a command:
-// taken at accept, 64 slow commands left logins waiting for their grant until the panel gave up after 30s
+// cmdSlots bounds the commands running at once, taken once it's known to be a command so slow ones don't keep logins waiting for their grant
 var cmdSlots = make(chan struct{}, maxConcurrent)
 
 func handle(c net.Conn, logf func(string, ...any)) {

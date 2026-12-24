@@ -34,13 +34,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -55,7 +55,7 @@ var (
 	pendingFile  = "/etc/openpanel/upgrade/pending_scripts"
 	fetchScript  = fetchUpdateScript
 	touchLock    = func() { touch(updateLock) }
-	releaseRe    = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+	releaseRe    = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 	scriptsRetry = 3 * time.Second
 )
 

@@ -32,7 +32,6 @@ package user
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"runtime"
 	"strings"
 
@@ -40,6 +39,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -52,7 +52,7 @@ func init() {
 	})
 }
 
-var unsuspendMarker = regexp.MustCompile(`suspended_user.html`)
+var unsuspendMarker = rx.New(`suspended_user.html`)
 
 type unsuspendCtx struct {
 	username string

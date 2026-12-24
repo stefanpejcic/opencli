@@ -18,10 +18,6 @@ func cInt(v int64) []byte {
 	return []byte{0x20 | byte(-1-v)}
 }
 func cBytes(b []byte) []byte { return append([]byte{0x58, byte(len(b))}, b...) }
-func cNegInt2(v int64) []byte { // -257
-	n := uint16(-1 - v)
-	return []byte{0x39, byte(n >> 8), byte(n)}
-}
 
 func assertion(t *testing.T, challenge []byte, sign func([]byte) []byte) (authData, clientData, sig []byte) {
 	authData = make([]byte, 37)
@@ -58,7 +54,6 @@ func TestES256(t *testing.T) {
 	if Verify(cose, ad, cd, sig, ch) == nil {
 		t.Error("changed authData accepted")
 	}
-	_ = cNegInt2
 }
 
 func TestEdDSA(t *testing.T) {

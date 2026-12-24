@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// Code is the code for secret at t
 func Code(secret string, t time.Time) (string, error) {
 	key, err := decode(secret)
 	if err != nil {

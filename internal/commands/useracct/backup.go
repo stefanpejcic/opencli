@@ -393,7 +393,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 					n++
 				}
 			}
-			// grep -c printing 0 exits 1, so the || echo 0 adds a second 0
+			// prints 0 twice when nothing matched, kept as is
 			ftpCount = strconv.Itoa(n)
 			if n == 0 {
 				ftpCount = "0\n0"
@@ -671,7 +671,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 	return 0
 }
 
-// firstWord is `IFS=$'\t ' read -r x _`
+// firstWord splits on tabs and spaces
 func firstWord(l string) string {
 	f := strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(f) == 0 {
@@ -721,7 +721,7 @@ func captureSystemUser(ctx, dir string) {
 	}
 	os.WriteFile(dir+"/passwd.user", []byte(linesText(pw)), 0o666)
 
-	// same as the awk: gid is taken from field 4 (the member list), so mostly only the user's own group line matches
+	// gid is taken from field 4 (the member list), so mostly only the user's own group line matches
 	eq := func(a, b string) bool {
 		x, e1 := strconv.ParseFloat(a, 64)
 		y, e2 := strconv.ParseFloat(b, 64)
@@ -766,7 +766,7 @@ func captureSystemUser(ctx, dir string) {
 	}
 }
 
-// writeArchive streams tar through the compressor into a new file in the checked destination, exit codes match the old subshell
+// writeArchive streams tar through the compressor into a new file in the checked destination
 func (b *backupJob) writeArchive(root, dir, name string, tarArgs []string, compress, uid, gid string) int {
 	// one handle on the folder for the whole write, a _backups swapped for a symlink can't send the archive elsewhere
 	r, err := tenantfs.OpenDir(root, dir)

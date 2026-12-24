@@ -31,8 +31,9 @@ package useracct
 
 import (
 	"errors"
-	"regexp"
 	"strings"
+
+	"opencli/internal/rx"
 )
 
 // sqlVal is one literal from an archive row, null or a decoded string/number
@@ -87,8 +88,8 @@ type sqlInsert struct {
 }
 
 var (
-	sqlIdentRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	sqlNumRe   = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?$`)
+	sqlIdentRe = rx.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	sqlNumRe   = rx.New(`^-?[0-9]+(\.[0-9]+)?$`)
 	errSQL     = errors.New("archive SQL is not a plain INSERT")
 )
 

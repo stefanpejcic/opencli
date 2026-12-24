@@ -40,6 +40,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -66,7 +67,7 @@ func writeFile(p, content string, mode os.FileMode) {
 	os.WriteFile(p, []byte(content), mode)
 }
 
-// fixIntegration points integration.conf made by the bash opencli at the Go binary, install skips the file when it exists
+// fixIntegration points an old integration.conf at the Go binary, install skips the file when it exists
 func fixIntegration() {
 	p := "/etc/sysconfig/imunify360/integration.conf"
 	old := conf.Read(p)
@@ -221,7 +222,7 @@ func mountSocket() bool {
 	return true
 }
 
-var moduleRe = regexp.MustCompile(`^enabled_modules="?([^"]*,)?imunifyav(,|"|$)`)
+var moduleRe = rx.New(`^enabled_modules="?([^"]*,)?imunifyav(,|"|$)`)
 
 // OpenAdmin > Settings > Modules turns the gui on and off with this module, like clamav with malware_scan
 func moduleEnabled() bool {

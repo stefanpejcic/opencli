@@ -155,7 +155,7 @@ func dnssecSetup(zone, zoneFile string) {
 	os.Stdout.Write(b)
 }
 
-// sed -i "/zone \"Z\"/,/file/s|\(file \"/etc/bind/zones/Z\.zone\)|\1.signed|" named.conf.local
+// points the zone at its .signed file in named.conf.local
 func dnssecPointSigned(zone string) bool {
 	path := addNamedConfLocal
 	b, err := os.ReadFile(path)

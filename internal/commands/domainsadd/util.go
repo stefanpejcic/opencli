@@ -43,16 +43,17 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
-// ownerOf is `opencli domains-whoowns D | awk -F "Owner of 'D': " '{print $2}'`
+// ownerOf is the owner domains-whoowns prints
 func ownerOf(domain string) string {
 	out, _ := sh.Opencli("domains-whoowns", domain).Out()
 	return awkSecondField(out, "Owner of '"+domain+"': ")
 }
 
-// awkSecondField is awk -F sep '{print $2}' over all lines, sep is a regex like in awk, trailing newlines trimmed
+// awkSecondField is the second field of every line, sep is a regex, trailing newlines trimmed
 func awkSecondField(out, sep string) string {
 	re, err := regexp.Compile(sep)
 	if err != nil {
@@ -70,7 +71,7 @@ func awkSecondField(out, sep string) string {
 	return strings.TrimRight(strings.Join(res, "\n"), "\n")
 }
 
-// envValue is the grep ^KEY= | head -n1 | awk -F= '{print $2}' | tr -d space | strip quotes chain
+// envValue is the first KEY= value without spaces and quotes
 func envValue(ctx, key string) string {
 	for _, l := range conf.Lines("/home/" + ctx + "/.env") {
 		if strings.HasPrefix(l, key+"=") {
@@ -123,7 +124,7 @@ func wgetGet(url string, timeout time.Duration) (string, bool) {
 	return strings.TrimRight(string(b), "\n"), err == nil
 }
 
-// ipGlobal is `ip addr show | awk '/inet / && /global/{print $2; exit}' | cut -d/ -f1`, v6 looks for inet6
+// ipGlobal is the first global address, v6 looks for inet6
 func ipGlobal(v6 bool) string {
 	needle := "inet "
 	if v6 {
@@ -142,7 +143,7 @@ func ipGlobal(v6 bool) string {
 	return ""
 }
 
-// ipJSON is jq -r '.ip // empty' on a user's ip.json
+// ipJSON is .ip of a user's ip.json, or empty
 func ipJSON(path string) string {
 	o, err := ojson.ParseObject(conf.Read(path))
 	if err != nil {
@@ -169,7 +170,7 @@ func touch(path string) {
 	os.Chtimes(path, now, now)
 }
 
-// appendFile is `echo ... >> file`
+// appendFile adds a line to the file
 func appendFile(path, s string) error {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -180,7 +181,7 @@ func appendFile(path, s string) error {
 	return err
 }
 
-// replaceAll runs the sed s|a|b|g expressions one after another
+// replaceAll runs the replacements one after another
 func replaceAll(s string, pairs ...string) string {
 	for i := 0; i+1 < len(pairs); i += 2 {
 		s = strings.ReplaceAll(s, pairs[i], pairs[i+1])
@@ -188,7 +189,7 @@ func replaceAll(s string, pairs ...string) string {
 	return s
 }
 
-// idnEncode is the bash idn_encode, python's idna codec for anything that isn't plain ascii
+// idnEncode uses python's idna codec for anything that isn't plain ascii
 func idnEncode(d string) string {
 	if !strings.ContainsFunc(d, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-')
@@ -205,7 +206,7 @@ func idnEncode(d string) string {
 	return strings.TrimSuffix(out, "\n")
 }
 
-// idnDecode is the bash idn_decode, punycode to unicode
+// idnDecode turns punycode into unicode
 func idnDecode(d string) string {
 	if !sh.Has("python3") {
 		return d
@@ -217,7 +218,7 @@ func idnDecode(d string) string {
 	return strings.TrimSuffix(out, "\n")
 }
 
-// cutField2 is `cut -d: -f2`, a line without the delimiter comes back whole
+// cutField2 is the part after the first :, a line without one comes back whole
 func cutField2(s, delim string) string {
 	if !strings.Contains(s, delim) {
 		return s
@@ -226,9 +227,9 @@ func cutField2(s, delim string) string {
 	return f[1]
 }
 
-var dkimRe = regexp.MustCompile(`^mail\._domainkey[[:space:]]+IN`)
+var dkimRe = rx.New(`^mail\._domainkey[[:space:]]+IN`)
 
-// dkimBlock is the "\n" + sed'ed mail.txt + "\n" appended to a zone file
+// dkimBlock is the cleaned up mail.txt that goes at the end of a zone file
 func dkimBlock(dkimFile string) string {
 	b, _ := os.ReadFile(dkimFile)
 	lines := strings.Split(string(b), "\n")
@@ -269,7 +270,6 @@ func wgetFile(url, dest string, tries int) bool {
 	return false
 }
 
-// firstHostIP is `hostname -I | awk '{print $1}'`
 func firstHostIP() string {
 	f := strings.Fields(sh.C("hostname", "-I").NoErr().Str())
 	if len(f) == 0 {
@@ -278,7 +278,7 @@ func firstHostIP() string {
 	return f[0]
 }
 
-// statUID is `stat -c %u`
+// statUID is the owner's uid as text
 func statUID(path string) (int, bool) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -319,12 +319,12 @@ func readLoopLines(path string) []string {
 	return strings.Split(s[:i], "\n")
 }
 
-// sedRegexLiteral turns a value used raw inside a sed/grep regex into a Go regex, dots keep matching anything
+// sedRegexLiteral makes a Go regex of a value, its dots keep matching anything
 func sedRegexLiteral(s string) string {
 	return strings.ReplaceAll(regexp.QuoteMeta(s), `\.`, ".")
 }
 
-// writeLines is what `sed -i` leaves behind, a new file with the lines and a final newline
+// writeLines writes the lines with a final newline to a new file and renames it over
 func writeLines(path string, lines []string) {
 	s := strings.Join(lines, "\n")
 	if len(lines) > 0 {

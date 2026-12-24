@@ -32,12 +32,12 @@ package domains
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -50,9 +50,9 @@ func init() {
 	})
 }
 
-var wsRe = regexp.MustCompile(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
+var wsRe = rx.New(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
 
-// awkField is awk '{print $n}' over every line
+// awkField is field n of every line
 func awkField(out string, n int) string {
 	var res []string
 	for _, l := range strings.Split(out, "\n") {

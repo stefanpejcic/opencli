@@ -42,7 +42,7 @@ type Command struct {
 	Desc  string
 	Usage string
 	Docs  string
-	// Hidden commands still run but stay out of --help and aliases.txt, like the old excluded scripts
+	// Hidden commands still run but stay out of --help and aliases.txt
 	Hidden bool
 	Run    func(args []string) int
 }
@@ -57,7 +57,6 @@ func Register(c *Command) {
 	registry[c.Name] = c
 }
 
-// Lookup finds a command by name
 func Lookup(name string) *Command { return registry[name] }
 
 // All returns every command sorted by name
@@ -73,7 +72,7 @@ func All() []*Command {
 // exitCode is what Exit panics with so the dispatcher can still run post hooks
 type exitCode int
 
-// Exit stops the current command with code, same as `exit N` in the old scripts
+// Exit stops the current command with code
 func Exit(code int) { panic(exitCode(code)) }
 
 // Fail prints to stdout and exits 1, the common `echo "..."; exit 1` pattern

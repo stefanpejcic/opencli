@@ -31,7 +31,6 @@ package user
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +39,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -160,10 +160,10 @@ func (l *lsCtx) ensureRunning() {
 }
 
 var (
-	lsLicense = regexp.MustCompile(`(?i)license|expire|serial`)
-	lsDays    = regexp.MustCompile(`expire in [0-9]+ day`)
-	lsNum     = regexp.MustCompile(`[0-9]+`)
-	lsReason  = regexp.MustCompile(`ERR [A-Z.]+: .*`)
+	lsLicense = rx.New(`(?i)license|expire|serial`)
+	lsDays    = rx.New(`expire in [0-9]+ day`)
+	lsNum     = rx.New(`[0-9]+`)
+	lsReason  = rx.New(`ERR [A-Z.]+: .*`)
 )
 
 // prints the license type and what lshttpd says about it
@@ -219,7 +219,7 @@ func (l *lsCtx) msg(m string) {
 	}
 }
 
-var lsSerialRe = regexp.MustCompile(`^[A-Za-z0-9+/=-]{8,64}$`)
+var lsSerialRe = rx.New(`^[A-Za-z0-9+/=-]{8,64}$`)
 
 func (l *lsCtx) setSerial() {
 	if !lsSerialRe.MatchString(l.serial) {

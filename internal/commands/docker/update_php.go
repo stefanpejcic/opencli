@@ -37,6 +37,7 @@ import (
 	"strings"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
 type phpSwap struct{ name, old, new string }
@@ -49,9 +50,9 @@ type phpBlocks struct {
 }
 
 var (
-	phpServicesRe = regexp.MustCompile(`^services:\s*$`)
-	phpImageRe    = regexp.MustCompile(`^\s*image:\s*["']?([^"'\s]+)`)
-	phpBindRe     = regexp.MustCompile(`^\s*- (/[^:]+):`)
+	phpServicesRe = rx.New(`^services:\s*$`)
+	phpImageRe    = rx.New(`^\s*image:\s*["']?([^"'\s]+)`)
+	phpBindRe     = rx.New(`^\s*- (/[^:]+):`)
 )
 
 func phpLead(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }

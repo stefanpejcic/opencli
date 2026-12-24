@@ -94,10 +94,8 @@ func (c *Cmd) Env(kv ...string) *Cmd { c.env = append(c.env, kv...); return c }
 // Dir sets the working directory
 func (c *Cmd) Dir(d string) *Cmd { c.dir = d; return c }
 
-// Stdin feeds a string to the command
 func (c *Cmd) Stdin(s string) *Cmd { c.stdin = strings.NewReader(s); return c }
 
-// StdinReader feeds a reader to the command
 func (c *Cmd) StdinReader(r io.Reader) *Cmd { c.stdin = r; return c }
 
 // Timeout kills the command after d, like `timeout N cmd`
@@ -115,10 +113,8 @@ func (c *Cmd) NoOut() *Cmd { c.stdout = nil; return c }
 // ErrToOut sends stderr to stdout, like `2>&1`
 func (c *Cmd) ErrToOut() *Cmd { c.stderr = c.stdout; return c }
 
-// Stdout redirects stdout to w
 func (c *Cmd) Stdout(w io.Writer) *Cmd { c.stdout = w; return c }
 
-// Stderr redirects stderr to w
 func (c *Cmd) Stderr(w io.Writer) *Cmd { c.stderr = w; return c }
 
 func (c *Cmd) build(ctx context.Context) *exec.Cmd {
@@ -178,7 +174,6 @@ func (c *Cmd) run() error {
 // ErrTimeout is returned when Timeout kicked in, exit code 124 like coreutils timeout
 var ErrTimeout = errors.New("timed out")
 
-// Run runs the command and returns its error
 func (c *Cmd) Run() error { return c.run() }
 
 // OK runs the command and reports exit status 0
@@ -220,9 +215,6 @@ func (c *Cmd) Combined() (string, error) {
 // Background starts the command detached and doesn't wait, like `nohup cmd &>/dev/null &`
 func (c *Cmd) Background() error {
 	c.detach = true
-	if c.stdin == nil {
-		c.stdin = nil
-	}
 	cmd := c.build(nil)
 	if err := cmd.Start(); err != nil {
 		return err
@@ -254,9 +246,6 @@ func Run(name string, args ...string) error { return C(name, args...).Run() }
 
 // OK runs a command quietly and reports success, like `cmd &>/dev/null`
 func OK(name string, args ...string) bool { return C(name, args...).Quiet().OK() }
-
-// Out runs a command and captures stdout, stderr still goes to the terminal
-func Out(name string, args ...string) (string, error) { return C(name, args...).Out() }
 
 // Str captures stdout and drops stderr and the error, like $(cmd 2>/dev/null)
 func Str(name string, args ...string) string { return C(name, args...).NoErr().Str() }

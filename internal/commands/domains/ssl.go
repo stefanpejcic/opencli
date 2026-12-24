@@ -33,13 +33,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,6 +54,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -74,14 +76,14 @@ func init() {
 }
 
 var (
-	sslCustomRe  = regexp.MustCompile(`tls\s+/.*?/fullchain\.pem\s+/.*?/key\.pem`)
-	sslTlsPath   = regexp.MustCompile(`^[ \t]*tls[ \t]+/[^ \t]*fullchain\.pem[ \t]+/[^ \t]*key\.pem[ \t]*$`)
-	sslTlsOpen   = regexp.MustCompile(`^[ \t]*tls[ \t]*\{[ \t]*$`)
-	sslTlsClose  = regexp.MustCompile(`^[ \t]*\}[ \t]*$`)
-	sslLoggerRe  = regexp.MustCompile(`tls|acme`)
-	sslMsgRe     = regexp.MustCompile(`(?i)certificate|renew|obtain|challenge`)
-	sslIPRe      = regexp.MustCompile(`^[0-9.]+$`)
-	sslIPInJSON  = regexp.MustCompile(`[0-9]+(\.[0-9]+){3}`)
+	sslCustomRe  = rx.New(`tls\s+/.*?/fullchain\.pem\s+/.*?/key\.pem`)
+	sslTlsPath   = rx.New(`^[ \t]*tls[ \t]+/[^ \t]*fullchain\.pem[ \t]+/[^ \t]*key\.pem[ \t]*$`)
+	sslTlsOpen   = rx.New(`^[ \t]*tls[ \t]*\{[ \t]*$`)
+	sslTlsClose  = rx.New(`^[ \t]*\}[ \t]*$`)
+	sslLoggerRe  = rx.New(`tls|acme`)
+	sslMsgRe     = rx.New(`(?i)certificate|renew|obtain|challenge`)
+	sslIPRe      = rx.New(`^[0-9.]+$`)
+	sslIPInJSON  = rx.New(`[0-9]+(\.[0-9]+){3}`)
 	sslEndDateFm = "Jan _2 15:04:05 2006 MST"
 )
 
@@ -454,7 +456,7 @@ func (s *sslJob) applyCustom() int {
 	return 0
 }
 
-// sedTLSChange is sed -i '/tls {/,/}/c\TEXT', the text is printed once the range closes
+// sedTLSChange replaces the tls { } block with text, which is printed once the block closes
 func (s *sslJob) sedTLSChange(text string) {
 	conf.SedFile(s.configFile, func(lines []string) []string {
 		var out []string
@@ -744,6 +746,24 @@ func sslTLSErrors() string {
 	return strings.TrimRight(strings.Join(res, "\n"), "\n")
 }
 
+// sslCertEnd is when the first certificate in the file expires, openssl is asked only about files Go can't parse
+func sslCertEnd(cert string) (int64, bool) {
+	b, _ := os.ReadFile(cert)
+	if block, _ := pem.Decode(b); block != nil && block.Type == "CERTIFICATE" {
+		if c, err := x509.ParseCertificate(block.Bytes); err == nil {
+			return c.NotAfter.Unix(), true
+		}
+	}
+	_, endDate, _ := strings.Cut(sh.C("openssl", "x509", "-enddate", "-noout", "-in", cert).NoErr().Str(), "=")
+	if endDate == "" {
+		// an empty date is midnight today
+		t := time.Now()
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local).Unix(), true
+	}
+	t, err := time.Parse(sslEndDateFm, strings.Join(strings.Fields(endDate), " "))
+	return t.Unix(), err == nil
+}
+
 // sslNotify emails users about AutoSSL certificates with 7 days or less left (renewal is failing, Caddy renews ~30 days before) and any certificate with 1 day or less left, once per certificate and alert
 func sslNotify() {
 	const acmeDir = "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory"
@@ -799,20 +819,8 @@ func sslNotify() {
 			continue
 		}
 
-		endDate := ""
-		if o, err := sh.C("openssl", "x509", "-enddate", "-noout", "-in", cert).NoErr().Out(); err == nil || o != "" {
-			if i := strings.Index(o, "="); i >= 0 {
-				endDate = o[i+1:]
-			}
-		}
-		var endSecs int64
-		if endDate == "" {
-			// date -d "" is midnight today
-			t := time.Now()
-			endSecs = time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.Local).Unix()
-		} else if t, err := time.Parse(sslEndDateFm, strings.Join(strings.Fields(endDate), " ")); err == nil {
-			endSecs = t.Unix()
-		} else {
+		endSecs, ok := sslCertEnd(cert)
+		if !ok {
 			continue
 		}
 		days := (endSecs - now) / 86400

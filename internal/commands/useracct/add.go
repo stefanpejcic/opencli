@@ -57,6 +57,7 @@ import (
 	"opencli/internal/passwd"
 	"opencli/internal/podman"
 	"opencli/internal/reseller"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -79,7 +80,7 @@ const (
 	addAutostartFile = "/etc/openpanel/docker/compose/2.0/autostart.services"
 )
 
-var addEmailRe = regexp.MustCompile(`^[a-zA-Z0-9._%+\\\-]+@[a-zA-Z0-9.\\\-]+\.[a-zA-Z]{2,}$`)
+var addEmailRe = rx.New(`^[a-zA-Z0-9._%+\\\-]+@[a-zA-Z0-9.\\\-]+\.[a-zA-Z]{2,}$`)
 
 type addJob struct {
 	username, password, email, planName    string
@@ -128,7 +129,7 @@ func add(args []string) int {
 		sentinel: true,
 	}
 
-	// the lock file goes away on every exit after this point, like the old EXIT trap
+	// the lock file goes away on every exit after this point
 	defer os.Remove(addLockFile)
 
 	j.readConfig()
@@ -175,7 +176,7 @@ func add(args []string) int {
 	j.validateCreation()
 	j.validateUsername()
 	j.validatePasswordInLists()
-	// checked again before useradd, the old script only did it after and left a half made system user behind
+	// checked again before useradd, later would leave a half made system user behind
 	if j.password != "generate" {
 		passwd.RequireStrength(j.password)
 	}
@@ -273,7 +274,7 @@ func addDie(msg string) {
 	cli.Exit(1)
 }
 
-// addEscape doubles single quotes like the script's escape()
+// addEscape doubles single quotes
 func addEscape(s string) string { return strings.ReplaceAll(s, "'", "''") }
 
 // addBackslashQuotes is the ${var//\'/\\\'} that ran on top of escape()
@@ -281,7 +282,9 @@ func addBackslashQuotes(s string) string { return strings.ReplaceAll(s, "'", `\'
 
 func addQuery(q string) (string, error) { return db.Cmd(q, "-sN").Out() }
 
-// readConfig mimics `while IFS='=' read -r key value`, a last line without newline is skipped like read did
+var envCommentRe = rx.New(`^[[:space:]]*#`)
+
+// readConfig skips a last line without a newline
 func (j *addJob) readConfig() {
 	b, err := os.ReadFile(conf.Panel)
 	if err != nil {
@@ -290,7 +293,7 @@ func (j *addJob) readConfig() {
 	lines := strings.Split(string(b), "\n")
 	for _, line := range lines[:len(lines)-1] {
 		key, value, _ := strings.Cut(line, "=")
-		if regexp.MustCompile(`^[[:space:]]*#`).MatchString(key) || key == "" {
+		if envCommentRe.MatchString(key) || key == "" {
 			continue
 		}
 		switch key {
@@ -329,7 +332,7 @@ func (j *addJob) validateCreation() {
 	}
 }
 
-var addUsernameRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9]*$`)
+var addUsernameRe = rx.New(`^[a-zA-Z][a-zA-Z0-9]*$`)
 
 func (j *addJob) validateUsername() {
 	j.log("Validating username '%s'", j.username)
@@ -491,7 +494,7 @@ func (j *addJob) setupPodman() {
 	home := "/home/" + j.username
 	cfg := home + "/.config/containers"
 
-	// graphroot stays under docker-data/ so the rest of opencli (backups, quota, restore) keeps the same layout as rootless docker; additionalimagestores points at the shared read-only store from PODMAN_INSTALL.sh so containers reuse pulled images instead of duplicating them
+	// same layout as rootless docker so backups, quota and restore work, additionalimagestores is the shared read-only store from PODMAN_INSTALL.sh
 	os.MkdirAll(home+"/docker-data", 0o755)
 	os.MkdirAll(cfg, 0o755)
 	os.WriteFile(cfg+"/storage.conf", []byte(`[storage]
@@ -629,10 +632,10 @@ func (j *addJob) hardCleanup() {
 }
 
 var (
-	addPortLine = regexp.MustCompile(`^#?[A-Z_]+_PORT=`)
+	addPortLine = rx.New(`^#?[A-Z_]+_PORT=`)
 	addHomes    = "/home"
 )
-var addDigits = regexp.MustCompile(`[0-9]+`)
+var addDigits = rx.New(`[0-9]+`)
 
 // commented ones count too, Varnish uses PROXY_HTTP_PORT once it is turned on
 // addFindPorts takes the five after the highest any account has, a moved account can be the newest one with lower ports than others
@@ -640,7 +643,7 @@ func addFindPorts() [5]string {
 	min := 32768
 	envs, _ := filepath.Glob(addHomes + "/*/.env")
 	for _, env := range envs {
-		for _, l := range grepLines(env, addPortLine) {
+		for _, l := range grepLines(env, addPortLine.Get()) {
 			for _, d := range addDigits.FindAllString(l, -1) {
 				if n, err := strconv.Atoi(d); err == nil && n > min {
 					min = n
@@ -656,15 +659,15 @@ func addFindPorts() [5]string {
 }
 
 var (
-	addSvcLine     = regexp.MustCompile(`^  [A-Za-z0-9_.-]+:[[:space:]]*$`)
-	addVolLine     = regexp.MustCompile(`^[[:space:]]+-[[:space:]]*["']?webserver_data:`)
-	addVolSrcLine  = regexp.MustCompile(`source:[[:space:]]*["']?webserver_data["']?[[:space:]]*$`)
-	addPortsLine   = regexp.MustCompile(`^    ports:`)
-	addEmptyPorts  = regexp.MustCompile(`ports:[[:space:]]*\[[[:space:]]*\]`)
-	addTopLevel    = regexp.MustCompile(`^[^[:space:]#]`)
-	addPerconaFrom = regexp.MustCompile(`^  mysql:`)
-	addTopService  = regexp.MustCompile(`^  [^ #]`)
-	addPerconaImg  = regexp.MustCompile(`image:.*percona`)
+	addSvcLine     = rx.New(`^  [A-Za-z0-9_.-]+:[[:space:]]*$`)
+	addVolLine     = rx.New(`^[[:space:]]+-[[:space:]]*["']?webserver_data:`)
+	addVolSrcLine  = rx.New(`source:[[:space:]]*["']?webserver_data["']?[[:space:]]*$`)
+	addPortsLine   = rx.New(`^    ports:`)
+	addEmptyPorts  = rx.New(`ports:[[:space:]]*\[[[:space:]]*\]`)
+	addTopLevel    = rx.New(`^[^[:space:]#]`)
+	addPerconaFrom = rx.New(`^  mysql:`)
+	addTopService  = rx.New(`^  [^ #]`)
+	addPerconaImg  = rx.New(`image:.*percona`)
 )
 
 // addComposeWebservers lists services that mount webserver_data and publish ports, backup mounts it too but has no ports
@@ -711,7 +714,7 @@ func addComposeWebservers(file string) []string {
 	return out
 }
 
-// addSedRange is sed '/start/,/end/ s|old|new|' with a literal old, first match per line
+// addSedRange replaces a literal old between start and end, first match per line
 func addSedRange(file string, start, end *regexp.Regexp, old, repl string) {
 	in := false
 	sedFile(file, func(l string) string {
@@ -803,7 +806,6 @@ func (j *addJob) configureEnvironment() {
 		os.WriteFile(home+"/notes.txt", []byte(j.privateNote+"\n"), 0o666)
 	}
 
-	// Webserver
 	if j.webserver != "" {
 		available := " " + strings.Join(addComposeWebservers(home+"/docker-compose.yml"), " ")
 		if available != " " {
@@ -829,7 +831,6 @@ func (j *addJob) configureEnvironment() {
 		}
 	}
 
-	// SQL
 	if j.sqlType != "" {
 		if j.sqlType == "mysql" || j.sqlType == "mariadb" {
 			j.log("Setting SQL type: %s", j.sqlType)
@@ -1007,7 +1008,7 @@ func (j *addJob) generatePasswordHash() {
 		j.log("Generated password: %s", j.password)
 	}
 	passwd.RequireStrength(j.password)
-	j.hashed, _ = sh.C("openssl", "passwd", "-6", "-salt", hex.EncodeToString(randBytes(8)), j.password).Out()
+	j.hashed = passwd.Hash(j.password, hex.EncodeToString(randBytes(8)))
 }
 
 func (j *addJob) createUserVolume() {

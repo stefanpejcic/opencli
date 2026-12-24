@@ -3,18 +3,19 @@ package podman
 import (
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
+
+	"opencli/internal/rx"
 )
 
 var (
-	varnishSvc   = regexp.MustCompile(`^(\s+)varnish:\s*$`)
-	varnishImage = regexp.MustCompile(`^(\s+)image:\s*['"]?varnish:`)
-	varnishUser  = regexp.MustCompile(`^\s+user:`)
+	varnishSvc   = rx.New(`^(\s+)varnish:\s*$`)
+	varnishImage = rx.New(`^(\s+)image:\s*['"]?varnish:`)
+	varnishUser  = rx.New(`^\s+user:`)
 	// vcl_hit in the template had return (miss), which Varnish 6+ rejects so the VCL doesn't compile
-	vclMiss = regexp.MustCompile(`return\s*\(\s*miss\s*\)\s*;[^\n]*`)
+	vclMiss = rx.New(`return\s*\(\s*miss\s*\)\s*;[^\n]*`)
 )
 
 func indentOf(l string) int { return len(l) - len(strings.TrimLeft(l, " \t")) }

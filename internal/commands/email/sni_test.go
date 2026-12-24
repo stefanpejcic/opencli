@@ -1,6 +1,7 @@
 package email
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,5 +102,18 @@ func TestSniSetMainCF(t *testing.T) {
 	got, _ = os.ReadFile(f)
 	if string(got) != "smtpd_recipient_restrictions = permit\n" {
 		t.Errorf("off:\n%q", got)
+	}
+}
+
+func TestSniLookupAll(t *testing.T) {
+	var hosts []string
+	for i := range 50 {
+		hosts = append(hosts, fmt.Sprintf("mail%d.example.com", i))
+	}
+	got := sniLookupAll(hosts, func(h string) sniDNS { return sniDNS(len(h) % 3) })
+	for _, h := range hosts {
+		if s, ok := got[h]; !ok || s != sniDNS(len(h)%3) {
+			t.Errorf("%s: %v %v", h, s, ok)
+		}
 	}
 }

@@ -31,7 +31,7 @@ package docker
 
 import "sort"
 
-// bashAssocOrder lists keys the way bash walks an associative array, by hash bucket and newest first inside a bucket
+// bashAssocOrder is the order bash walks an associative array in, by hash bucket and newest first inside one, the output keeps it
 func bashAssocOrder(keys []string) []string {
 	const buckets = 1024
 	type item struct {

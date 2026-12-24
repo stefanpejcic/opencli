@@ -32,12 +32,12 @@ package ftp
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -52,8 +52,8 @@ func init() {
 }
 
 var (
-	quotaDigits = regexp.MustCompile(`^[0-9]+$`)
-	quotaOpRe   = regexp.MustCompile(`^[a-z0-9_-]+$`)
+	quotaDigits = rx.New(`^[0-9]+$`)
+	quotaOpRe   = rx.New(`^[a-z0-9_-]+$`)
 )
 
 func quota(args []string) int {
@@ -102,7 +102,7 @@ func quota(args []string) int {
 	return 0
 }
 
-// awkField is awk -F'|' '$1 == user { print $n }' joined by newlines
+// awkField is field n of the user's lines, joined by newlines
 func awkField(file, user string, n int) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -198,7 +198,7 @@ func quotaSet(ctx, list, user string, mb int, debug bool) {
 
 	// applies the block or unblock right away instead of on the next check
 	chk, err := ftpExec("/bin/start_vsftpd.sh", "--check-quotas").Combined()
-	os.WriteFile("/tmp/ftp-quota-check.log", []byte(chk+nl(chk)), 0o644)
+	conf.WriteTmp("/tmp/ftp-quota-check.log", []byte(chk+nl(chk)), 0o644)
 	if err != nil {
 		if debug {
 			fmt.Print(chk + nl(chk))

@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -51,7 +52,7 @@ func init() {
 	})
 }
 
-var semver = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+var semver = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 func version(args []string) int {
 	v := ""

@@ -169,7 +169,7 @@ func (l *loadCtx) loadStep(c, n int) loadStepRes {
 		if k < 1 {
 			k = 1
 		}
-		// awk printed the ms with %.6g first
+		// the ms are rounded to 6 digits first
 		v, _ := strconv.ParseFloat(fmt.Sprintf("%.6g", oks[k-1]), 64)
 		return fmt.Sprintf("%.0f", v)
 	}
@@ -360,8 +360,6 @@ func (s *speed) loadTest() int {
 		errpct := "100.0"
 		if r.total > 0 {
 			errpct = fmt.Sprintf("%.1f", float64(r.err)*100/float64(r.total))
-		} else {
-			errpct = "100.0"
 		}
 		ecolor := ""
 		if gt(errpct, "0") {

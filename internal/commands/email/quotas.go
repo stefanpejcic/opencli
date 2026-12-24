@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,6 +41,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -68,7 +68,7 @@ func quotasLogf(format string, a ...any) {
 	}
 }
 
-var whoRe = regexp.MustCompile(`^(\S+) (\S+)$`)
+var whoRe = rx.New(`^(\S+) (\S+)$`)
 
 func quotas(args []string) int {
 	emailGate()

@@ -247,7 +247,7 @@ func varnishMuPlugin(domain, owner, context string) {
 	}
 }
 
-// sarr keeps only the object items of a jq .sites[]? iteration
+// sarr keeps only the object items of sites
 func sarr(a []any) []*ojson.Object {
 	var res []*ojson.Object
 	for _, x := range a {

@@ -300,7 +300,7 @@ func backup(args []string) int {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--restore":
-			// the script looped forever on a trailing --restore since shift 2 failed
+			// a trailing --restore without a value ends here
 			if restoreFile = cli.Arg(args, i+1); restoreFile == "" {
 				fmt.Fprintln(os.Stderr, "[ERROR] --restore requires an archive path")
 				return 1

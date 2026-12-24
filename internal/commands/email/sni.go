@@ -44,6 +44,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +52,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -85,7 +87,7 @@ const (
 	sniCertWait  = 90 * time.Second
 )
 
-var sniDomainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+var sniDomainRe = rx.New(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
 
 type sniOpts struct {
 	quiet  bool
@@ -209,6 +211,8 @@ func sniSync(o sniOpts) int {
 		code = 1
 	}
 	sniCaddySync(o, importAdded)
+	// the webmail domain may have got its DNS record since the last run
+	sh.Opencli("domain-bg", "webmail-port", "--no-wait").Quiet().Run()
 	sniWaitCerts(o)
 	if c := sniMailSync(o); c != 0 {
 		code = c
@@ -355,6 +359,26 @@ func sniLookup(host string, ips map[string]bool) sniDNS {
 	return sniUnknown
 }
 
+// sniLookupAll runs 8 lookups at a time, one after another they take minutes with hundreds of domains
+func sniLookupAll(hosts []string, lookup func(string) sniDNS) map[string]sniDNS {
+	res := make(map[string]sniDNS, len(hosts))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, h := range hosts {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			state := lookup(h)
+			mu.Lock()
+			res[h] = state
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return res
+}
+
 // sniCaddySync writes or removes mail_domains/<domain>.conf by where mail. and webmail. resolve, and reloads Caddy when something changed
 func sniCaddySync(o sniOpts, reload bool) {
 	os.MkdirAll(sniCaddyDir, 0o755)
@@ -391,7 +415,17 @@ func sniCaddySync(o sniOpts, reload bool) {
 		return
 	}
 
+	// a name Caddy already serves (the hostname's webmail block, or a domain added as mail.<domain>) would make the config ambiguous
+	var hosts []string
+	for _, d := range domains {
+		for _, h := range []string{"mail." + d, "webmail." + d} {
+			if !sites[h] && !taken[h] {
+				hosts = append(hosts, h)
+			}
+		}
+	}
 	ips := sniServerIPs()
+	dns := sniLookupAll(hosts, func(h string) sniDNS { return sniLookup(h, ips) })
 	old := map[string]string{}
 	added, skipped := 0, 0
 	for _, d := range domains {
@@ -399,14 +433,12 @@ func sniCaddySync(o sniOpts, reload bool) {
 		var names []string
 		unknown := false
 		for _, h := range []string{"mail." + d, "webmail." + d} {
-			// a name Caddy already serves (the hostname's webmail block, or a domain added as mail.<domain>) would make the config ambiguous
-			if sites[h] || taken[h] {
-				continue
-			}
-			switch sniLookup(h, ips) {
-			case sniHere:
+			state, asked := dns[h]
+			switch {
+			case !asked:
+			case state == sniHere:
 				names = append(names, h)
-			case sniUnknown:
+			case state == sniUnknown:
 				unknown = true
 			}
 		}

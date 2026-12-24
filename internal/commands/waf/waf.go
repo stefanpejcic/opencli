@@ -45,6 +45,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -116,10 +117,10 @@ Examples:
 
 func domainFile(domain string) string { return domainsDir + "/" + domain + ".conf" }
 
-var engineRe = map[string]*regexp.Regexp{
-	"On":            regexp.MustCompile(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+On`),
-	"Off":           regexp.MustCompile(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+Off`),
-	"DetectionOnly": regexp.MustCompile(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+DetectionOnly`),
+var engineRe = map[string]*rx.Regexp{
+	"On":            rx.New(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+On`),
+	"Off":           rx.New(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+Off`),
+	"DetectionOnly": rx.New(`(?i)^[[:space:]]*SecRuleEngine[[:space:]]+DetectionOnly`),
 }
 
 func anyLine(lines []string, re *regexp.Regexp) bool {
@@ -139,11 +140,11 @@ func checkDomain(domain string) {
 	}
 	lines := conf.Lines(file)
 	switch {
-	case anyLine(lines, engineRe["On"]):
+	case anyLine(lines, engineRe["On"].Get()):
 		fmt.Printf("SecRuleEngine is set to On for domain %s\n", domain)
-	case anyLine(lines, engineRe["Off"]):
+	case anyLine(lines, engineRe["Off"].Get()):
 		fmt.Printf("SecRuleEngine is set to Off for domain %s\n", domain)
-	case anyLine(lines, engineRe["DetectionOnly"]):
+	case anyLine(lines, engineRe["DetectionOnly"].Get()):
 		fmt.Printf("SecRuleEngine is set to DetectionOnly (monitor only) for domain %s\n", domain)
 	default:
 		fmt.Printf("SecRuleEngine is not set for domain %s\n", domain)
@@ -238,7 +239,7 @@ func sentinel(action, title, message string) {
 	sh.Opencli("sentinel", "--action="+action, "--title="+title, "--message="+message).Quiet().Background()
 }
 
-var engineAny = regexp.MustCompile(`SecRuleEngine .*`)
+var engineAny = rx.New(`SecRuleEngine .*`)
 
 // sed -i "s/SecRuleEngine .*/SecRuleEngine $value/"
 func setEngine(file, value string) bool {
@@ -362,7 +363,7 @@ func touch(p string) {
 	f.Close()
 }
 
-var ctxRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var ctxRe = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // domains of users that turned WAF off with 'opencli waf user USERNAME disable'
 func wafDisabledDomains() []string {

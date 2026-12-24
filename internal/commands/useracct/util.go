@@ -76,7 +76,7 @@ func sysUID(name string) string {
 	return u.Uid
 }
 
-// sysGID is `id -g name`
+// sysGID is the group id of name
 func sysGID(name string) string {
 	u, err := user.Lookup(name)
 	if err != nil {
@@ -132,19 +132,6 @@ func addModeR(path string, bits fs.FileMode) {
 		}
 		return nil
 	})
-}
-
-// addMode is a non recursive chmod +bits
-func addMode(path string, bits fs.FileMode) {
-	if st, err := os.Stat(path); err == nil {
-		os.Chmod(path, st.Mode().Perm()|st.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)|bits)
-	}
-}
-
-func umask() fs.FileMode {
-	m := syscall.Umask(0)
-	syscall.Umask(m)
-	return fs.FileMode(m)
 }
 
 // cpFile is plain cp: an existing target keeps its mode, a new one gets the source mode minus umask
@@ -262,7 +249,7 @@ func cpA(src, dst string) error {
 	return copyTree(src, dst, st, true)
 }
 
-// cpAContents is cp -a src/. dst/
+// cpAContents copies what's in src, src itself stays out
 func cpAContents(src, dst string) error {
 	st, err := os.Lstat(src)
 	if err != nil {
@@ -271,7 +258,7 @@ func cpAContents(src, dst string) error {
 	return copyTree(src, dst, st, true)
 }
 
-// sedFile applies fn to every line and writes the file back like sed -i, the last newline is kept as it was
+// sedFile applies fn to every line and writes the file back, the last newline is kept as it was
 func sedFile(path string, fn func(string) string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -338,7 +325,7 @@ func sedExpand(re *regexp.Regexp, m, repl string) string {
 	return b.String()
 }
 
-// jqSetNumber is jq '.key = n' file > tmp && mv tmp file
+// jqSetNumber sets a top level key in a json file
 func jqSetNumber(file, key, n string) error {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -368,7 +355,7 @@ func jqSetNumber(file, key, n string) error {
 	return os.Rename(tmp, file)
 }
 
-// jqRaw is jq -r '.key // fallback' for a top level key
+// jqRaw is a top level key as text, or fallback
 func jqRaw(file, key, fallback string) (string, bool) {
 	b, err := os.ReadFile(file)
 	if err != nil {
@@ -385,7 +372,6 @@ func jqRaw(file, key, fallback string) (string, bool) {
 	return ojson.Text(v), true
 }
 
-// grepLines returns the lines of path matching re, like grep
 func grepLines(path string, re *regexp.Regexp) []string {
 	var out []string
 	for _, l := range conf.Lines(path) {
@@ -396,7 +382,7 @@ func grepLines(path string, re *regexp.Regexp) []string {
 	return out
 }
 
-// hasLinePrefix is grep -q "^prefix" file
+// hasLinePrefix is true when a line starts with prefix
 func hasLinePrefix(path, prefix string) bool {
 	for _, l := range conf.Lines(path) {
 		if strings.HasPrefix(l, prefix) {
@@ -406,7 +392,7 @@ func hasLinePrefix(path, prefix string) bool {
 	return false
 }
 
-// passwdField returns field n (0 based) of name's /etc/passwd line, like awk -F: '$1==u{print $n}'
+// passwdField returns field n (0 based) of name's /etc/passwd line
 func passwdField(name string, n int) string {
 	var out []string
 	for _, l := range conf.Lines("/etc/passwd") {
@@ -439,7 +425,7 @@ func isSocket(path string) bool {
 	return err == nil && st.Mode()&fs.ModeSocket != 0
 }
 
-// nonEmptyFile is [[ -s ]]
+// nonEmptyFile is true when the file has something in it
 func nonEmptyFile(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Size() > 0
@@ -472,7 +458,7 @@ func get4(url string, timeout time.Duration) (string, bool) {
 	return strings.TrimRight(string(b), "\n"), true
 }
 
-// ipAddrGlobal is ip addr | grep 'inet ' | grep global | head -n1 | awk '{print $2}' | cut -f1 -d/
+// ipAddrGlobal is the first global IPv4 address
 func ipAddrGlobal() string {
 	for _, l := range strings.Split(sh.Str("ip", "addr"), "\n") {
 		if strings.Contains(l, "inet ") && strings.Contains(l, "global") {
@@ -503,14 +489,14 @@ func freeKB(path string) (int64, bool) {
 	return int64(st.Bavail) * int64(st.Bsize) / 1024, true
 }
 
-// duField is the first column of a du run, like du ... | cut -f1
+// duField is the size du prints
 func duField(args ...string) string {
 	out := sh.C("du", args...).NoErr().Str()
 	f, _, _ := strings.Cut(out, "\t")
 	return f
 }
 
-// awkInsert formats tsv rows like the backup's awk printf, fields past the end are empty
+// awkInsert formats tsv rows as insert values, fields past the end are empty
 func awkInsert(tsv, header, format string, n int) string {
 	var b strings.Builder
 	if header != "" {
@@ -533,7 +519,7 @@ func awkInsert(tsv, header, format string, n int) string {
 	return b.String()
 }
 
-// countLines is wc -l
+// countLines counts newlines
 func countLines(path string) int {
 	return strings.Count(conf.Read(path), "\n")
 }
@@ -607,7 +593,7 @@ func postfwdFor(src string, domains []string) string {
 	return b.String()
 }
 
-// grepFile is grep -E re src > dst, dst is always created
+// grepFile writes the matching lines of src to dst, dst is always created
 func grepFile(src, dst string, re *regexp.Regexp) {
 	os.WriteFile(dst, nil, 0o666)
 	if conf.IsFile(src) {
@@ -644,38 +630,4 @@ func pipe2(a, b *exec.Cmd) (int, int) {
 		rb = sh.Code(b.Wait())
 	}
 	return ra, rb
-}
-
-// sqlJoinSemicolon is sed -E ':a;N;$!ba;s/,\s*;\s*/;/g' on a whole file
-func sqlJoinSemicolon(path string) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	s := string(b)
-	nl := strings.HasSuffix(s, "\n")
-	s = regexp.MustCompile(`,[\s\v]*;[\s\v]*`).ReplaceAllString(strings.TrimSuffix(s, "\n"), ";")
-	if nl {
-		s += "\n"
-	}
-	conf.WriteFileKeep(path, s, false)
-}
-
-// awkSecondQuoted is awk -F"'" '/INSERT INTO plans/{getline; print $2; exit}'
-func awkSecondQuoted(path string) string {
-	lines := conf.Lines(path)
-	for i, l := range lines {
-		if strings.Contains(l, "INSERT INTO plans") {
-			next := l
-			if i+1 < len(lines) {
-				next = lines[i+1]
-			}
-			f := strings.Split(next, "'")
-			if len(f) > 1 {
-				return f[1]
-			}
-			return ""
-		}
-	}
-	return ""
 }

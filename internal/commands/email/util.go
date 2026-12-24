@@ -39,7 +39,6 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
-	"opencli/internal/sh"
 )
 
 const (
@@ -61,16 +60,12 @@ const msgUnlimited = "Error: OpenPanel Community edition does not support emails
 
 func emailGate() { requireEnterprise(msgUnlimited, 1) }
 
-func sentinelBg(args ...string) {
-	sh.Opencli(append([]string{"sentinel"}, args...)...).Quiet().Background()
-}
-
-// awkFields splits like awk's default FS, blanks and newlines only
+// awkFields splits on blanks and newlines only
 func awkFields(s string) []string {
 	return strings.FieldsFunc(s, func(r rune) bool { return r == ' ' || r == '\t' || r == '\n' })
 }
 
-// recLines is awk's record split, the final newline doesn't make an extra empty record
+// recLines splits into lines, the final newline doesn't make an extra empty one
 func recLines(s string) []string {
 	if s == "" {
 		return nil
@@ -88,7 +83,7 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// grepAt is `grep "@${domain}"` where the dots stay regex wildcards
+// grepAt is the lines with @domain, its dots match any char
 func grepAt(text, domain string) []string {
 	re, err := regexp.Compile("@" + strings.ReplaceAll(regexp.QuoteMeta(domain), `\.`, "."))
 	if err != nil {
@@ -119,7 +114,7 @@ func mvFile(src, dst string) {
 
 func countNL(s string) int { return strings.Count(s, "\n") }
 
-// chownLike is chown --reference
+// chownLike copies the owner of another file
 func chownLike(path string, st os.FileInfo) {
 	if s, ok := st.Sys().(*syscall.Stat_t); ok {
 		os.Lchown(path, int(s.Uid), int(s.Gid))

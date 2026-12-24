@@ -32,13 +32,13 @@ package userreport
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -62,7 +62,7 @@ func dailyUsage() {
 	cli.Exit(1)
 }
 
-var dailyDateRe = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
+var dailyDateRe = rx.New(`^[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
 
 type daily struct {
 	date    string

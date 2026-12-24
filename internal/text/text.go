@@ -30,10 +30,12 @@
 package text
 
 import (
-	"regexp"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"opencli/internal/rx"
 )
 
 // Xargs mimics `| xargs` with no command: quotes are removed, words are joined by single spaces
@@ -78,7 +80,7 @@ func Field(line string, n int) string {
 	return f[n-1]
 }
 
-// FirstLine is `| head -n1`
+// FirstLine is s up to the first newline
 func FirstLine(s string) string {
 	if i := strings.IndexByte(s, '\n'); i >= 0 {
 		return s[:i]
@@ -95,7 +97,7 @@ func Lines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
-// NoSpace is `tr -d '[:space:]'`
+// NoSpace drops all whitespace
 func NoSpace(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
@@ -105,7 +107,7 @@ func NoSpace(s string) string {
 	}, s)
 }
 
-var verPart = regexp.MustCompile(`[0-9]+|[^0-9]+`)
+var verPart = rx.New(`[0-9]+|[^0-9]+`)
 
 // VersionLess orders like sort -V for plain dotted versions and tags
 func VersionLess(a, b string) bool {
@@ -171,4 +173,52 @@ func SedRepl(repl string, groups []string) string {
 		}
 	}
 	return b.String()
+}
+
+const iecUnits = "KMGTPE"
+
+// IEC is numfmt --to=iec: rounded up, with one decimal below 10
+func IEC(n int64) string {
+	if n < 0 {
+		return "-" + IEC(-n)
+	}
+	if n < 1024 {
+		return strconv.FormatInt(n, 10)
+	}
+	unit, div := 0, int64(1024)
+	for unit < len(iecUnits)-1 && n/div >= 1024 {
+		div *= 1024
+		unit++
+	}
+	if n/div < 10 {
+		// whole part and tenths apart, n*10 can overflow
+		tenths := n / div * 10
+		rest := n % div
+		tenths += rest / div * 10
+		tenths += (rest*5 + div/2 - 1) / (div / 2)
+		if tenths < 100 {
+			return fmt.Sprintf("%d.%d%c", tenths/10, tenths%10, iecUnits[unit])
+		}
+		return "10" + iecUnits[unit:unit+1]
+	}
+	v := (n-1)/div + 1
+	if v == 1024 && unit < len(iecUnits)-1 {
+		return "1.0" + iecUnits[unit+1:unit+2]
+	}
+	return strconv.FormatInt(v, 10) + iecUnits[unit:unit+1]
+}
+
+var iecRe = rx.New(`^([0-9]{1,15})$|^([0-9]{1,6})([KMGT])$`)
+
+// FromIEC is numfmt --from=iec for whole sizes like 512M, false for everything else
+func FromIEC(s string) (int64, bool) {
+	m := iecRe.FindStringSubmatch(s)
+	if m == nil {
+		return 0, false
+	}
+	n, _ := strconv.ParseInt(m[1]+m[2], 10, 64)
+	if m[3] != "" {
+		n <<= 10 * (strings.Index(iecUnits, m[3]) + 1)
+	}
+	return n, true
 }

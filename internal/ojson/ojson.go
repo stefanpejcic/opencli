@@ -86,10 +86,9 @@ func (o *Object) Delete(k string) {
 // Keys returns keys in order
 func (o *Object) Keys() []string { return o.keys }
 
-// Len is the number of keys
 func (o *Object) Len() int { return len(o.keys) }
 
-// Text formats a value like jq -r does
+// Text is a value as text, strings without quotes
 func Text(v any) string {
 	switch t := v.(type) {
 	case nil:
@@ -141,7 +140,7 @@ func encode(v any) ([]byte, error) {
 	return bytes.TrimRight(b.Bytes(), "\n"), nil
 }
 
-// Compact is like jq -c
+// Compact is json without spaces or newlines
 func Compact(v any) string { b, _ := encode(v); return string(b) }
 
 // Pretty is like jq . with two space indent

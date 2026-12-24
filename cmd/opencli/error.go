@@ -54,7 +54,7 @@ func errorCommand(args []string) int {
 		} else {
 			fmt.Fprintf(os.Stderr, "error.py: error: unrecognized arguments: %s\n", strings.Join(pos[1:], " "))
 		}
-		// the old dispatcher exited 0 after error.py no matter what
+		// always exits 0 here, like it did before
 		return 0
 	}
 	code := pos[0]

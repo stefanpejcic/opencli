@@ -127,23 +127,17 @@ func Env(path, key string) string {
 	return strings.Join(strings.Fields(v), "")
 }
 
-// Set replaces the value of key in place keeping the file's inode, adds the line when missing if add is true
-func Set(path, key, value string, add bool) error {
-	lines := Lines(path)
-	done := false
-	for i, l := range lines {
-		if strings.HasPrefix(l, key+"=") {
-			lines[i] = key + "=" + value
-			done = true
-		}
+// WriteTmp is os.WriteFile that refuses a symlink somebody left at a fixed /tmp name
+func WriteTmp(path string, data []byte, mode os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, mode)
+	if err != nil {
+		return err
 	}
-	if !done {
-		if !add {
-			return nil
-		}
-		lines = append(lines, key+"="+value)
+	_, err = f.Write(data)
+	if e := f.Close(); err == nil {
+		err = e
 	}
-	return WriteInPlace(path, strings.Join(lines, "\n")+"\n")
+	return err
 }
 
 // WriteInPlace overwrites a file keeping its inode, owner and mode, like `cat tmp > file`
@@ -176,7 +170,6 @@ func WriteInPlaceOwned(path, content string) error {
 	return err
 }
 
-// Exists reports whether a path exists
 func Exists(path string) bool { _, err := os.Stat(path); return err == nil }
 
 // IsFile reports whether path is a regular file, like [[ -f ]]

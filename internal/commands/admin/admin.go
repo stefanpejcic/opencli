@@ -41,6 +41,7 @@ import (
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -147,7 +148,7 @@ List of all available options: https://openpanel.com/docs/opencli/admin/
 	cli.Exit(1)
 }
 
-// sq runs sqlite3 on users.db, stderr goes to the terminal like in the script
+// sq runs sqlite3 on users.db, stderr goes to the terminal
 func sq(sqls ...string) string {
 	return sh.C("sqlite3", append([]string{dbFile}, sqls...)...).Str()
 }
@@ -159,7 +160,7 @@ func sentinel(action, title, message string) {
 	sh.Opencli("sentinel", "--action="+action, "--title="+title, "--message="+message).Quiet().Background()
 }
 
-// licenseKey is grep "^key=" openpanel.config | cut -d'=' -f2-
+// licenseKey is every key= line of openpanel.config
 func licenseKey() string {
 	var v []string
 	for _, l := range conf.Lines(conf.Panel) {
@@ -189,10 +190,10 @@ func between(start, end string) []string {
 }
 
 var (
-	blankRe   = regexp.MustCompile(`^\s*$`)
-	commentRe = regexp.MustCompile(`^\s*#`)
-	braceRe   = regexp.MustCompile(`[[:space:]]*\{`)
-	portRe    = regexp.MustCompile(`localhost:([0-9]+)`)
+	blankRe   = rx.New(`^\s*$`)
+	commentRe = rx.New(`^\s*#`)
+	braceRe   = rx.New(`[[:space:]]*\{`)
+	portRe    = rx.New(`localhost:([0-9]+)`)
 )
 
 func firstHost(block []string) string {
@@ -294,7 +295,7 @@ func getConfig(param string) {
 	}
 }
 
-// the name is a regex anchored at line start, like grep and sed had it
+// the name is a regex anchored at line start
 func keyRe(param string) *regexp.Regexp {
 	re, err := regexp.Compile("^" + param + "=")
 	if err != nil {
@@ -303,7 +304,7 @@ func keyRe(param string) *regexp.Regexp {
 	return re
 }
 
-var paramRe = regexp.MustCompile(`^[a-z_]+$`)
+var paramRe = rx.New(`^[a-z_]+$`)
 
 func updateConfig(param, value string) {
 	re := keyRe(param)
@@ -405,7 +406,7 @@ func multitailLogs() {
 	sh.C("multitail", args...).StdinReader(os.Stdin).Run()
 }
 
-var digitsRe = regexp.MustCompile(`^[0-9]+$`)
+var digitsRe = rx.New(`^[0-9]+$`)
 
 func setPort(newPort, flag string) {
 	if !digitsRe.MatchString(newPort) || !(len(strings.TrimLeft(newPort, "0")) > 3 || text.Atoi(newPort) > 443) {

@@ -97,7 +97,7 @@ func psAPIKey(website string) string {
 		domain = domain[i+3:]
 	}
 	who, _ := sh.Opencli("domains-whoowns", domain).Out()
-	// awk -F takes the separator as a regex
+	// the separator is a regex
 	owner := ""
 	sep, err := regexp.Compile("Owner of '" + domain + "': ")
 	var parts []string
@@ -136,7 +136,7 @@ func psAPIKey(website string) string {
 	return ""
 }
 
-// psEncode is jq's @uri
+// psEncode is url encoding for a query value
 func psEncode(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {

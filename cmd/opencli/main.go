@@ -181,7 +181,7 @@ func runHook(kind, command string, args []string) {
 	}
 }
 
-// key maps a command name to the old script path, "domains-add" -> "domains/add", "--version" -> "version"
+// key maps a command name to its path, "domains-add" -> "domains/add", "--version" -> "version"
 func key(command string) string {
 	return strings.TrimPrefix(path.Clean("/"+strings.ReplaceAll(command, "-", "/")), "/")
 }
@@ -251,7 +251,7 @@ func executeCommand(command string, args []string) int {
 		return 1
 	}
 
-	// called by cluster.List for this server's part, the old dispatcher ran the script directly there
+	// called by cluster.List for this server's part
 	if os.Getenv("OPENCLI_RAW") == "1" {
 		os.Unsetenv("OPENCLI_RAW")
 		return cli.Invoke(c, args)

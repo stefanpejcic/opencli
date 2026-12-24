@@ -32,7 +32,6 @@ package docker
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -40,6 +39,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -61,14 +61,14 @@ const (
 )
 
 var (
-	autoServices  = regexp.MustCompile(`^services:[ \t\n\v\f\r]*$`)
-	autoSkipBlock = regexp.MustCompile(`^(networks|volumes|configs|secrets):[ \t\n\v\f\r]*$`)
-	autoSvcHeader = regexp.MustCompile(`^  [A-Za-z0-9._-]+:[ \t\n\v\f\r]*$`)
-	autoImageLine = regexp.MustCompile(`.*image:[ \t\n\v\f\r]*`)
-	autoImageWS   = regexp.MustCompile(`image:[ \t\n\v\f\r]`)
+	autoServices  = rx.New(`^services:[ \t\n\v\f\r]*$`)
+	autoSkipBlock = rx.New(`^(networks|volumes|configs|secrets):[ \t\n\v\f\r]*$`)
+	autoSvcHeader = rx.New(`^  [A-Za-z0-9._-]+:[ \t\n\v\f\r]*$`)
+	autoImageLine = rx.New(`.*image:[ \t\n\v\f\r]*`)
+	autoImageWS   = rx.New(`image:[ \t\n\v\f\r]`)
 	autoQuotes    = strings.NewReplacer(`"`, "", `'`, "")
-	autoVarDef    = regexp.MustCompile(`\$\{[A-Za-z0-9_]+:-([^}]*)\}`)
-	autoComment   = regexp.MustCompile(`#.*`)
+	autoVarDef    = rx.New(`\$\{[A-Za-z0-9_]+:-([^}]*)\}`)
+	autoComment   = rx.New(`#.*`)
 )
 
 // autoParse emits "service image" pairs, tracking 2-space service headers, off inside top-level networks/volumes/configs/secrets blocks

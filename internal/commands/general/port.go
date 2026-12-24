@@ -40,6 +40,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -58,7 +59,7 @@ const (
 	portProxyFile = "/etc/openpanel/nginx/vhosts/openpanel_proxy.conf"
 )
 
-var portEnvRe = regexp.MustCompile(`^PORT="(.*)"`)
+var portEnvRe = rx.New(`^PORT="(.*)"`)
 
 func portCurrent() string {
 	// used to also require /.dockerenv, but OpenAdmin always runs natively on the host now, so the file's presence alone is the signal
@@ -83,7 +84,7 @@ func portUsage() {
 	fmt.Println("Add --no-restart to skip restarting services after the change.")
 }
 
-var portNumRe = regexp.MustCompile(`:[0-9]+`)
+var portNumRe = rx.New(`:[0-9]+`)
 
 // openFirewallPort adds the port to csf TCP_IN and reloads csf in the background
 func openFirewallPort(port string) {
@@ -137,7 +138,7 @@ func portUpdate(newPort string, noRestart bool) {
 				l = portNumRe.ReplaceAllLiteralString(l, ":"+newPort)
 			}
 			if strings.Contains(l, "reverse_proxy @mcp") {
-				l = subFirst(portNumRe, l, ":"+newPort)
+				l = subFirst(portNumRe.Get(), l, ":"+newPort)
 			}
 			lines[i] = l
 		}

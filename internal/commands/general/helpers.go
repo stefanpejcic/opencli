@@ -43,9 +43,10 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
+	"opencli/internal/rx"
 )
 
-// sedFile edits a file like sed -i, prints sed's error and returns false when it can't be read
+// sedFile edits a file line by line, prints sed's error and returns false when it can't be read
 func sedFile(path string, edit func(lines []string) []string) bool {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -70,7 +71,7 @@ func sedFile(path string, edit func(lines []string) []string) bool {
 
 func writeKeep(path, content string) { conf.WriteFileKeep(path, content, false) }
 
-// sedRange applies fn to lines inside sed's /start/,/end/ address ranges
+// sedRange applies fn to the lines from one matching start to one matching end
 func sedRange(lines []string, start, end *regexp.Regexp, fn func(string) string) []string {
 	in := false
 	for i, l := range lines {
@@ -114,7 +115,7 @@ func curlGet(url string, maxTime time.Duration) (string, bool) {
 	return string(b), err == nil
 }
 
-var ipv4Re = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+var ipv4Re = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // publicIP asks ip.openpanel.com, then ifconfig.me, then falls back to the first local address
 func publicIP() string {
@@ -130,7 +131,6 @@ func publicIP() string {
 	return ip
 }
 
-// firstHostIP is `hostname -I | awk '{print $1}'`
 func firstHostIP() string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -160,7 +160,7 @@ func firstHostIP() string {
 	return ""
 }
 
-// between returns the lines between two marker lines, like awk '/START/{f=1;next} /END/{f=0} f'
+// between returns the lines between two marker lines
 func between(lines []string, start, end string) []string {
 	var out []string
 	flag := false
@@ -179,10 +179,10 @@ func between(lines []string, start, end string) []string {
 	return out
 }
 
-var blankRe = regexp.MustCompile(`^\s*$`)
-var commentRe = regexp.MustCompile(`^\s*#`)
+var blankRe = rx.New(`^\s*$`)
+var commentRe = rx.New(`^\s*#`)
 
-// firstContentLine is `sed '/^\s*$/d' | grep -v '^\s*#' | head -n1`
+// firstContentLine is the first line that isn't empty or a comment
 func firstContentLine(lines []string) string {
 	for _, l := range lines {
 		if blankRe.MatchString(l) || commentRe.MatchString(l) {
@@ -193,17 +193,12 @@ func firstContentLine(lines []string) string {
 	return ""
 }
 
-func fileExists(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.Mode().IsRegular()
-}
-
 // hasCert checks the letsencrypt and custom cert pairs caddy uses for a domain
 func hasCert(domain string) bool {
 	return hostcert.Has(domain)
 }
 
-// subFirst is sed's s/re/repl/ without g, repl is literal
+// subFirst replaces the first match, repl is literal
 func subFirst(re *regexp.Regexp, s, repl string) string {
 	loc := re.FindStringIndex(s)
 	if loc == nil {
@@ -212,7 +207,7 @@ func subFirst(re *regexp.Regexp, s, repl string) string {
 	return s[:loc[0]] + repl + s[loc[1]:]
 }
 
-// grepCut is `grep "^key=" file | cut -d= -f2-` with every match kept
+// grepCut is the value of every key= line
 func grepCut(path, key string) string {
 	var vals []string
 	for _, l := range conf.Lines(path) {

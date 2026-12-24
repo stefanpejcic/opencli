@@ -45,12 +45,12 @@ import (
 	"opencli/internal/db"
 )
 
-// readFields is bash `read -r a b c` with default IFS, the last name gets the rest of the line
+// readFields splits on blanks into n fields, the last one gets the rest of the line
 func readFields(s string, n int) []string {
 	return splitIFS(s, n, " \t\n")
 }
 
-// readTabs is bash `IFS=$'\t' read -r a b c`, tabs collapse like any IFS whitespace
+// readTabs does the same on tabs, several in a row count as one
 func readTabs(s string, n int) []string {
 	return splitIFS(s, n, "\t")
 }
@@ -84,7 +84,7 @@ func dbOut(q string, timeout time.Duration) string {
 	return out
 }
 
-// awkSecondField is awk -F sep '{print $2}' over all lines, sep is a regex, trailing newlines trimmed
+// awkSecondField is the second field of every line, sep is a regex, trailing newlines trimmed
 func awkSecondField(out, sep string) string {
 	re, err := regexp.Compile(sep)
 	if err != nil {
@@ -120,14 +120,14 @@ func curlGet(url string, timeout time.Duration) (string, bool) {
 	return string(b), err == nil
 }
 
-// isTTY is what bash checks before read -p prints its prompt
+// isTTY decides if a prompt is printed
 func isTTY(f *os.File) bool {
 	var t syscall.Termios
 	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), syscall.TCGETS, uintptr(unsafe.Pointer(&t)))
 	return e == 0
 }
 
-// readLineTimeout is bash `read -t N`, empty on timeout or EOF
+// readLineTimeout returns an empty line on timeout or EOF
 func readLineTimeout(d time.Duration) string {
 	ch := make(chan string, 1)
 	go func() {

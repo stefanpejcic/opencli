@@ -33,7 +33,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +44,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -70,8 +70,8 @@ const (
 )
 
 var (
-	spVersionRe = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
-	spServiceRe = regexp.MustCompile(`^(\s+)(php-fpm-([0-9]+\.[0-9]+)):\s*$`)
+	spVersionRe = rx.New(`^[0-9]+\.[0-9]+$`)
+	spServiceRe = rx.New(`^(\s+)(php-fpm-([0-9]+\.[0-9]+)):\s*$`)
 )
 
 func snuffleupagusUsage() int {
@@ -522,8 +522,8 @@ func spCheckError(out string, code int, file string) string {
 }
 
 var (
-	spFunctionRe  = regexp.MustCompile(`\.function\("((?:[^"\\]|\\.)*)"\)`)
-	spFunctionRRe = regexp.MustCompile(`\.function_r\(`)
+	spFunctionRe  = rx.New(`\.function\("((?:[^"\\]|\\.)*)"\)`)
+	spFunctionRRe = rx.New(`\.function_r\(`)
 )
 
 // spRuleFunctions is the name each .function() rule hooks, the last one of an a>b chain, include/require/echo are hooked in other ways

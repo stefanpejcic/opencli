@@ -54,7 +54,7 @@ func init() {
 	})
 }
 
-// same as grep "^key=" | cut -d= -f2 | tr -d ' ', the default never kicks in since tr always succeeds
+// every key= value without spaces, the default is never used
 func logrotateConf(key string) string {
 	var vals []string
 	for _, l := range conf.Lines(conf.Panel) {
@@ -66,7 +66,7 @@ func logrotateConf(key string) string {
 	return strings.Join(vals, "\n")
 }
 
-// grepR is grep -rq, symlinks are followed only for the paths given, quiet drops the missing file errors like -s
+// grepR looks through a tree, symlinks are followed only for the paths given, quiet drops the missing file errors
 func grepR(re *regexp.Regexp, quiet bool, paths ...string) bool {
 	found := false
 	check := func(p string) bool {

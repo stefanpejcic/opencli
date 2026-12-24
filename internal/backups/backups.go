@@ -31,12 +31,12 @@ package backups
 
 import (
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -64,7 +64,7 @@ func withLock(ctx string, fn func() bool) bool {
 	return fn()
 }
 
-var mailMount = regexp.MustCompile(`^      - mail_data:/backup/(01-)?mail:ro$`)
+var mailMount = rx.New(`^      - mail_data:/backup/(01-)?mail:ro$`)
 
 // MountAdd adds a read-only mount to the backup service right after the mail_data one
 func MountAdd(ctx, src, dest string) bool {

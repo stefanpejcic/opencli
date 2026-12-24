@@ -93,7 +93,7 @@ func fixPermissions(args []string) int {
 	return 0
 }
 
-// fixUsernames is the jq select of non suspended usernames from user-list --json
+// fixUsernames is the accounts in user-list --json that aren't suspended
 func fixUsernames(out string) []string {
 	var names []string
 	v, err := ojson.Parse(out)
@@ -178,7 +178,7 @@ func fixLitespeedGid(context, uid string) (string, bool) {
 	} else {
 		raw, _ = conf.Raw(env, "WEB_SERVER")
 	}
-	// awk -F= '{print $2}' only keeps the text up to the next =
+	// only the text up to the next =
 	if i := strings.IndexByte(raw, '='); i >= 0 {
 		raw = raw[:i]
 	}

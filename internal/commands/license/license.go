@@ -48,6 +48,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -107,7 +108,7 @@ Commands:
 
 func awkTrim(s string) string { return strings.Trim(s, " \t") }
 
-// readKey is read_config | grep -i 'key' | cut -d'=' -f2 on the [LICENSE] section
+// readKey is the key in the [LICENSE] section
 func readKey() string {
 	flag := false
 	var keys []string
@@ -152,7 +153,7 @@ func stdoutIsTerminal() bool {
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+var ansiRe = rx.New(`\x1b\[[0-9;]*m`)
 
 func (l *lic) keyText() string {
 	k := readKey()
@@ -235,7 +236,7 @@ func curlErr(err error) string {
 	return "curl: (7) Failed to connect to api.openpanel.com port 443: " + err.Error()
 }
 
-// grep -oP "(?<=<field>).*?(?=</field>)", empty matches are skipped like grep -o does
+// the text between <field> and </field>, empty ones are skipped
 func field(resp, name string) string {
 	re := regexp.MustCompile(`<` + regexp.QuoteMeta(name) + `>(.*?)</` + regexp.QuoteMeta(name) + `>`)
 	var out []string
@@ -298,7 +299,7 @@ func (l *lic) manageVolumes(enable bool) bool {
 			var out []string
 			for i, ln := range lines {
 				out = append(out, ln)
-				// with no volumes: line the address was empty and sed appended after every line
+				// with no volumes: line it's added after every line
 				if start == 0 || i+1 == start {
 					out = append(out, add)
 				}

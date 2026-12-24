@@ -37,7 +37,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,6 +48,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -108,9 +108,9 @@ type mcpOpts struct {
 }
 
 var (
-	mcpUserRe     = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	mcpFeaturesRe = regexp.MustCompile(`^[a-z0-9_]+(,[a-z0-9_]+)*$`)
-	mcpDigitsRe   = regexp.MustCompile(`^[0-9]+$`)
+	mcpUserRe     = rx.New(`^[A-Za-z0-9_.-]+$`)
+	mcpFeaturesRe = rx.New(`^[a-z0-9_]+(,[a-z0-9_]+)*$`)
+	mcpDigitsRe   = rx.New(`^[0-9]+$`)
 )
 
 // mcpParse reads and checks the flags, help means print the usage first
@@ -189,7 +189,7 @@ func mcpIsClient(c string) bool {
 	return false
 }
 
-// mcpCleanFeatures drops blanks and duplicates and sorts, like tr | sed | sort -u | paste
+// mcpCleanFeatures drops blanks and duplicates and sorts
 func mcpCleanFeatures(s string) string {
 	seen := map[string]bool{}
 	var out []string

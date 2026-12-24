@@ -46,6 +46,7 @@ import (
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	wm "opencli/internal/webmail"
 )
@@ -60,7 +61,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:   "domain-bg",
 		Desc:   "Internal helper for domain.",
-		Usage:  "opencli domain-bg <cert-wait|mail-restart|pma-port> ARGS...",
+		Usage:  "opencli domain-bg <cert-wait|mail-restart|pma-port|webmail-port> ARGS...",
 		Hidden: true,
 		Run:    bgRun,
 	})
@@ -76,17 +77,17 @@ const (
 )
 
 var (
-	ipv4Re      = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
-	ten         = regexp.MustCompile(`^10\.`)
-	one72       = regexp.MustCompile(`^172\.(1[6-9]|2[0-9]|3[0-1])\.`)
-	one92       = regexp.MustCompile(`^192\.168\.`)
-	domainRe    = regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]+)$`) // letters or punycode (xn--) TLD
-	ipv4StrictR = regexp.MustCompile(`^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$`)
-	domainLine  = regexp.MustCompile(`^([A-Za-z0-9.-]*)[[:space:]]*\{`)
-	ipLine      = regexp.MustCompile(`^([0-9]{1,3}(\.[0-9]{1,3}){3})[[:space:]]*\{`)
+	ipv4Re      = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
+	ten         = rx.New(`^10\.`)
+	one72       = rx.New(`^172\.(1[6-9]|2[0-9]|3[0-1])\.`)
+	one92       = rx.New(`^192\.168\.`)
+	domainRe    = rx.New(`^([a-zA-Z0-9-]+\.)+([a-zA-Z]{2,}|[xX][nN]--[a-zA-Z0-9-]+)$`) // letters or punycode (xn--) TLD
+	ipv4StrictR = rx.New(`^((25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]{1,2})$`)
+	domainLine  = rx.New(`^([A-Za-z0-9.-]*)[[:space:]]*\{`)
+	ipLine      = rx.New(`^([0-9]{1,3}(\.[0-9]{1,3}){3})[[:space:]]*\{`)
 )
 
-// state shared by the steps, same as the globals in the bash script
+// state shared by the steps
 type state struct {
 	debug         bool
 	currentDomain string
@@ -162,7 +163,7 @@ func isValidDomain(in string) bool {
 	return domainRe.MatchString(in) || ipv4StrictR.MatchString(in)
 }
 
-// sedRange is the first line group of `sed -n '/start/,/end/p'`
+// sedRange is the first group of lines from a line matching start to one matching end
 func sedRange(lines []string, start, end string) []string {
 	var res []string
 	in := false
@@ -191,19 +192,18 @@ func firstGroup(lines []string, re *regexp.Regexp) string {
 	return ""
 }
 
-// getCurrentDomain reads the current domain from the Caddyfile
 func getCurrentDomain() (string, bool) {
 	if !conf.IsFile(caddyFile) {
 		logError("Caddyfile not found at " + caddyFile)
 		return "", false
 	}
 	lines := conf.Lines(caddyFile)
-	domain := firstGroup(sedRange(lines, "# START USERPANEL DOMAIN #", "# END USERPANEL DOMAIN #"), domainLine)
+	domain := firstGroup(sedRange(lines, "# START USERPANEL DOMAIN #", "# END USERPANEL DOMAIN #"), domainLine.Get())
 	if domain == "" {
-		domain = firstGroup(sedRange(lines, "# START HOSTNAME DOMAIN #", "# END HOSTNAME DOMAIN #"), domainLine)
+		domain = firstGroup(sedRange(lines, "# START HOSTNAME DOMAIN #", "# END HOSTNAME DOMAIN #"), domainLine.Get())
 	}
 	if domain == "" {
-		domain = firstGroup(sedRange(lines, "# START HOSTNAME IP #", "# END HOSTNAME IP #"), ipLine)
+		domain = firstGroup(sedRange(lines, "# START HOSTNAME IP #", "# END HOSTNAME IP #"), ipLine.Get())
 	}
 	return domain, true
 }
@@ -230,7 +230,6 @@ func (s *state) updateCaddyfile() bool {
 	return ok
 }
 
-// createMvFile creates or moves the domain configuration file
 func (s *state) createMvFile() bool {
 	s.logDebug("Managing domain configuration file")
 	os.MkdirAll(domainsDir, 0o755)
@@ -274,7 +273,7 @@ func updateContainerHostsEntry(domain string) {
 	sh.Opencli("docker-hosts").Quiet().Run()
 }
 
-// subLines is sed -i "s|re|repl|" per line, first match only
+// subLines replaces the first match in every line
 func subLines(file string, re *regexp.Regexp, repl string) {
 	conf.SedFile(file, func(lines []string) []string {
 		for i, l := range lines {
@@ -290,7 +289,7 @@ func subKey(file, key, val string) {
 	subLines(file, regexp.MustCompile(regexp.QuoteMeta(key)+`=.*`), key+"="+val)
 }
 
-// changeLine is sed -i '/^KEY=/c\TEXT'
+// changeLine replaces the whole KEY= line with text
 func changeLine(file, prefix, text string) {
 	conf.SedFile(file, func(lines []string) []string {
 		for i, l := range lines {
@@ -302,7 +301,7 @@ func changeLine(file, prefix, text string) {
 	})
 }
 
-// deleteLine is sed -i '/^KEY=/d'
+// deleteLine removes the KEY= line
 func deleteLine(file, prefix string) {
 	conf.SedFile(file, func(lines []string) []string {
 		var out []string
@@ -335,11 +334,11 @@ func (s *state) updateRedirects() bool {
 	return true
 }
 
-var webmailCurRe = regexp.MustCompile(`^redir @webmail (https?://[^ ]+)`)
+var webmailCurRe = rx.New(`^redir @webmail (https?://[^ ]+)`)
 
 // /webmail follows the hostname only while it's on the default (ip:8080 or webmail.<old hostname>), a custom one from opencli email-webmail stays
 func (s *state) updateWebmailRedirect() {
-	cur := firstGroup(conf.Lines(redirectsConf), webmailCurRe)
+	cur := firstGroup(conf.Lines(redirectsConf), webmailCurRe.Get())
 	if cur == "" {
 		return
 	}
@@ -372,7 +371,7 @@ func hasWebmailBlock(host string) bool {
 	return false
 }
 
-var mcpPortRe = regexp.MustCompile(`reverse_proxy @mcp https?://127\.0\.0\.1:([0-9]+)`)
+var mcpPortRe = rx.New(`reverse_proxy @mcp https?://127\.0\.0\.1:([0-9]+)`)
 
 // panel only serves tls when it has a cert for its domain, so the /mcp upstream scheme follows the domain
 func (s *state) updateMcpProxy() {
@@ -654,6 +653,7 @@ func (s *state) updateDomain(args []string) int {
 	}
 	// closes http://IP:8888 once https://<domain>:2053 works, opens it again without a domain
 	sh.Opencli("domain-bg", "pma-port").Quiet().Background()
+	sh.Opencli("domain-bg", "webmail-port").Quiet().Background()
 	s.configureMailserver()
 	s.updateAdminSMTPServer()
 	// users with base_hosts_file get the new domain from here, the rest still from /etc/hosts

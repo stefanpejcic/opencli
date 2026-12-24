@@ -48,6 +48,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/domlog"
 	"opencli/internal/grant"
+	"opencli/internal/mail"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -124,6 +125,9 @@ func del(args []string) int {
 
 	// 4. wait for all of the above functions to finish
 	wg.Wait()
+
+	// only after the domains are gone, Caddy can't reload while one still imports it
+	os.Remove("/etc/openpanel/caddy/deny/" + j.context + ".ips")
 
 	// email history, waits for a log sync that could write the file back while the folder was being removed
 	sh.Opencli("email-track", "clear", "--user="+username).Quiet().Run()
@@ -253,6 +257,9 @@ func (j *delJob) deleteFromDB() {
 	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
 	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
 	domlog.Remove(strings.Split(urls, ",")...)
+	for _, d := range strings.Split(urls, ",") {
+		mail.RemoveDKIM(d)
+	}
 	// same for custom certs, a reload that read the old config fails without them
 	for _, d := range strings.Split(urls, ",") {
 		if d != "" {
@@ -343,7 +350,6 @@ func (j *delJob) deleteEmails() {
 	}
 	domains = sortUniq(domains)
 
-	// aliases
 	if aliasesFile := core + "/aliases.yml"; conf.IsFile(aliasesFile) {
 		var aliases []string
 		for _, l := range conf.Lines(aliasesFile) {

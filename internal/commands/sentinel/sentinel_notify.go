@@ -238,7 +238,10 @@ func (r *run) emailNotification(title, message, items string) {
 	const adminINI = "/etc/openpanel/openadmin/config/admin.ini"
 	for _, l := range conf.Lines(adminINI) {
 		if l == "basic_auth=yes" {
-			req.SetBasicAuth(keyGet(adminINI, "basic_auth_username"), keyGet(adminINI, "basic_auth_password"))
+			// keyGet would cut a password at the next =
+			u, _ := conf.Raw(adminINI, "basic_auth_username")
+			p, _ := conf.Raw(adminINI, "basic_auth_password")
+			req.SetBasicAuth(u, p)
 			break
 		}
 	}
@@ -360,7 +363,7 @@ func (r *run) flushNotificationQueue() {
 	r.deliverNotification(subject, body, ojson.Compact(arr))
 }
 
-// ipToInt is ((i1<<24)|(i2<<16)|(i3<<8)|i4) of bash arithmetic
+// ipToInt is an IPv4 address as a number
 func ipToInt(ip string) int64 {
 	p := strings.SplitN(ip, ".", 4)
 	for len(p) < 4 {

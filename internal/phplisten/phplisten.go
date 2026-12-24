@@ -36,6 +36,7 @@ import (
 	"strings"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
 // SocketDir is the socket path inside the php-fpm and webserver containers, the per-version dir keeps the php-fpm-X.Y/ naming
@@ -61,10 +62,10 @@ func HostSocket(ctx, version string) string {
 }
 
 var (
-	toSockApache = regexp.MustCompile(`proxy:fcgi://(php-fpm-[0-9.]+):9000`)
-	toSockNginx  = regexp.MustCompile(`fastcgi_pass([[:space:]]+)(php-fpm-[0-9.]+):9000;`)
-	toPortApache = regexp.MustCompile(`proxy:unix:` + SocketDir + `/(php-fpm-[0-9.]+)/www\.sock\|fcgi://localhost`)
-	toPortNginx  = regexp.MustCompile(`fastcgi_pass([[:space:]]+)unix:` + SocketDir + `/(php-fpm-[0-9.]+)/www\.sock;`)
+	toSockApache = rx.New(`proxy:fcgi://(php-fpm-[0-9.]+):9000`)
+	toSockNginx  = rx.New(`fastcgi_pass([[:space:]]+)(php-fpm-[0-9.]+):9000;`)
+	toPortApache = rx.New(`proxy:unix:` + SocketDir + `/(php-fpm-[0-9.]+)/www\.sock\|fcgi://localhost`)
+	toPortNginx  = rx.New(`fastcgi_pass([[:space:]]+)unix:` + SocketDir + `/(php-fpm-[0-9.]+)/www\.sock;`)
 )
 
 // VhostTransport rewrites a vhost's php-fpm upstreams to port or socket, apache SetHandler and nginx fastcgi_pass
@@ -105,6 +106,10 @@ func CaddyConfProxy(confPath string) error {
 	return conf.WriteInPlace(confPath, strings.Join(out, ""))
 }
 
+var topLevelRe = rx.New(`^\S`)
+
+var servicesRe = rx.New(`^services:\s*$`)
+
 // ComposePatch adds the socket mount and PHPFPM_LISTEN env to a compose file, returns "patched" or "unchanged"
 func ComposePatch(path string) (string, error) {
 	b, err := os.ReadFile(path)
@@ -118,7 +123,7 @@ func ComposePatch(path string) (string, error) {
 	// indent of the first key under services:, yaml dumpers use 4 instead of 2
 	u := 2
 	for i, l := range lines {
-		if regexp.MustCompile(`^services:\s*$`).MatchString(l) {
+		if servicesRe.MatchString(l) {
 			for _, n := range lines[i+1:] {
 				if strings.TrimSpace(n) != "" && !strings.HasPrefix(strings.TrimLeft(n, " \t"), "#") {
 					u = len(n) - len(strings.TrimLeft(n, " "))
@@ -153,7 +158,7 @@ func ComposePatch(path string) (string, error) {
 	for _, l := range lines {
 		if m := svcRe.FindStringSubmatch(l); m != nil {
 			svc = m[1]
-		} else if regexp.MustCompile(`^\S`).MatchString(l) {
+		} else if topLevelRe.MatchString(l) {
 			svc = ""
 		}
 		out = append(out, l)

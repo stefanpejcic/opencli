@@ -31,12 +31,12 @@ package email
 
 import (
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -56,9 +56,9 @@ const (
 )
 
 var (
-	dsSkipRe = regexp.MustCompile(`^[ \t]*(#|$)`)
-	dsDomRe  = regexp.MustCompile(`^/\*@[a-z0-9.-]+/$`)
-	dsDestRe = regexp.MustCompile(`^[a-z0-9._%+-]+@[a-z0-9.-]+$`)
+	dsSkipRe = rx.New(`^[ \t]*(#|$)`)
+	dsDomRe  = rx.New(`^/\*@[a-z0-9.-]+/$`)
+	dsDestRe = rx.New(`^[a-z0-9._%+-]+@[a-z0-9.-]+$`)
 )
 
 // dsEsc backslashes every byte that isn't a-z or 0-9

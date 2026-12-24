@@ -43,6 +43,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -218,7 +219,7 @@ func hereLines(s string) []string {
 	return strings.Split(s, "\n")
 }
 
-// countLines is grep -c . on a string
+// countLines counts lines with something in them
 func countLines(s string) int {
 	n := 0
 	for _, l := range strings.Split(s, "\n") {
@@ -229,7 +230,7 @@ func countLines(s string) int {
 	return n
 }
 
-// nonEmpty is grep . on a string
+// nonEmpty is the lines with something in them
 func nonEmpty(s string) []string {
 	var out []string
 	for _, l := range strings.Split(s, "\n") {
@@ -318,7 +319,7 @@ func enabledModule(name string) bool {
 	return false
 }
 
-// hasLine is grep -qx line file
+// hasLine is true when the file has exactly this line
 func hasLine(file, line string) bool {
 	for _, l := range strings.Split(conf.Read(file), "\n") {
 		if l == line {
@@ -328,7 +329,7 @@ func hasLine(file, line string) bool {
 	return false
 }
 
-var safeName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var safeName = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // activeUsers is `opencli user-list --local --json | grep -v SUSPENDED | awk -F'"' '/username/ {print $4}'`
 func activeUsers() []string {

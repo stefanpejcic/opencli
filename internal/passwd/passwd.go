@@ -44,6 +44,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/sh"
 )
 
 // Score is the 0-100 six check rubric, keep in sync with the panel's validators and password-strength.js
@@ -165,4 +166,16 @@ func RequireNotCommon(p string) {
 		fmt.Println("ERROR: Password has appeared in a data breach (Have I Been Pwned), use a different one or disable the check with: opencli config update password_breach_check no")
 		cli.Exit(1)
 	}
+}
+
+// Hash makes the sha512 crypt hash with openssl, over stdin so the password isn't in the process list and may start with -
+func Hash(password, salt string) string {
+	args := []string{"passwd", "-6", "-salt", salt}
+	// -stdin hashes line by line
+	if strings.Contains(password, "\n") {
+		out, _ := sh.C("openssl", append(args, password)...).Out()
+		return out
+	}
+	out, _ := sh.C("openssl", append(args, "-stdin")...).Stdin(password + "\n").Out()
+	return out
 }

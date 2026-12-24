@@ -127,7 +127,7 @@ func stdoutIsTerminal() bool {
 	return e == 0
 }
 
-// awkNum is how awk reads a string as a number, the leading numeric part or 0
+// awkNum is the leading number of a string, or 0
 func awkNum(s string) float64 {
 	m := regexp.MustCompile(`^\s*[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?`).FindString(s)
 	if m == "" {
@@ -155,7 +155,7 @@ func padL(s string, n int) string {
 	return strings.Repeat(" ", n-len(s)) + s
 }
 
-// envName is `tr 'a-z.-' 'A-Z__'`
+// envName is the service's name in .env, upper case with _ for . and -
 func envName(s string) string {
 	return strings.Map(func(r rune) rune {
 		switch {
@@ -168,7 +168,7 @@ func envName(s string) string {
 	}, s)
 }
 
-// median is the bash helper: drops the warm-up line, sorts, takes the middle, the code is the one of the slowest run
+// median drops the warm-up line, sorts and takes the middle, the code is the one of the slowest run
 func median(lines []string) (string, string) {
 	if len(lines) > 0 {
 		lines = lines[1:]
@@ -213,7 +213,7 @@ func median(lines []string) (string, string) {
 	return fmt.Sprintf("%.1f", m), rows[n-1].code
 }
 
-// printfB is the %b of bash printf, backslash escapes in the argument
+// printfB expands backslash escapes
 func printfB(s string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -260,7 +260,7 @@ func printfB(s string) string {
 	return b.String()
 }
 
-// grepCount is `... | grep -c pat`
+// grepCount is the number of lines matching pat
 func grepCount(s, pat string) int {
 	n := 0
 	for _, l := range strings.Split(s, "\n") {

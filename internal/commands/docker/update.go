@@ -34,7 +34,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -48,6 +47,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/podman"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -72,14 +72,14 @@ const (
 )
 
 var (
-	updHeader   = regexp.MustCompile(`^  [A-Za-z0-9._-]+:[ \t\n\v\f\r]*$`)
-	updImageKey = regexp.MustCompile(`^    image:[ \t\n\v\f\r]`)
-	updNameKey  = regexp.MustCompile(`^    container_name:[ \t\n\v\f\r]`)
-	updAwkVal   = regexp.MustCompile(`^[^:]*:[ \t\n\v\f\r]*`)
-	updVarDef   = regexp.MustCompile(`\$\{[A-Za-z0-9_]+:-([^}]*)\}`)
-	updPHPVer   = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+`)
-	updWebRe    = regexp.MustCompile(`nginx|openresty|apache|litespeed`)
-	updAnswerRe = regexp.MustCompile(`^[Yy]$`)
+	updHeader   = rx.New(`^  [A-Za-z0-9._-]+:[ \t\n\v\f\r]*$`)
+	updImageKey = rx.New(`^    image:[ \t\n\v\f\r]`)
+	updNameKey  = rx.New(`^    container_name:[ \t\n\v\f\r]`)
+	updAwkVal   = rx.New(`^[^:]*:[ \t\n\v\f\r]*`)
+	updVarDef   = rx.New(`\$\{[A-Za-z0-9_]+:-([^}]*)\}`)
+	updPHPVer   = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+`)
+	updWebRe    = rx.New(`nginx|openresty|apache|litespeed`)
+	updAnswerRe = rx.New(`^[Yy]$`)
 )
 
 func updUsage() int {
@@ -539,7 +539,7 @@ func update(args []string) int {
 		fmt.Println("No compose-managed images found.")
 		return 0
 	} else {
-		// TARGETS is filled while walking ALL_IMAGES, so bash's order is the walk of a walk
+		// the order is a walk of a walk, the images were always printed that way
 		targets = bashAssocOrder(bashAssocOrder(u.allOrder))
 	}
 
@@ -867,8 +867,7 @@ func updParseServices(out string) map[string]string {
 	return m
 }
 
-// adds the services of containers that are gone after the rm to the dependents found before it. One container with a damaged layer makes
-// podman inspect of all of them fail, then no dependents are found but rm --depend still removes the webserver and nothing started it again
+// podman inspect of all of them fails when one has a damaged layer, so the services gone after the rm are added too
 func updAddRemoved(dependents, svc, cname string, before, after map[string]string) string {
 	have := map[string]bool{svc: true}
 	names := strings.Fields(dependents)

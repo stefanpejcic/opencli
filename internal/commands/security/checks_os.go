@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/livepatch"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -114,7 +115,7 @@ func eolFor(product, cycle string) eolInfo {
 }
 
 // verCmp compares kernel versions number by number, 6.12.0-55 sorts after 6.12.0-9
-var verPartRe = regexp.MustCompile(`\d+|[^\d]+`)
+var verPartRe = rx.New(`\d+|[^\d]+`)
 
 func verCmp(a, b string) int {
 	x, y := verPartRe.FindAllString(a, -1), verPartRe.FindAllString(b, -1)

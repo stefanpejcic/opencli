@@ -32,7 +32,6 @@ package user
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +44,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/reseller"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -75,7 +75,7 @@ type cpCtx struct {
 	slice       string
 }
 
-var cpDigits = regexp.MustCompile(`^[0-9]+$`)
+var cpDigits = rx.New(`^[0-9]+$`)
 
 // [[ "$v" -eq 0 ]], a non integer is an arithmetic error and counts as false
 func cpIsZero(v string) bool {
@@ -87,7 +87,6 @@ func cpIsZero(v string) bool {
 	return err == nil && n == 0
 }
 
-// echo "$v * 100" | bc
 func cpBcTimes100(v string) string {
 	intPart, frac, _ := strings.Cut(v, ".")
 	digits := intPart + frac

@@ -48,6 +48,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -146,11 +147,14 @@ func updatePlugins() bool {
 func listPlugins() {
 	fmt.Printf("%-14s %-10s %s\n", "PLUGIN", "STATUS", "DOMAINS")
 	confs, _ := filepath.Glob(domainsDir + "/*.conf")
+	for i, c := range confs {
+		confs[i] = conf.Read(c)
+	}
 	for _, name := range crsPlugins {
 		needle := "/" + name + "-rule-exclusions-plugin/plugins/"
 		count := 0
 		for _, c := range confs {
-			if strings.Contains(conf.Read(c), needle) {
+			if strings.Contains(c, needle) {
 				count++
 			}
 		}
@@ -163,9 +167,9 @@ func listPlugins() {
 }
 
 var (
-	paranoiaRe  = regexp.MustCompile(`blocking_paranoia_level=([0-9]+)`)
-	thresholdRe = regexp.MustCompile(`inbound_anomaly_score_threshold=([0-9]+)`)
-	profileRe   = regexp.MustCompile(`/([a-z0-9]+)-rule-exclusions-plugin/plugins/`)
+	paranoiaRe  = rx.New(`blocking_paranoia_level=([0-9]+)`)
+	thresholdRe = rx.New(`inbound_anomaly_score_threshold=([0-9]+)`)
+	profileRe   = rx.New(`/([a-z0-9]+)-rule-exclusions-plugin/plugins/`)
 )
 
 // profiles is grep -oP '/\K[a-z0-9]+(?=-rule-exclusions-plugin/plugins/)', the lookahead part isn't consumed
@@ -198,7 +202,7 @@ func listDomainPlugins(domain string) {
 		if !strings.Contains(l, "id:10100,") {
 			continue
 		}
-		key := strings.Join(grepO([]string{l}, paranoiaRe), "\n") + "/" + strings.Join(grepO([]string{l}, thresholdRe), "\n")
+		key := strings.Join(grepO([]string{l}, paranoiaRe.Get()), "\n") + "/" + strings.Join(grepO([]string{l}, thresholdRe.Get()), "\n")
 		switch key {
 		case "1/10":
 			level = "compatibility"
@@ -408,7 +412,7 @@ func stdinIsTerminal() bool {
 }
 
 var (
-	activeRe = regexp.MustCompile(`SecRuleEngine (On|DetectionOnly)`)
+	activeRe = rx.New(`SecRuleEngine (On|DetectionOnly)`)
 )
 
 func disable(flag string) {

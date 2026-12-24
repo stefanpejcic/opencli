@@ -35,7 +35,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +44,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -59,7 +59,7 @@ func humanDuration(s int64) string {
 	return fmt.Sprintf("%dh %dm", s/3600, s%3600/60)
 }
 
-// readValues parses every json value in a file, like jq -s does
+// readValues parses every json value in a file
 func readValues(file string) ([]any, bool) {
 	d := json.NewDecoder(strings.NewReader(readStr(file)))
 	var out []any
@@ -81,7 +81,7 @@ func readStr(f string) string { b, _ := os.ReadFile(f); return string(b) }
 
 func get(o *ojson.Object, k string) any { v, _ := o.Get(k); return v }
 
-// alt is jq's `.k // def`
+// alt is def for null and false
 func alt(o *ojson.Object, k string, def any) any {
 	v := get(o, k)
 	if v == nil || v == false {
@@ -100,7 +100,7 @@ func num(v any) float64 {
 	return f
 }
 
-// jq sort order for the group_by key
+// sort order for the group_by key
 func rank(v any) int {
 	switch v.(type) {
 	case nil:
@@ -194,7 +194,7 @@ func strList(v any) []string {
 	return out
 }
 
-var ctxRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+var ctxRe = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // emails the account owner when a finished scan of their home found malware, path is /home/<context>/...
 func notifyUser(ctx string, malicious int64, files []string) {
@@ -228,7 +228,9 @@ func notifyUser(ctx string, malicious int64, files []string) {
 	}
 }
 
-var homeRe = regexp.MustCompile(`^/home/([^/]+)`)
+var homeRe = rx.New(`^/home/([^/]+)`)
+
+var homeUserRe = rx.New(`^/home/([^/]+)/`)
 
 // opencli imunify notify
 func notify() {
@@ -329,7 +331,7 @@ func notify() {
 					var ctxs []string
 					seen := map[string]bool{}
 					for _, f := range mal {
-						if m := regexp.MustCompile(`^/home/([^/]+)/`).FindStringSubmatch(f); m != nil && !seen[m[1]] {
+						if m := homeUserRe.FindStringSubmatch(f); m != nil && !seen[m[1]] {
 							seen[m[1]] = true
 							ctxs = append(ctxs, m[1])
 						}

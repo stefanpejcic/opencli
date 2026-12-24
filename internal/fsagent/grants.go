@@ -3,7 +3,6 @@ package fsagent
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -12,6 +11,7 @@ import (
 
 	"opencli/internal/grant"
 	"opencli/internal/owner"
+	"opencli/internal/rx"
 )
 
 // ErrNoGrant answers a request for an account nobody logged in to, the panel sends the grant it holds and asks again
@@ -208,7 +208,7 @@ func panelDomains() []string {
 var caddyfile = "/etc/openpanel/caddy/Caddyfile"
 
 // siteLine is "example.net {" at the start of a line, not one with a scheme or a directive in a block
-var siteLine = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)(?::[0-9]+)?\s*\{`)
+var siteLine = rx.New(`^([a-z0-9][a-z0-9.-]*\.[a-z0-9-]+)(?::[0-9]+)?\s*\{`)
 
 const (
 	coreUsersDir  = "/etc/openpanel/openpanel/core/users"
@@ -229,9 +229,9 @@ var (
 	domainDirs     = []string{"/var/mail", "/var/log/caddy/domlogs"}
 	domainFileDirs = []string{"/etc/openpanel/caddy/domains", "/etc/openpanel/caddy/suspended_domains", "/etc/bind/zones/backups", "/etc/bind/zones", "/var/log/caddy/coraza_waf"}
 	// example.com.conf, example.com.zone.20261117091147, example.com.log.2.gz
-	domainSuffix = regexp.MustCompile(`\.(conf|zone|json|log)(\.|$)`)
+	domainSuffix = rx.New(`\.(conf|zone|json|log)(\.|$)`)
 	// wafSharedLog and its rotated copies hold every domain's entries
-	wafSharedLog = regexp.MustCompile(`^/var/log/caddy/coraza_waf/all\.log(\.[0-9]+(\.gz)?)?$`)
+	wafSharedLog = rx.New(`^/var/log/caddy/coraza_waf/all\.log(\.[0-9]+(\.gz)?)?$`)
 )
 
 func under(c, dir string) bool { return c == dir || strings.HasPrefix(c, dir+"/") }

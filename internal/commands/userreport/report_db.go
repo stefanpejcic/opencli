@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -67,6 +68,8 @@ func remoteState(m string) string {
 	return "on, port " + awkNFm1(m)
 }
 
+var portSuffixRe = rx.New(`:[0-9]+$`)
+
 // remoteConns lists the client ips with established connections to a host port
 func remoteConns(port string) string {
 	if !reDigits.MatchString(port) {
@@ -78,7 +81,7 @@ func remoteConns(port string) string {
 		f := strings.Fields(l)
 		ip := ""
 		if len(f) >= 4 {
-			ip = regexp.MustCompile(`:[0-9]+$`).ReplaceAllString(f[3], "")
+			ip = portSuffixRe.ReplaceAllString(f[3], "")
 		}
 		ips = append(ips, ip)
 	}
@@ -340,9 +343,9 @@ func secDatabases(s *sec) {
 }
 
 var (
-	dbErrRe   = regexp.MustCompile(`(?i)\[ERROR\]|FATAL|PANIC|"s":"E"`)
-	dbFatalRe = regexp.MustCompile(`(?i)FATAL|PANIC|crash|corrupt`)
-	dbStrip   = []*regexp.Regexp{regexp.MustCompile(`^[0-9-]+[ T][0-9:.+Z-]+ +`), regexp.MustCompile(`^[0-9]+ `), regexp.MustCompile(`^[A-Z]{3,4} \[[0-9]+\] `)}
+	dbErrRe   = rx.New(`(?i)\[ERROR\]|FATAL|PANIC|"s":"E"`)
+	dbFatalRe = rx.New(`(?i)FATAL|PANIC|crash|corrupt`)
+	dbStrip   = []*rx.Regexp{rx.New(`^[0-9-]+[ T][0-9:.+Z-]+ +`), rx.New(`^[0-9]+ `), rx.New(`^[A-Z]{3,4} \[[0-9]+\] `)}
 )
 
 // logErrors lists error lines of a database container in the last 24h, most common first
@@ -356,7 +359,7 @@ func (s *sec) logErrors(name string) {
 	var st []string
 	for _, l := range errs {
 		for _, re := range dbStrip {
-			l = sedFirst(re, l, "")
+			l = sedFirst(re.Get(), l, "")
 		}
 		st = append(st, l)
 	}
@@ -433,14 +436,16 @@ func grepOP(re *regexp.Regexp, s string) string {
 }
 
 var (
-	usedMemRe = regexp.MustCompile(`^used_memory_human:(.*)`)
-	maxMemRe  = regexp.MustCompile(`^maxmemory_human:(.*)`)
-	evictedRe = regexp.MustCompile(`^evicted_keys:(.*)`)
-	dbKeysRe  = regexp.MustCompile(`^db\d+:keys=(\d+)`)
-	mcBytes   = regexp.MustCompile(`STAT bytes (\d+)`)
-	mcLimit   = regexp.MustCompile(`STAT limit_maxbytes (\d+)`)
-	mcItems   = regexp.MustCompile(`STAT curr_items (\d+)`)
+	usedMemRe = rx.New(`^used_memory_human:(.*)`)
+	maxMemRe  = rx.New(`^maxmemory_human:(.*)`)
+	evictedRe = rx.New(`^evicted_keys:(.*)`)
+	dbKeysRe  = rx.New(`^db\d+:keys=(\d+)`)
+	mcBytes   = rx.New(`STAT bytes (\d+)`)
+	mcLimit   = rx.New(`STAT limit_maxbytes (\d+)`)
+	mcItems   = rx.New(`STAT curr_items (\d+)`)
 )
+
+var cacheDirRe = rx.New(`^(redis|valkey|memcached)/`)
 
 func secCache(s *sec) {
 	u, r := s.u, s.r
@@ -500,9 +505,9 @@ func secCache(s *sec) {
 		switch svc {
 		case "redis", "valkey":
 			inf := u.cacheinfo(svc).get()
-			used, max, evicted := grepOP(usedMemRe, inf), grepOP(maxMemRe, inf), grepOP(evictedRe, inf)
+			used, max, evicted := grepOP(usedMemRe.Get(), inf), grepOP(maxMemRe.Get(), inf), grepOP(evictedRe.Get(), inf)
 			keys := ""
-			if k := grepOP(dbKeysRe, inf); k != "" {
+			if k := grepOP(dbKeysRe.Get(), inf); k != "" {
 				var sum int64
 				for _, x := range strings.Split(k, "\n") {
 					sum += bashInt(x)
@@ -518,7 +523,7 @@ func secCache(s *sec) {
 			}
 		case "memcached":
 			st := u.cacheinfo("memcached").get()
-			details = humanBytes(grepOP(mcBytes, st)) + " of " + humanBytes(grepOP(mcLimit, st)) + ", " + grepOP(mcItems, st) + " items"
+			details = humanBytes(grepOP(mcBytes.Get(), st)) + " of " + humanBytes(grepOP(mcLimit.Get(), st)) + ", " + grepOP(mcItems.Get(), st) + " items"
 		default:
 			health := u.cacheinfo(svc).get()
 			cs := ""
@@ -551,7 +556,7 @@ func secCache(s *sec) {
 		var keep []string
 		for _, p := range socks {
 			rel := strings.TrimPrefix(p, dir+"/")
-			if regexp.MustCompile(`^(redis|valkey|memcached)/`).MatchString(rel) {
+			if cacheDirRe.MatchString(rel) {
 				keep = append(keep, rel)
 			}
 		}
@@ -562,12 +567,12 @@ func secCache(s *sec) {
 }
 
 var (
-	acctRe  = regexp.MustCompile(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[([0-9]+)%\].*`)
-	aliasRe = regexp.MustCompile(`^\* ([^ ]+) (.*)`)
-	sieveIf = regexp.MustCompile(`^\s*(if|elsif)\b`)
-	sieveNo = regexp.MustCompile(`^\s*if true \{ stop; \}\s*$`)
-	wmRe    = regexp.MustCompile(`roundcube|snappymail|sogo`)
-	numRe   = regexp.MustCompile(`^[0-9.]+$`)
+	acctRe  = rx.New(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[([0-9]+)%\].*`)
+	aliasRe = rx.New(`^\* ([^ ]+) (.*)`)
+	sieveIf = rx.New(`^\s*(if|elsif)\b`)
+	sieveNo = rx.New(`^\s*if true \{ stop; \}\s*$`)
+	wmRe    = rx.New(`roundcube|snappymail|sogo`)
+	numRe   = rx.New(`^[0-9.]+$`)
 )
 
 func hostnameF() string { return sh.C("hostname", "-f").NoErr().Str() }

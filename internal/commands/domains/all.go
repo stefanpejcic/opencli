@@ -31,11 +31,11 @@ package domains
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -47,7 +47,7 @@ func init() {
 	})
 }
 
-var digitRuns = regexp.MustCompile(`[0-9]+`)
+var digitRuns = rx.New(`[0-9]+`)
 
 func jsonQuote(s string) string { return strings.ReplaceAll(s, `"`, `\"`) }
 
@@ -75,11 +75,6 @@ func all(args []string) int {
 	if inclPHP {
 		fields += ", php_version"
 	}
-	if dbOut("SELECT "+fields+" FROM domains", 0) == "" {
-		fmt.Println("No domains found in the database.")
-		return 0
-	}
-
 	var query string
 	if jsonOut {
 		query = "\n            SELECT d.domain_url, d.docroot, d.php_version, u.username, u.server\n            FROM domains d\n            LEFT JOIN users u ON d.user_id = u.id\n        "

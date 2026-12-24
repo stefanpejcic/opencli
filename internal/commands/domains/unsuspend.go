@@ -32,11 +32,11 @@ package domains
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -49,7 +49,7 @@ func init() {
 	})
 }
 
-var suspendedByAdminRe = regexp.MustCompile(`(?m)^# suspended_by: admin`)
+var suspendedByAdminRe = rx.New(`(?m)^# suspended_by: admin`)
 
 func unsuspend(args []string) int {
 	if len(args) < 1 || len(args) > 2 {

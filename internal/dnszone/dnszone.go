@@ -3,13 +3,14 @@ package dnszone
 
 import (
 	"net"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"opencli/internal/rx"
 )
 
-var serialRe = regexp.MustCompile(`(\d{10})(\s*;\s*Serial number)`)
+var serialRe = rx.New(`(\d{10})(\s*;\s*Serial number)`)
 
 // BumpSerial raises the "; Serial number" of a zone to today's date with counter 01, or by one when it is already that high, so it never goes back
 func BumpSerial(zone string, now time.Time) string {
@@ -77,7 +78,7 @@ func parens(l string) int {
 	return n
 }
 
-var ttlRe = regexp.MustCompile(`^(?i)(\d+[smhdw]?)+$`)
+var ttlRe = rx.New(`^(?i)(\d+[smhdw]?)+$`)
 
 func fullName(owner, origin string) string {
 	owner = strings.ToLower(owner)

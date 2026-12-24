@@ -34,11 +34,11 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 )
@@ -58,10 +58,10 @@ const (
 )
 
 var (
-	secRuleName   = regexp.MustCompile(`^\(([a-z0-9_]+)`)
-	secImportDel  = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+wp_manager_[a-z0-9_]+$`)
-	secImportList = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+wp_manager_[a-z0-9_]+[[:space:]]*$`)
-	secMarker     = regexp.MustCompile(`^[[:space:]]*# modsecurity`)
+	secRuleName   = rx.New(`^\(([a-z0-9_]+)`)
+	secImportDel  = rx.New(`^[[:space:]]*import[[:space:]]+wp_manager_[a-z0-9_]+$`)
+	secImportList = rx.New(`^[[:space:]]*import[[:space:]]+wp_manager_[a-z0-9_]+[[:space:]]*$`)
+	secMarker     = rx.New(`^[[:space:]]*# modsecurity`)
 )
 
 func secUsage() int {

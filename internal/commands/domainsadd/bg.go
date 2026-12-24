@@ -36,7 +36,7 @@ import (
 	"opencli/internal/podman"
 )
 
-// hidden helper, the bash scripts detached these steps with nohup so they outlive the command
+// hidden helper, these steps are detached so they outlive the command
 func init() {
 	cli.Register(&cli.Command{
 		Name:   "domains-add-bg",

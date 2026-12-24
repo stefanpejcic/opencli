@@ -31,12 +31,12 @@ package general
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 )
 
 func init() {
@@ -49,9 +49,9 @@ func init() {
 }
 
 var (
-	proxyPathRe  = regexp.MustCompile(`/([^*]*)\*`)
-	proxySubRe   = regexp.MustCompile(`(@openpanel path /)[^*]*\*`)
-	proxyValidRe = regexp.MustCompile(`^(/?[a-zA-Z0-9_-]+)$`)
+	proxyPathRe  = rx.New(`/([^*]*)\*`)
+	proxySubRe   = rx.New(`(@openpanel path /)[^*]*\*`)
+	proxyValidRe = rx.New(`^(/?[a-zA-Z0-9_-]+)$`)
 )
 
 func proxyCurrent() string {

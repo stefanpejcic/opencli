@@ -40,6 +40,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -56,14 +57,12 @@ func init() {
 const (
 	wmProxyFile = "/etc/openpanel/caddy/redirects.conf"
 	wmDomainDir = "/etc/openpanel/caddy/domains/"
-	wmPort      = "8080"
 )
 
 var (
-	wmDomainRe = regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$`)
-	wmIPRe     = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
-	wmRedirRe  = regexp.MustCompile(`^redir @webmail https?://[^ ]+`)
-	wmTCPRe    = regexp.MustCompile(`TCP_IN = "(.*)"`)
+	wmDomainRe = rx.New(`^([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$`)
+	wmIPRe     = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
+	wmRedirRe  = rx.New(`^redir @webmail https?://[^ ]+`)
 )
 
 func wmUsage() {
@@ -83,7 +82,6 @@ func webmail(args []string) int {
 		wmUsage()
 	}
 	debug := false
-	// todo: 8080 should be disabled and instead allow domain proxy only
 	requireEnterprise(msgUnlimited, 1)
 
 	for len(args) > 0 {
@@ -139,53 +137,13 @@ func webmail(args []string) int {
 		return 0
 	}
 	fmt.Println(domain)
-
-	if debug {
-		fmt.Println("")
-		fmt.Println("----------------- OPENING PORT 8080 ON FIREWALL ------------------")
-	}
-	if sh.Has("csf") {
-		wmOpenCSF(wmPort, debug)
-	} else if debug {
-		fmt.Println("Warning: CSF is not installed. In order for Webmail to work, make sure port 8080 is opened on external firewall..")
-	}
 	return 0
-}
-
-func wmOpenCSF(port string, debug bool) {
-	const csf = "/etc/csf/csf.conf"
-	b, err := os.ReadFile(csf)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "grep: %s: No such file or directory\n", csf)
-	}
-	opened := regexp.MustCompile(`TCP_IN = .*` + port).MatchString(string(b))
-	if opened {
-		if debug {
-			fmt.Printf("Port %s is already open in CSF.\n", port)
-		}
-		return
-	}
-	if debug {
-		fmt.Println("")
-		fmt.Println("Opening port on Sentinel Firewall")
-		fmt.Println("")
-	}
-	if err != nil {
-		if debug {
-			fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", csf)
-		}
-	} else {
-		conf.WriteFileKeep(csf, wmTCPRe.ReplaceAllString(string(b), `TCP_IN = "${1},`+port+`"`), false)
-	}
-	if debug {
-		fmt.Println("")
-	}
 }
 
 func wmUpdate(newDomain string, debug bool) {
 	os.MkdirAll(wmDomainDir, 0o755)
 	if !wmDomainRe.MatchString(newDomain) {
-		// log_error is not defined in the bash script
+		// kept as is, this is the error the command always printed here
 		fmt.Fprintln(os.Stderr, "/usr/local/opencli/email/webmail.sh: line 89: log_error: command not found")
 		wmUsage()
 	}
@@ -259,10 +217,12 @@ func wmUpdate(newDomain string, debug bool) {
 	}
 	fmt.Printf("Webmail domain updated to %s://%s\n", proto, newDomain)
 	podman.CaddyReload()
+	// closes http://IP:8080 once the domain works
+	sh.Opencli("domain-bg", "webmail-port").Quiet().Background()
 	cli.Exit(0)
 }
 
-// wmCaddyBlock is sed '/# START WEBMAIL DOMAIN #/,/# END WEBMAIL DOMAIN #/c\...'
+// wmCaddyBlock replaces what's between the WEBMAIL DOMAIN markers, markers included
 func wmCaddyBlock(cf, domain string) string {
 	repl := "# START WEBMAIL DOMAIN #\n" + domain + " {\n    reverse_proxy localhost:8080\n}\n# END WEBMAIL DOMAIN #\n"
 	var out strings.Builder

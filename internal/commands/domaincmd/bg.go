@@ -38,7 +38,7 @@ import (
 	wm "opencli/internal/webmail"
 )
 
-// the bash script detached these steps with nohup so they outlive the command
+// these steps are detached so they outlive the command
 func bgRun(args []string) int {
 	switch cli.Arg(args, 0) {
 	case "cert-wait":
@@ -56,6 +56,8 @@ func bgRun(args []string) int {
 			pmaCertWait = 0
 		}
 		return syncPMAPort()
+	case "webmail-port":
+		return syncWebmailPort(cli.Arg(args, 1) == "--no-wait")
 	case "mail-restart":
 		dir := "/usr/local/mail/openmail/"
 		if conf.IsDir(dir) && sh.C("podman-compose", "down").Dir(dir).OK() {

@@ -35,6 +35,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"opencli/internal/rx"
 )
 
 // trEvent is one step of a message, Code is accepted, filtered, delivered, queued, failed, rejected or blocked
@@ -99,19 +101,19 @@ func newTrParser() *trParser {
 }
 
 var (
-	trLineRe    = regexp.MustCompile(`^(\S+) \S+ ([^\s\[:]+)(?:\[(\d+)\])?: (.*)$`)
-	trQidRe     = regexp.MustCompile(`^([0-9A-Za-z]{6,25}): (.*)$`)
-	trClientRe  = regexp.MustCompile(`^client=([^\[]*)\[([^\]]*)\]`)
-	trSaslRe    = regexp.MustCompile(`sasl_username=<?([^\s,>]+)`)
-	trToRe      = regexp.MustCompile(`^to=<([^>]*)>, (?:orig_to=<([^>]*)>, )?relay=([^,]*), .*?dsn=([0-9.]+), status=(\w+) \((.*)\)$`)
-	trFromRe    = regexp.MustCompile(`^from=<([^>]*)>, (?:size=(\d+)|status=(\w+))`)
-	trQueuedRe  = regexp.MustCompile(`queued as ([0-9A-Za-z]{6,25})`)
-	trRejectRe  = regexp.MustCompile(`^(?:milter-)?reject: \S+ from ([^\[]*)\[([^\]]*)\](?::\d+)?: (.*); from=<([^>]*)>,? to=<([^>]*)>(.*)$`)
-	trAmavisRe  = regexp.MustCompile(`(Passed|Blocked) ([A-Z][A-Z-]*).*?Queue-ID: ([0-9A-Za-z]+)`)
-	trSieveRe   = regexp.MustCompile(`^(?:lmtp|lda)\(([^)]+)\).*?sieve: msgid=(\S+): (.*)$`)
-	trMailboxRe = regexp.MustCompile(`stored mail into mailbox '(.*)'`)
-	trSRSRe     = regexp.MustCompile(`(?i)^SRS0[=+-][^=]+=[^=]+=([^=]+)=(.+)@[^@]+$`)
-	trDSNRe     = regexp.MustCompile(`\b([245]\.\d{1,3}\.\d{1,3})\b`)
+	trLineRe    = rx.New(`^(\S+) \S+ ([^\s\[:]+)(?:\[(\d+)\])?: (.*)$`)
+	trQidRe     = rx.New(`^([0-9A-Za-z]{6,25}): (.*)$`)
+	trClientRe  = rx.New(`^client=([^\[]*)\[([^\]]*)\]`)
+	trSaslRe    = rx.New(`sasl_username=<?([^\s,>]+)`)
+	trToRe      = rx.New(`^to=<([^>]*)>, (?:orig_to=<([^>]*)>, )?relay=([^,]*), .*?dsn=([0-9.]+), status=(\w+) \((.*)\)$`)
+	trFromRe    = rx.New(`^from=<([^>]*)>, (?:size=(\d+)|status=(\w+))`)
+	trQueuedRe  = rx.New(`queued as ([0-9A-Za-z]{6,25})`)
+	trRejectRe  = rx.New(`^(?:milter-)?reject: \S+ from ([^\[]*)\[([^\]]*)\](?::\d+)?: (.*); from=<([^>]*)>,? to=<([^>]*)>(.*)$`)
+	trAmavisRe  = rx.New(`(Passed|Blocked) ([A-Z][A-Z-]*).*?Queue-ID: ([0-9A-Za-z]+)`)
+	trSieveRe   = rx.New(`^(?:lmtp|lda)\(([^)]+)\).*?sieve: msgid=(\S+): (.*)$`)
+	trMailboxRe = rx.New(`stored mail into mailbox '(.*)'`)
+	trSRSRe     = rx.New(`(?i)^SRS0[=+-][^=]+=[^=]+=([^=]+)=(.+)@[^@]+$`)
+	trDSNRe     = rx.New(`\b([245]\.\d{1,3}\.\d{1,3})\b`)
 )
 
 // trUnSRS gives back the sender postsrsd rewrote

@@ -33,9 +33,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"opencli/internal/cli"
@@ -43,6 +43,7 @@ import (
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -57,7 +58,7 @@ func init() {
 
 const quotaNotifyPercent = 90
 
-var usageLineRe = regexp.MustCompile(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[([0-9]+)%\].*`)
+var usageLineRe = rx.New(`^\* ([^ ]+) \( ([^ ]+) / ([^ ]+) \) \[([0-9]+)%\].*`)
 
 func usageHelp() {
 	fmt.Println("Usage: opencli email-usage <USERNAME|--all>")
@@ -171,7 +172,7 @@ func usageNotify(username, file string) {
 			continue
 		}
 		items = append(items, ojson.New().Set("title", email).Set("used", used).Set("total", quota).Set("percent", pct).Set("limit", quotaNotifyPercent))
-		if f, err := os.OpenFile(flag, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		if f, err := os.OpenFile(flag, os.O_CREATE|os.O_WRONLY|syscall.O_NOFOLLOW, 0o644); err == nil {
 			f.Close()
 		} else {
 			os.Chtimes(flag, time.Now(), time.Now())

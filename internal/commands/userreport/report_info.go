@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -312,7 +313,7 @@ func infoOpenpanel(s *sec) {
 	}
 }
 
-var hostPortRe = regexp.MustCompile(`:[0-9]+(-[0-9]+)?->`)
+var hostPortRe = rx.New(`:[0-9]+(-[0-9]+)?->`)
 
 func infoContainers(s *sec) {
 	s.subsection("SYSTEM CONTAINERS")
@@ -503,8 +504,8 @@ func noSpace(s string) string {
 }
 
 var (
-	htmlTagRe = regexp.MustCompile(`<[^>]*>`)
-	spaceRun  = regexp.MustCompile(`[ \t\n\r\v\f]+`)
+	htmlTagRe = rx.New(`<[^>]*>`)
+	spaceRun  = rx.New(`[ \t\n\r\v\f]+`)
 )
 
 func secAccount(s *sec) {
@@ -629,7 +630,7 @@ func secAccount(s *sec) {
 	}
 }
 
-// jqLength is jq 'length'
+// jqLength is the number of items
 func jqLength(v any) string {
 	switch t := v.(type) {
 	case []any:

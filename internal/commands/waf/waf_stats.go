@@ -38,9 +38,10 @@ import (
 	"strings"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
-// uniqC is `sort | uniq -c`
+// uniqC counts how often every line shows up
 func uniqC(items []string) []string {
 	sort.Strings(items)
 	var out []string
@@ -110,10 +111,10 @@ func containsFold(lines []string, needle string) []string {
 }
 
 var (
-	hourlyRe  = regexp.MustCompile(`\[([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2})`)
-	ipRe      = regexp.MustCompile(`\[.*\] \S+ ([\d.]+)`)
-	requestRe = regexp.MustCompile(`^((?:GET|POST|HEAD|PUT|DELETE|OPTIONS) .+)`)
-	pathRe    = regexp.MustCompile(`GET\s+(\S+)`)
+	hourlyRe  = rx.New(`\[([0-9]{4}/[0-9]{2}/[0-9]{2} [0-9]{2})`)
+	ipRe      = rx.New(`\[.*\] \S+ ([\d.]+)`)
+	requestRe = rx.New(`^((?:GET|POST|HEAD|PUT|DELETE|OPTIONS) .+)`)
+	pathRe    = rx.New(`GET\s+(\S+)`)
 )
 
 func printLines(lines []string) {
@@ -142,13 +143,13 @@ func stats(mode string) {
 		}
 		printLines(head(sortNR(uniqC(vals))))
 	case "hourly":
-		printLines(uniqC(grepO(lines, hourlyRe)))
+		printLines(uniqC(grepO(lines, hourlyRe.Get())))
 	case "ip":
-		printLines(head(sortNR(uniqC(grepO(lines, ipRe)))))
+		printLines(head(sortNR(uniqC(grepO(lines, ipRe.Get())))))
 	case "request":
-		printLines(head(sortNR(uniqC(grepO(lines, requestRe)))))
+		printLines(head(sortNR(uniqC(grepO(lines, requestRe.Get())))))
 	case "path":
-		printLines(head(sortNR(uniqC(grepO(lines, pathRe)))))
+		printLines(head(sortNR(uniqC(grepO(lines, pathRe.Get())))))
 	default:
 		usage()
 	}
@@ -185,13 +186,13 @@ func sortU(items []string) []string {
 }
 
 var (
-	tagRe = regexp.MustCompile(`tag:\s*['"]([^'"]+)`)
-	idRe  = regexp.MustCompile(`id:([0-9]+)`)
+	tagRe = rx.New(`tag:\s*['"]([^'"]+)`)
+	idRe  = rx.New(`id:([0-9]+)`)
 )
 
 func listTags() {
 	var keep []string
-	for _, l := range grepRules(tagRe) {
+	for _, l := range grepRules(tagRe.Get()) {
 		if !strings.Contains(l, "OWASP_CRS") {
 			keep = append(keep, l)
 		}
@@ -200,10 +201,10 @@ func listTags() {
 }
 
 func listIDs() {
-	printLines(sortU(grepRules(idRe)))
+	printLines(sortU(grepRules(idRe.Get())))
 }
 
-var recordRe = regexp.MustCompile(`^--.*-B--$`)
+var recordRe = rx.New(`^--.*-B--$`)
 
 func count() {
 	if !conf.IsFile(auditLog) {

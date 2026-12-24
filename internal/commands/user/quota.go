@@ -105,13 +105,28 @@ type quotaPlan struct {
 	disk  string
 }
 
-func quotaPlanLimits(username string) (quotaPlan, bool) {
+// quotaAllPlans has "inodes_limit<tab>disk_limit" per username, so --all doesn't ask the database for every user
+func quotaAllPlans() map[string]string {
+	plans := map[string]string{}
+	out, _ := db.Cmd("SELECT u.username, p.inodes_limit, p.disk_limit FROM users u JOIN plans p ON u.plan_id = p.id", "-N", "-B").NoErr().Out()
+	for _, l := range strings.Split(out, "\n") {
+		if u, limits, ok := strings.Cut(l, "\t"); ok {
+			plans[u] = limits
+		}
+	}
+	return plans
+}
+
+// quotaPlanLimits takes the user's limits from plans, nil asks the database
+func quotaPlanLimits(username string, plans map[string]string) (quotaPlan, bool) {
 	if username == "" {
 		quotaLogErr("Username parameter is required")
 		return quotaPlan{}, false
 	}
-	q := "SELECT p.inodes_limit, p.disk_limit\n           FROM users u\n           JOIN plans p ON u.plan_id = p.id\n           WHERE u.username = '" + db.Escape(username) + "'"
-	res, _ := db.Cmd(q, "-N", "-B").NoErr().Out()
+	res := plans[username]
+	if plans == nil {
+		res, _ = db.Cmd("SELECT p.inodes_limit, p.disk_limit FROM users u JOIN plans p ON u.plan_id = p.id WHERE u.username = '"+db.Escape(username)+"'", "-N", "-B").NoErr().Out()
+	}
 	if res == "" {
 		quotaLogErr("No plan found for user: " + username)
 		return quotaPlan{}, false
@@ -131,9 +146,9 @@ func quotaPlanLimits(username string) (quotaPlan, bool) {
 	return p, true
 }
 
-func quotaProcessUser(username string) bool {
+func quotaProcessUser(username string, plans map[string]string) bool {
 	quotaLog("Processing user: " + username)
-	p, ok := quotaPlanLimits(username)
+	p, ok := quotaPlanLimits(username, plans)
 	if !ok {
 		return false
 	}
@@ -184,10 +199,11 @@ func quotaProcessAll() bool {
 	}
 	list := strings.Fields(users)
 	quotaLog(fmt.Sprintf("Found %d active users to process", len(list)))
+	plans := quotaAllPlans()
 	var failed []string
 	for i, u := range list {
 		fmt.Printf("Processing user: %s (%d/%d)\n", u, i+1, len(list))
-		if !quotaProcessUser(u) {
+		if !quotaProcessUser(u, plans) {
 			failed = append(failed, u)
 		}
 		fmt.Println("------------------------------")
@@ -200,7 +216,7 @@ func quotaProcessAll() bool {
 	return false
 }
 
-// awkNum is awk's string to number, the longest numeric prefix
+// awkNum is the longest numeric prefix
 func awkNum(s string) float64 {
 	m := regexp.MustCompile(`^[ \t]*[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?`).FindString(s)
 	f, _ := strconv.ParseFloat(strings.TrimSpace(m), 64)
@@ -246,7 +262,7 @@ func quotaGenerateReport() {
 	}
 	b.WriteString("\n  ]\n}\n")
 	os.WriteFile(tmp, []byte(b.String()), 0o644)
-	// pipefail plus set -e, a failing repquota stops the script before the mv
+	// a failing repquota ends the command before the old file is replaced
 	if repErr != nil {
 		cli.Exit(sh.Code(repErr))
 	}
@@ -384,7 +400,7 @@ func quotaNotify() {
 		mail.SendUser(o.user, subject, intro, "notify_disk_limit", usage, upgradePlan, upgradeText,
 			"To free up space, find the biggest folders on the Disk Usage and Inodes Explorer pages in OpenPanel, and delete old backups, logs and files you no longer need. If you need more space, ask your hosting provider for a bigger plan.")
 		sentinelBg("--action=user_quota", "--title="+title, "--message="+message, "--severity="+severity)
-		os.WriteFile(flag, []byte(level+"\n"), 0o644)
+		conf.WriteTmp(flag, []byte(level+"\n"), 0o644)
 	}
 	// users back under both thresholds get notified again the next time they cross one
 	flags, _ := filepath.Glob("/tmp/*_notify_disk_limit")
@@ -451,7 +467,7 @@ func quota(args []string) int {
 			quotaUsage()
 			return 1
 		}
-		if !quotaProcessUser(args[0]) {
+		if !quotaProcessUser(args[0], nil) {
 			exitCode = 1
 		}
 	}

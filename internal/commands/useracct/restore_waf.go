@@ -30,22 +30,22 @@
 package useracct
 
 import (
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 )
 
 var (
-	wafModeRe    = regexp.MustCompile(`^SecRuleEngine\s+(On|Off|DetectionOnly)$`)
-	wafLevelRe   = regexp.MustCompile(`^SecAction "id:10100,phase:1,pass,nolog,setvar:tx\.blocking_paranoia_level=[1-4],setvar:tx\.inbound_anomaly_score_threshold=[0-9]{1,4},setvar:tx\.outbound_anomaly_score_threshold=[0-9]{1,4}"$`)
-	wafProfileRe = regexp.MustCompile(`^Include\s+\S*/([a-z0-9]{1,32})-rule-exclusions-plugin/plugins/([a-z0-9]+)-rule-exclusions-(?:config|before|after)\.conf$`)
-	wafRuleIDRe  = regexp.MustCompile(`^[0-9]{1,10}$`)
-	wafTagRe     = regexp.MustCompile(`^[A-Za-z0-9._/:-]{1,128}$`)
+	wafModeRe    = rx.New(`^SecRuleEngine\s+(On|Off|DetectionOnly)$`)
+	wafLevelRe   = rx.New(`^SecAction "id:10100,phase:1,pass,nolog,setvar:tx\.blocking_paranoia_level=[1-4],setvar:tx\.inbound_anomaly_score_threshold=[0-9]{1,4},setvar:tx\.outbound_anomaly_score_threshold=[0-9]{1,4}"$`)
+	wafProfileRe = rx.New(`^Include\s+\S*/([a-z0-9]{1,32})-rule-exclusions-plugin/plugins/([a-z0-9]+)-rule-exclusions-(?:config|before|after)\.conf$`)
+	wafRuleIDRe  = rx.New(`^[0-9]{1,10}$`)
+	wafTagRe     = rx.New(`^[A-Za-z0-9._/:-]{1,128}$`)
 	// CRS rules that only add up the score, without them the WAF shows as on and blocks nothing, the panel refuses them too
-	wafScoringRe = regexp.MustCompile(`^(?:949|959|980)`)
+	wafScoringRe = rx.New(`^(?:949|959|980)`)
 
 	wafPluginsDir = "/etc/openpanel/caddy/coreruleset-plugins/"
 )

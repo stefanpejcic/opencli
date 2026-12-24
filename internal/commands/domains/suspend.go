@@ -32,11 +32,11 @@ package domains
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -50,14 +50,14 @@ func init() {
 }
 
 var (
-	domainNameRe    = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
-	templateNameRe  = regexp.MustCompile(`^[a-z0-9_-]+$`)
-	templateTitleRe = regexp.MustCompile(`^<!-- name: (.*) -->$`)
-	suspendedRe     = regexp.MustCompile(`(?m)^# suspended_by:|suspended_domain\.html`)
-	suspUserRe      = regexp.MustCompile(`suspended_user.html`)
+	domainNameRe    = rx.New(`^[A-Za-z0-9.-]+$`)
+	templateNameRe  = rx.New(`^[a-z0-9_-]+$`)
+	templateTitleRe = rx.New(`^<!-- name: (.*) -->$`)
+	suspendedRe     = rx.New(`(?m)^# suspended_by:|suspended_domain\.html`)
+	suspUserRe      = rx.New(`suspended_user.html`)
 )
 
-// trCntrl is tr -d '[:cntrl:]'
+// trCntrl drops control characters
 func trCntrl(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 32 || r == 127 {

@@ -35,6 +35,7 @@ import (
 	"strings"
 
 	"opencli/internal/cli"
+	"opencli/internal/conf"
 )
 
 func init() {
@@ -67,7 +68,7 @@ func password(args []string) int {
 
 	hashed := hashPassword(newPass, false)
 	if ftpExec("usermod", "-p", hashed, username).Run() == nil {
-		// awk rewrite of the second field for this user
+		// new hash in the second field of this user's line
 		b, _ := os.ReadFile(list)
 		var out strings.Builder
 		for _, l := range splitLines(string(b)) {
@@ -81,8 +82,8 @@ func password(args []string) int {
 			}
 			out.WriteString(l + "\n")
 		}
-		tmp := "/tmp/" + ctx + ".ftp_users.list.tmp"
-		if os.WriteFile(tmp, []byte(out.String()), 0o644) == nil {
+		tmp := list + ".tmp"
+		if conf.WriteTmp(tmp, []byte(out.String()), 0o644) == nil {
 			if os.Rename(tmp, list) != nil {
 				os.WriteFile(list, []byte(out.String()), 0o644)
 				os.Remove(tmp)
@@ -99,12 +100,12 @@ func password(args []string) int {
 		fmt.Println("")
 		fmt.Println("Run the command manually to check for errors.")
 	} else {
-		fmt.Printf("ERROR: Failed to update FTP user password. To debug run this command on terminal: opencli ftp-password %s %s %s --debug\n", username, newPass, opUser)
+		fmt.Printf("ERROR: Failed to update FTP user password. To debug run this command on terminal: opencli ftp-password %s <new_password> %s --debug\n", username, opUser)
 	}
 	return 1
 }
 
-// splitLines is awk's record split, the final newline doesn't make an extra empty record
+// splitLines splits into lines, the final newline doesn't make an extra empty one
 func splitLines(s string) []string {
 	if s == "" {
 		return nil

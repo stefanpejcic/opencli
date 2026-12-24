@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/requirement"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -109,7 +110,7 @@ func uniqC(ls []string) [][2]string {
 	return out
 }
 
-// domlogs whose last 200 lines mention ip, like the timeout 1s tail | grep -qwF loop
+// domlogs whose last 200 lines mention ip
 func domainsHit(ip string) string {
 	var files []string
 	filepath.Walk("/var/log/caddy/domlogs", func(p string, info os.FileInfo, err error) error {
@@ -137,6 +138,8 @@ func domainsHit(ip string) string {
 	sort.Strings(doms)
 	return strings.Join(doms, ",")
 }
+
+var v6PortRe = rx.New(`\]:[0-9]+$`)
 
 func (r *run) checkHTTPSTraffic() {
 	if optAttack == "no" {
@@ -191,9 +194,9 @@ func (r *run) checkHTTPSTraffic() {
 		peer := field(l, 5)
 		if peerV6.MatchString(peer) {
 			peer = strings.TrimPrefix(peer, "[")
-			peer = regexp.MustCompile(`\]:[0-9]+$`).ReplaceAllString(peer, "")
+			peer = v6PortRe.ReplaceAllString(peer, "")
 		} else {
-			peer = regexp.MustCompile(`:[0-9]+$`).ReplaceAllString(peer, "")
+			peer = portSuffixRe.ReplaceAllString(peer, "")
 		}
 		peer = strings.TrimPrefix(peer, "::ffff:")
 		est = append(est, port+" "+peer)
@@ -438,7 +441,7 @@ func generateCrashlogReport() string {
 	return report
 }
 
-var domainRe = regexp.MustCompile(`^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+var domainRe = rx.New(`^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
 
 func digShort(args ...string) string {
 	return sh.C("dig", append([]string{"+short"}, args...)...).NoErr().Str()
@@ -518,7 +521,7 @@ func (r *run) checkDNS() {
 		nsIP := digShort("@"+gns, host)
 		ok := false
 		for _, p := range strings.Split(nsIP, "\n") {
-			// grep -w with an empty pattern matches any line
+			// an empty word matches any line
 			if p == "" || grepW(allIPs, p) {
 				ok = true
 			}
@@ -540,6 +543,8 @@ func (r *run) checkDNS() {
 	}
 	r.writeNotification("warning", "dns", "Nameservers do not resolve to local IPs", strings.Join(failed, "\n")+"\nUpdate the glue/A records of these nameservers at your domain registrar.", "")
 }
+
+var portSuffixRe = rx.New(`:[0-9]+$`)
 
 func (r *run) writeSnapshot() {
 	os.MkdirAll(filepath.Dir(snapshotFile), 0o755)
@@ -570,7 +575,7 @@ func (r *run) writeSnapshot() {
 			continue
 		}
 		total++
-		peer := regexp.MustCompile(`:[0-9]+$`).ReplaceAllString(field(l, 5), "")
+		peer := portSuffixRe.ReplaceAllString(field(l, 5), "")
 		peer = strings.NewReplacer("[", "", "]", "").Replace(peer)
 		k := lastPort(field(l, 4)) + " " + peer
 		counts[k]++

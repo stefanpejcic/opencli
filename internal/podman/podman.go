@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -183,7 +184,7 @@ func CtxIsListening(ctx, container string) bool {
 	return CtxIsRunning(ctx, container) && Ctx(ctx, "exec", container, "sh", "-c", listenCheck).Quiet().OK()
 }
 
-var vclHost = regexp.MustCompile(`^[[:space:]]*\.host[[:space:]]*=[[:space:]]*"([0-9.]*)"`)
+var vclHost = rx.New(`^[[:space:]]*\.host[[:space:]]*=[[:space:]]*"([0-9.]*)"`)
 
 const varnishReload = `
         set -e
@@ -342,12 +343,14 @@ func CaddyReload() bool {
 	return true
 }
 
+var extraStoresRe = rx.New(`^[[:space:]]*additionalimagestores`)
+
 // SharedImageStore is the additionalimagestores root from storage.conf, beta installs used another path
 func SharedImageStore() string {
 	in := false
 	quoted := regexp.MustCompile(`"[^"]+"`)
 	for _, l := range conf.Lines("/etc/containers/storage.conf") {
-		if regexp.MustCompile(`^[[:space:]]*additionalimagestores`).MatchString(l) {
+		if extraStoresRe.MatchString(l) {
 			in = true
 		}
 		if in {

@@ -37,7 +37,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -45,6 +44,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -71,11 +71,11 @@ const (
 )
 
 var (
-	cfImportRe  = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+cloudflare-only[[:space:]]*$`)
-	cfUsedRe    = regexp.MustCompile(`^[[:space:]]*import[[:space:]]+cloudflare-only([[:space:]]|$)`)
-	cfServerRe2 = regexp.MustCompile(`^[[:space:]]*https?:\/\/.*\{[[:space:]]*$`)
-	cfIPv4Re    = regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]*:[0-9a-fA-F:]+$`)
-	cfBlankRe   = regexp.MustCompile(`^[[:space:]]*$`)
+	cfImportRe  = rx.New(`^[[:space:]]*import[[:space:]]+cloudflare-only[[:space:]]*$`)
+	cfUsedRe    = rx.New(`^[[:space:]]*import[[:space:]]+cloudflare-only([[:space:]]|$)`)
+	cfServerRe2 = rx.New(`^[[:space:]]*https?:\/\/.*\{[[:space:]]*$`)
+	cfIPv4Re    = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$|^[0-9a-fA-F:]*:[0-9a-fA-F:]+$`)
+	cfBlankRe   = rx.New(`^[[:space:]]*$`)
 )
 
 func cloudflare(args []string) int {
@@ -220,14 +220,14 @@ func cfStatus(target string) int {
 		}
 		fmt.Println("Cloudflare-only status for all domains:")
 		fmt.Println("----------------------------------------")
-		// ((count++)) returns 1 on the first domain and set -e ends the script there
-		name := strings.TrimSuffix(filepath.Base(files[0]), ".conf")
-		if cfEnabled(files[0]) {
-			fmt.Printf("  %s: %sENABLED%s\n", name, cfGreen, cfNC)
-		} else {
-			fmt.Printf("  %s: %sDISABLED%s\n", name, cfRed, cfNC)
+		for _, f := range files {
+			state := cfRed + "DISABLED"
+			if cfEnabled(f) {
+				state = cfGreen + "ENABLED"
+			}
+			fmt.Printf("  %s: %s%s\n", strings.TrimSuffix(filepath.Base(f), ".conf"), state, cfNC)
 		}
-		return 1
+		return 0
 	}
 	if !domainNameRe.MatchString(target) || strings.Contains(target, "..") {
 		fmt.Println("ERROR: Invalid domain name: " + target)
@@ -339,7 +339,7 @@ func cfDomains(action string, targets []string) int {
 	return failed
 }
 
-// cfFetch is curl -fsSL, a failure ends the script with curl's exit code since set -e is on
+// cfFetch ends the command with curl's exit code when the download fails
 func cfFetch(url string) string {
 	resp, err := http.Get(url)
 	if err != nil {
@@ -397,7 +397,7 @@ func cfUpdateTemplate() {
 	// screenshots and temporary links services fetch sites from the api.openpanel.com box
 	addrs, err := net.LookupIP("api.openpanel.com")
 	if err != nil {
-		// getent failing under pipefail ends the bash script here
+		// a domain that doesn't resolve ends the command here
 		cli.Exit(2)
 	}
 	seen := map[string]bool{}
@@ -424,9 +424,7 @@ func cfUpdateTemplate() {
 	}
 	cand := strings.Split(body, "\n")
 	cand = append(cand, "")
-	for _, f := range strings.Fields(sh.C("hostname", "-I").NoErr().Str()) {
-		cand = append(cand, f)
-	}
+	cand = append(cand, strings.Fields(sh.C("hostname", "-I").NoErr().Str())...)
 	seen = map[string]bool{}
 	var serverIPs []string
 	for _, l := range cand {
