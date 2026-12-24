@@ -1,4 +1,4 @@
-// Package pubip finds the server's public IP address
+// Package pubip finds the server's public IP address: the service set in openpanel.config first, then ours, then ifconfig.me
 package pubip
 
 import (
@@ -6,8 +6,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+
+	"opencli/internal/conf"
 )
 
 const (
@@ -23,11 +26,34 @@ type source struct {
 // ours gets 1 second, then ifconfig.me
 var sources = []source{{URL, time.Second}, {FallbackURL, 3 * time.Second}}
 
+// Setting is public_ip_url from openpanel.config, empty when it isn't a usable address
+func Setting() string { return usable(conf.Get(conf.Panel, "public_ip_url")) }
+
+func usable(s string) string {
+	s = strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"'`))
+	if strings.ContainsAny(s, " \t\r\n\"'`$;|&<>\\") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return ""
+	}
+	return s
+}
+
+// ordered puts the configured service before ours
+func ordered(set string) []source {
+	if set == "" || set == sources[0].url {
+		return sources
+	}
+	return append([]source{{set, sources[0].timeout}}, sources...)
+}
+
 // Lookup is the public IPv4 as seen from outside, empty when no service answers
-func Lookup() string { return lookup("tcp4") }
+func Lookup() string { return lookup(Setting(), "tcp4") }
 
 // Lookup6 is Lookup for IPv6
-func Lookup6() string { return lookup("tcp6") }
+func Lookup6() string { return lookup(Setting(), "tcp6") }
 
 // Get is Lookup, or the first address on an interface when no service answers
 func Get() string {
@@ -37,8 +63,8 @@ func Get() string {
 	return Local()
 }
 
-func lookup(network string) string {
-	for _, s := range sources {
+func lookup(set, network string) string {
+	for _, s := range ordered(set) {
 		if ip := fetch(s, network); ip != nil && (ip.To4() != nil) == (network == "tcp4") {
 			return ip.String()
 		}
