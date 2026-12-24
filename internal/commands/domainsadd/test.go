@@ -48,6 +48,7 @@ import (
 	"opencli/internal/ojson"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -518,11 +519,7 @@ func (s *speed) timings() int {
 	// the ip this account's sites answer on: dedicated ip if the user has one, otherwise the server's public ip
 	expected := ipJSON(conf.UsersDir + "/" + s.owner + "/ip.json")
 	if expected == "" {
-		if v, ok := curlGet("https://ip.openpanel.com", 3*time.Second, "tcp4"); ok {
-			expected = v
-		} else {
-			expected, _ = curlGet("https://ifconfig.me/ip", 3*time.Second, "tcp4")
-		}
+		expected = pubip.Lookup()
 	}
 	if !regexp.MustCompile(`^[0-9.]+$`).MatchString(expected) {
 		expected = ""

@@ -40,6 +40,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -243,7 +244,7 @@ func adminURL() string {
 		}
 		return "http://" + ip + ":" + port + "/"
 	}
-	return "http://" + publicIP() + ":" + port + "/"
+	return "http://" + pubip.Get() + ":" + port + "/"
 }
 
 func status() {

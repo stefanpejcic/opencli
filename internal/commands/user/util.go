@@ -31,17 +31,11 @@ package user
 
 import (
 	"bufio"
-	"context"
-	"crypto/tls"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"syscall"
-	"time"
 	"unsafe"
 
 	"opencli/internal/color"
@@ -110,25 +104,6 @@ func forEachPar(items []string, n int, fn func(string)) {
 		}(it)
 	}
 	wg.Wait()
-}
-
-// curl4 is `curl --silent --max-time N -4 url`, ok is false when curl would have failed
-func curl4(url string, timeout time.Duration) (string, bool) {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-		},
-		TLSClientConfig: &tls.Config{},
-	}
-	c := &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return strings.TrimRight(string(b), "\n"), err == nil
 }
 
 // userIDCtx is the account's id and server

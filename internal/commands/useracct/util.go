@@ -30,12 +30,9 @@
 package useracct
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
-	"net/http"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"os"
@@ -435,49 +432,6 @@ func nonEmptyFile(path string) bool {
 func dirHasEntries(path string) bool {
 	ents, err := os.ReadDir(path)
 	return err == nil && len(ents) > 0
-}
-
-// get4 is curl --silent --max-time N -4 url, ok when a response came back whatever the status
-func get4(url string, timeout time.Duration) (string, bool) {
-	dialer := &net.Dialer{}
-	client := &http.Client{Timeout: timeout, Transport: &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp4", addr)
-		},
-	}}
-	resp, err := client.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimRight(string(b), "\n"), true
-}
-
-// ipAddrGlobal is the first global IPv4 address
-func ipAddrGlobal() string {
-	for _, l := range strings.Split(sh.Str("ip", "addr"), "\n") {
-		if strings.Contains(l, "inet ") && strings.Contains(l, "global") {
-			ip, _, _ := strings.Cut(text.Field(l, 2), "/")
-			return ip
-		}
-	}
-	return ""
-}
-
-// serverIP is the curl ip.openpanel.com || curl ifconfig.me || ip addr chain
-func serverIP() string {
-	if ip, ok := get4("https://ip.openpanel.com", time.Second); ok {
-		return ip
-	}
-	if ip, ok := get4("https://ifconfig.me", time.Second); ok {
-		return ip
-	}
-	return ipAddrGlobal()
 }
 
 // freeKB is the Available column of df -k

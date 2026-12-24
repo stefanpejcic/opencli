@@ -51,6 +51,7 @@ import (
 	"opencli/internal/mail"
 	"opencli/internal/notify"
 	"opencli/internal/ojson"
+	"opencli/internal/pubip"
 	"opencli/internal/sh"
 )
 
@@ -117,35 +118,13 @@ func ipv4Client(timeout time.Duration, insecure bool) *http.Client {
 			}}}
 }
 
-// curl4 is curl --silent --max-time N -4 url, ok is false when curl would exit non-zero
-func curl4(url string, timeout time.Duration) (string, bool) {
-	resp, err := ipv4Client(timeout, false).Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return strings.TrimRight(string(b), "\n"), err == nil
-}
-
 func getPublicIP() string {
 	ipCacheMu.Lock()
 	defer ipCacheMu.Unlock()
 	if age, ok := ageSecs(ipCacheFile); ok && age < 21600 { // 6h
 		return readTrim(ipCacheFile)
 	}
-	ip, ok := curl4("https://ip.openpanel.com", 3*time.Second)
-	if !ok {
-		ip, _ = curl4("https://ifconfig.me/ip", 3*time.Second)
-	}
-	if ip == "" {
-		for _, l := range strings.Split(sh.C("ip", "-4", "addr", "show", "scope", "global").Str(), "\n") {
-			if strings.Contains(l, "inet ") {
-				ip, _, _ = strings.Cut(field(l, 2), "/")
-				break
-			}
-		}
-	}
+	ip := pubip.Get()
 	if ip != "" {
 		os.WriteFile(ipCacheFile, []byte(ip+"\n"), 0o644)
 	}

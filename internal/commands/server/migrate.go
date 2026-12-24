@@ -30,12 +30,7 @@
 package server
 
 import (
-	"context"
-	"crypto/tls"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -49,6 +44,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -257,46 +253,13 @@ func (m *migration) checkIfDestHasSpace() {
 	}
 }
 
-// migrateCurl is curl --silent -4 --max-time, ok is false when curl itself would fail
-func migrateCurl(url string, timeout time.Duration) (string, bool) {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-		},
-		TLSClientConfig: &tls.Config{},
-	}
-	c := &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return strings.TrimRight(string(b), "\n"), false
-	}
-	return strings.TrimRight(string(b), "\n"), true
-}
-
 var (
 	ipv4Re      = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`)
 	privateIPRe = rx.New(`^(10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.|192\.168\.)`)
 )
 
 func (m *migration) getServerIPv4() {
-	ip, ok := migrateCurl("https://ip.openpanel.com", time.Second)
-	if !ok {
-		ip, _ = migrateCurl("https://ifconfig.me/ip", time.Second)
-	}
-	if ip == "" {
-		for _, l := range strings.Split(sh.C("ip", "addr").Str(), "\n") {
-			if strings.Contains(l, "inet ") && strings.Contains(l, "global") {
-				ip, _, _ = strings.Cut(text.Field(l, 2), "/")
-				break
-			}
-		}
-	}
+	ip := pubip.Get()
 	m.currentIP = ip
 	if !ipv4Re.MatchString(ip) || privateIPRe.MatchString(ip) {
 		fmt.Printf("Invalid or private IPv4 address: %s. OpenPanel requires a public IPv4 address to bind Nginx configuration files.\n", ip)
@@ -304,7 +267,7 @@ func (m *migration) getServerIPv4() {
 }
 
 func (m *migration) getRemoteIPv4() {
-	m.remoteIP = m.ssh(`curl --silent --max-time 3 -4 https://ip.openpanel.com || curl --silent --max-time 3 -4 https://ifconfig.me/ip || hostname -I | awk '{print $1}'`).Str()
+	m.remoteIP = m.ssh(`curl -sf --max-time 1 -4 ` + pubip.URL + ` || curl -sf --max-time 3 -4 ` + pubip.FallbackURL + ` || hostname -I | awk '{print $1}'`).Str()
 	if !ipv4Re.MatchString(m.remoteIP) {
 		fmt.Printf("[!] Could not detect the public IPv4 of %s, using %s as is.\n", m.host, m.host)
 		m.remoteIP = m.host

@@ -54,6 +54,7 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -770,8 +771,7 @@ func sslNotify() {
 	now := time.Now().Unix()
 
 	// only domains that point to this server, a parked or externally hosted domain never gets AutoSSL here
-	body, _ := curlGet("https://ip.openpanel.com", 3*time.Second)
-	serverIPs := strings.TrimRight(body, "\n") + " " + sh.C("hostname", "-I").NoErr().Str() + " "
+	serverIPs := pubip.Lookup() + " " + sh.C("hostname", "-I").NoErr().Str() + " "
 	files, _ := filepath.Glob("/etc/openpanel/openpanel/core/users/*/ip.json")
 	var ipJSON []string
 	for _, f := range files {

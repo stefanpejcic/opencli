@@ -44,6 +44,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -418,12 +419,7 @@ func cfUpdateTemplate() {
 	}
 
 	// server's own ips so wp-cron, loopback and other local requests to its sites still work
-	body, ok := curlGet("https://ip.openpanel.com", 3*time.Second)
-	if !ok {
-		body, _ = curlGet("https://ifconfig.me/ip", 3*time.Second)
-	}
-	cand := strings.Split(body, "\n")
-	cand = append(cand, "")
+	cand := []string{pubip.Lookup()}
 	cand = append(cand, strings.Fields(sh.C("hostname", "-I").NoErr().Str())...)
 	seen = map[string]bool{}
 	var serverIPs []string

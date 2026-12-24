@@ -31,7 +31,6 @@ package domainsadd
 
 import (
 	"context"
-	"crypto/tls"
 	"io"
 	"net"
 	"net/http"
@@ -88,40 +87,6 @@ func envValue(ctx, key string) string {
 		}
 	}
 	return ""
-}
-
-// curlGet is `curl --silent --max-time N -4/-6 url`, any http answer counts, ok is false on transport errors
-func curlGet(url string, timeout time.Duration, network string) (string, bool) {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, network, addr)
-		},
-		TLSClientConfig: &tls.Config{},
-	}
-	c := &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return strings.TrimRight(string(b), "\n"), err == nil
-}
-
-// wgetGet is `wget --timeout=N --tries=1 -qO- url`, only a 2xx answer counts
-func wgetGet(url string, timeout time.Duration) (string, bool) {
-	c := &http.Client{Timeout: timeout}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return "", false
-	}
-	b, err := io.ReadAll(resp.Body)
-	return strings.TrimRight(string(b), "\n"), err == nil
 }
 
 // ipGlobal is the first global address, v6 looks for inet6

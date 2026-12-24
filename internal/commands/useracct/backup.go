@@ -46,6 +46,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -294,7 +295,7 @@ func backup(args []string) int {
 
 	// --- manifest ---
 	b.log("Writing manifest ...")
-	sourceIP := serverIP()
+	sourceIP := pubip.Get()
 	os.WriteFile(stage+"/manifest.env", []byte(`BACKUP_FORMAT_VERSION="`+backupFormatVersion+`"
 USERNAME="`+b.username+`"
 CONTEXT="`+ctx+`"

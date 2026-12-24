@@ -30,14 +30,10 @@
 package admin
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"regexp"
 	"sort"
@@ -56,57 +52,7 @@ import (
 	"opencli/internal/text"
 )
 
-func get4(url string) (string, bool) {
-	d := &net.Dialer{}
-	c := &http.Client{Timeout: time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-		return d.DialContext(ctx, "tcp4", addr)
-	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err == nil
-}
-
 var ipv4Re = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
-
-func publicIP() string {
-	ip, ok := get4("https://ip.openpanel.com")
-	if !ok {
-		ip2, _ := get4("https://ifconfig.me/ip")
-		ip += ip2
-	}
-	ip = strings.TrimRight(ip, "\n")
-	if ip != "" && ipv4Re.MatchString(ip) {
-		return ip
-	}
-	// first IP of the host
-	ifaces, _ := net.Interfaces()
-	var v4, v6 []string
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			n, ok := a.(*net.IPNet)
-			if !ok || n.IP.IsLoopback() || n.IP.IsLinkLocalUnicast() {
-				continue
-			}
-			if n.IP.To4() != nil {
-				v4 = append(v4, n.IP.String())
-			} else {
-				v6 = append(v6, n.IP.String())
-			}
-		}
-	}
-	if all := append(v4, v6...); len(all) > 0 {
-		return all[0]
-	}
-	return ""
-}
 
 func hash(password string) string {
 	b := make([]byte, 8)

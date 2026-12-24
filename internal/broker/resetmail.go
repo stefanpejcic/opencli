@@ -37,7 +37,6 @@ import (
 	"io"
 	"log"
 	"net"
-	"net/http"
 	"net/smtp"
 	"os"
 	"path/filepath"
@@ -47,6 +46,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -117,22 +117,6 @@ func renderReset(src string, data map[string]any) (string, error) {
 	return b.String(), err
 }
 
-func publicIP() string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	for _, u := range []string{"https://ip.openpanel.com", "https://ifconfig.me/ip"} {
-		resp, err := client.Get(u)
-		if err != nil {
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-		resp.Body.Close()
-		if ip := net.ParseIP(strings.TrimSpace(string(b))); ip != nil {
-			return ip.String()
-		}
-	}
-	return ""
-}
-
 // sendReset is a var so tests can look at the token
 var sendReset = func(to, tok string, tr texts) {
 	name := sh.Opencli("domain").NoErr().Str()
@@ -140,7 +124,7 @@ var sendReset = func(to, tok string, tr texts) {
 	if name == "" || !hostcert.Has(name) {
 		host := name
 		if net.ParseIP(host) == nil {
-			if ip := publicIP(); ip != "" {
+			if ip := pubip.Lookup(); ip != "" {
 				host = ip
 			}
 		}

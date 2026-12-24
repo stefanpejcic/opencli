@@ -46,6 +46,7 @@ import (
 	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -275,11 +276,7 @@ func dnsFindZones() []string {
 }
 
 func (d *dnsJob) fetchIP() {
-	if v, ok := curlGet("https://ip.openpanel.com", 2*time.Second, "tcp4"); ok {
-		d.serverIP = v
-		return
-	}
-	d.serverIP, _ = curlGet("https://ifconfig.me/ip", 2*time.Second, "tcp4")
+	d.serverIP = pubip.Lookup()
 }
 
 func (d *dnsJob) rndc(args ...string) {

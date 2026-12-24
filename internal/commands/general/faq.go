@@ -36,6 +36,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -97,7 +98,7 @@ func faqLinks() (userURL, adminURL string) {
 		ip = cutAt(cutAt(ip, ":"), ",")
 		// 3. IP and non-ssl
 		if ip == "" {
-			ip = publicIP()
+			ip = pubip.Get()
 			return "http://" + ip + ":" + userPort + "/", "http://" + ip + ":" + adminPort + "/"
 		}
 		domain = ip

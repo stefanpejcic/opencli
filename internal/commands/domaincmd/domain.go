@@ -45,6 +45,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -109,16 +110,7 @@ func isValidIPv4(ip string) bool {
 
 // getServerIPv4 prints the public IPv4, ok is false when none was found
 func getServerIPv4() (string, bool) {
-	body, ok := curlGet("https://ip.openpanel.com", time.Second)
-	if !ok {
-		body, _ = curlGet("https://ifconfig.me/ip", time.Second)
-	}
-	ip := strings.TrimRight(body, "\n")
-	if isValidIPv4(ip) {
-		return ip, true
-	}
-	body, _ = curlGet("https://ifconfig.me", time.Second)
-	ip = strings.TrimRight(body, "\n")
+	ip := pubip.Lookup()
 	if isValidIPv4(ip) {
 		return ip, true
 	}
@@ -139,24 +131,6 @@ func getServerIPv4() (string, bool) {
 	}
 	logError("Invalid or private IPv4 address. Please contact support.")
 	return "", false
-}
-
-// curlGet is `curl --silent --max-time N -4 url`, any http answer counts
-func curlGet(url string, timeout time.Duration) (string, bool) {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-		},
-	}
-	c := &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err == nil
 }
 
 func isValidDomain(in string) bool {

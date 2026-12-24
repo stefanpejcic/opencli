@@ -47,6 +47,7 @@ import (
 	"opencli/internal/hostcert"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -527,17 +528,8 @@ func srvComposeKeys(host, port, smtpHost, smtpPort string) {
 
 // srvPublicIP is the server's public IPv4, or the address it reaches the internet from when the lookup doesn't answer
 func srvPublicIP() string {
-	client := &http.Client{Timeout: 3 * time.Second}
-	for _, u := range []string{"https://ip.openpanel.com", "https://ifconfig.me/ip"} {
-		resp, err := client.Get(u)
-		if err != nil {
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-		resp.Body.Close()
-		if ip := net.ParseIP(strings.TrimSpace(string(b))); ip != nil && ip.To4() != nil {
-			return ip.String()
-		}
+	if ip := pubip.Lookup(); ip != "" {
+		return ip
 	}
 	c, err := net.Dial("udp4", "1.1.1.1:53")
 	if err != nil {

@@ -48,6 +48,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -184,26 +185,6 @@ func client(connect, max time.Duration) *http.Client {
 	}
 }
 
-// curl --silent --max-time 1 -4, whatever body arrived is kept
-func get4(url string) (string, bool) {
-	resp, err := client(time.Second, time.Second).Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err == nil
-}
-
-func publicIP() string {
-	ip, ok := get4("https://ip.openpanel.com")
-	if !ok {
-		ip2, _ := get4("https://ifconfig.me/ip")
-		ip += ip2
-	}
-	return strings.TrimRight(ip, "\n")
-}
-
 func randHex(n int) string {
 	b := make([]byte, n)
 	rand.Read(b)
@@ -212,7 +193,7 @@ func randHex(n int) string {
 
 // the whmcs check, curl -sS prints its error to stderr and the response is then empty
 func callAPI(key string) string {
-	ip := publicIP()
+	ip := pubip.Lookup()
 	data := "licensekey=" + key + "&ip=" + ip + "&check_token=" + randHex(16)
 	req, _ := http.NewRequest("POST", whmcsURL, strings.NewReader(data))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

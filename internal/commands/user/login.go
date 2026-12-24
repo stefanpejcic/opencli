@@ -36,11 +36,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -66,19 +66,6 @@ func loginURLEncode(s string) string {
 		}
 	}
 	return b.String()
-}
-
-var loginIPRe = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
-
-func loginPublicIP() string {
-	ip, ok := curl4("https://ip.openpanel.com", time.Second)
-	if !ok {
-		ip, _ = curl4("https://ifconfig.me/ip", time.Second)
-	}
-	if ip == "" || !loginIPRe.MatchString(ip) {
-		ip = text.Field(sh.C("hostname", "-I").NoErr().Str(), 1)
-	}
-	return ip
 }
 
 // lines between two markers, markers themselves not included
@@ -140,14 +127,14 @@ func loginOpenPanelURL() string {
 		ip, _, _ = strings.Cut(ip, ":")
 		ip, _, _ = strings.Cut(ip, ",")
 		if ip == "" {
-			return "http://" + loginPublicIP() + ":" + port + "/"
+			return "http://" + pubip.Get() + ":" + port + "/"
 		}
 		domain = ip
 	}
 	if hostcert.Has(domain) {
 		return "https://" + domain + ":" + port + "/"
 	}
-	return "http://" + loginPublicIP() + ":" + port + "/"
+	return "http://" + pubip.Get() + ":" + port + "/"
 }
 
 func login(args []string) int {

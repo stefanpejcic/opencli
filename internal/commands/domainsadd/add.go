@@ -44,6 +44,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -536,19 +537,7 @@ func (j *addJob) verifyOnionFiles() {
 }
 
 func (j *addJob) getServerIP() {
-	const ipServer = "https://ip.openpanel.com"
-	get := func(url string) string {
-		if v, ok := curlGet(url, 2*time.Second, "tcp4"); ok {
-			return v
-		}
-		v, _ := wgetGet(url, 2*time.Second)
-		return v
-	}
-	j.ip = get(ipServer)
-	if j.ip == "" {
-		j.log("ip.openpanel.com unreachable, trying ifconfig.me")
-		j.ip = get("https://ifconfig.me")
-	}
+	j.ip = pubip.Lookup()
 	if j.ip == "" {
 		j.log("Fetching IPv4 from local interface")
 		j.ip = ipGlobal(false)
@@ -558,7 +547,7 @@ func (j *addJob) getServerIP() {
 	} else {
 		j.ipv4 = false
 		j.log("No IPv4 found, trying IPv6")
-		j.ip, _ = curlGet(ipServer, 2*time.Second, "tcp6")
+		j.ip = pubip.Lookup6()
 		if j.ip == "" {
 			j.ip = ipGlobal(true)
 		}

@@ -30,13 +30,9 @@
 package userreport
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
-	"net"
-	"net/http"
 	"os"
 	"regexp"
 	"strconv"
@@ -49,6 +45,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/ojson"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -333,63 +330,9 @@ func sql(q string) string {
 
 var ipv4Re = rx.New(`^[0-9]+(\.[0-9]+){3}$`)
 
-// curlGet is curl -s with a max time, -4 when v4, -k when insecure
-func curlGet(url string, maxTime time.Duration, v4, insecure bool, hdr map[string]string) (string, error) {
-	d := &net.Dialer{}
-	tr := &http.Transport{Proxy: http.ProxyFromEnvironment}
-	if v4 {
-		tr.DialContext = func(ctx context.Context, _, addr string) (net.Conn, error) { return d.DialContext(ctx, "tcp4", addr) }
-	}
-	if insecure {
-		tr.TLSClientConfig = insecureTLS()
-	}
-	c := &http.Client{Timeout: maxTime, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequest("GET", url, nil)
-	if err != nil {
-		return "", err
-	}
-	for k, v := range hdr {
-		req.Header.Set(k, v)
-	}
-	resp, err := c.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err
-}
-
-// hostnameI is the first address `hostname -I` prints
-func hostnameI() string {
-	ifs, _ := net.Interfaces()
-	var v6 string
-	for _, i := range ifs {
-		addrs, _ := i.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() {
-				continue
-			}
-			if ipn.IP.To4() != nil {
-				return ipn.IP.String()
-			}
-			if v6 == "" {
-				v6 = ipn.IP.String()
-			}
-		}
-	}
-	return v6
-}
-
 func (r *report) getServerIP() string {
 	if r.serverIP == "" {
-		ip, _ := curlGet("https://ip.openpanel.com", 2*time.Second, true, false, nil)
-		ip = trimNL(ip)
-		if !ipv4Re.MatchString(ip) {
-			ip = hostnameI()
-		}
-		r.serverIP = ip
+		r.serverIP = pubip.Get()
 	}
 	return r.serverIP
 }

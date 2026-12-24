@@ -31,10 +31,6 @@ package domains
 
 import (
 	"bufio"
-	"context"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -100,24 +96,6 @@ func awkSecondField(out, sep string) string {
 		}
 	}
 	return strings.TrimRight(strings.Join(res, "\n"), "\n")
-}
-
-// curlGet is `curl --silent --max-time N -4 url`, any http answer counts, ok is false on transport errors
-func curlGet(url string, timeout time.Duration) (string, bool) {
-	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp4", addr)
-		},
-	}
-	c := &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	resp, err := c.Get(url)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err == nil
 }
 
 // isTTY decides if a prompt is printed

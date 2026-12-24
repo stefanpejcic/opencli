@@ -30,16 +30,10 @@
 package general
 
 import (
-	"context"
-	"crypto/tls"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"os"
 	"regexp"
 	"strings"
-	"time"
 
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
@@ -90,75 +84,7 @@ func sedRange(lines []string, start, end *regexp.Regexp, fn func(string) string)
 	return lines
 }
 
-// curlGet is `curl --silent --max-time N -4 url`, the body read so far comes back even on failure
-func curlGet(url string, maxTime time.Duration) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), maxTime)
-	defer cancel()
-	dialer := &net.Dialer{}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
-			return dialer.DialContext(ctx, "tcp4", addr)
-		},
-		TLSClientConfig: &tls.Config{},
-	}
-	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
-	if err != nil {
-		return "", false
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", false
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	return string(b), err == nil
-}
-
 var ipv4Re = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$`)
-
-// publicIP asks ip.openpanel.com, then ifconfig.me, then falls back to the first local address
-func publicIP() string {
-	ip, ok := curlGet("https://ip.openpanel.com", time.Second)
-	if !ok {
-		ip2, _ := curlGet("https://ifconfig.me/ip", time.Second)
-		ip += ip2
-	}
-	ip = strings.TrimRight(ip, "\n")
-	if ip == "" || !ipv4Re.MatchString(ip) {
-		ip = firstHostIP()
-	}
-	return ip
-}
-
-func firstHostIP() string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	var v4, v6 []string
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			ipn, ok := a.(*net.IPNet)
-			if !ok || ipn.IP.IsLoopback() || ipn.IP.IsLinkLocalUnicast() {
-				continue
-			}
-			if ipn.IP.To4() != nil {
-				v4 = append(v4, ipn.IP.String())
-			} else {
-				v6 = append(v6, ipn.IP.String())
-			}
-		}
-	}
-	if all := append(v4, v6...); len(all) > 0 {
-		return all[0]
-	}
-	return ""
-}
 
 // between returns the lines between two marker lines
 func between(lines []string, start, end string) []string {

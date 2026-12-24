@@ -47,6 +47,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/reseller"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -241,15 +242,7 @@ func restore(args []string) int {
 		r.log("Username remapped: " + r.origUsername + " → " + r.username + "  |  Context: " + r.origContext + " → " + r.context)
 	}
 
-	r.newIP = ""
-	if ip, ok := get4("https://ip.openpanel.com", time.Second); ok {
-		r.newIP = ip
-	} else if ip, ok := get4("https://ifconfig.me", time.Second); ok {
-		r.newIP = ip
-	}
-	if r.newIP == "" {
-		r.newIP = ipAddrGlobal()
-	}
+	r.newIP = pubip.Get()
 	r.log("Restoring '" + r.username + "' (context: " + r.context + ")  format v" + m["BACKUP_FORMAT_VERSION"])
 
 	// Pre-flight

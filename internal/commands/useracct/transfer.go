@@ -46,6 +46,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -395,14 +396,7 @@ func (t *transferJob) formatCommands() {
 }
 
 func (t *transferJob) serverIPv4() {
-	if ip, ok := get4("https://ip.openpanel.com", time.Second); ok {
-		t.currentIP = ip
-	} else if ip, ok := get4("https://ifconfig.me", time.Second); ok {
-		t.currentIP = ip
-	}
-	if t.currentIP == "" {
-		t.currentIP = ipAddrGlobal()
-	}
+	t.currentIP = pubip.Get()
 	ip := t.currentIP
 	valid := regexp.MustCompile(`^([0-9]{1,3}\.){3}[0-9]{1,3}$`).MatchString(ip) &&
 		!regexp.MustCompile(`^10\.`).MatchString(ip) &&

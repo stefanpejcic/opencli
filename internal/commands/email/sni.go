@@ -35,9 +35,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,6 +50,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/hostcert"
 	"opencli/internal/podman"
+	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -309,18 +308,8 @@ func sniServerIPs() map[string]bool {
 			ips[n.IP.String()] = true
 		}
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
-	for _, u := range []string{"https://ip.openpanel.com", "https://ifconfig.me/ip"} {
-		resp, err := client.Get(u)
-		if err != nil {
-			continue
-		}
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-		resp.Body.Close()
-		if ip := net.ParseIP(strings.TrimSpace(string(b))); ip != nil {
-			ips[ip.String()] = true
-			break
-		}
+	if ip := pubip.Lookup(); ip != "" {
+		ips[ip] = true
 	}
 	return ips
 }
