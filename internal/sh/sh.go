@@ -56,11 +56,18 @@ type Cmd struct {
 	stderr  io.Writer
 	timeout time.Duration
 	detach  bool
+	cred    *syscall.Credential
 }
 
 // C starts building a command
 func C(name string, args ...string) *Cmd {
 	return &Cmd{name: name, args: args, stdout: os.Stdout, stderr: os.Stderr}
+}
+
+// As runs the command as that uid and gid without any other group
+func (c *Cmd) As(uid, gid int) *Cmd {
+	c.cred = &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}
+	return c
 }
 
 // LowPrio is C behind nice and the idle io class, for heavy work nobody is waiting on
@@ -135,8 +142,8 @@ func (c *Cmd) build(ctx context.Context) *exec.Cmd {
 	cmd.Stdin = c.stdin
 	cmd.Stdout = c.stdout
 	cmd.Stderr = c.stderr
-	if c.detach {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if c.detach || c.cred != nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: c.detach, Credential: c.cred}
 	}
 	if Trace {
 		fmt.Fprintln(os.Stderr, "+ "+c.String())

@@ -35,6 +35,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -347,7 +348,7 @@ func sentinel(args []string) int {
 
 	if os.Getenv("FLOCKED") != "1" {
 		// -o so containers started during the run don't inherit the lock and keep holding it
-		rc := sh.C("env", append([]string{"FLOCKED=1", "flock", "-n", "-o", "-E", "75", "/root/sentinel_run.lock", "timeout", "-k", "30", strconv.Itoa(runTimeout), sh.Self(), "sentinel"}, args...)...).
+		rc := sh.C("env", append(append([]string{"FLOCKED=1"}, fewerCores(runtime.NumCPU(), os.Getenv("GOMAXPROCS"))...), "flock", "-n", "-o", "-E", "75", "/root/sentinel_run.lock", "timeout", "-k", "30", strconv.Itoa(runTimeout), sh.Self(), "sentinel")...).
 			Env("OPENCLI_RAW=1").StdinReader(os.Stdin).Code()
 		switch rc {
 		case 75:
@@ -481,6 +482,15 @@ func sentinel(args []string) int {
 	r.writeSnapshot()
 	r.summary()
 	return 0
+}
+
+// fewerCores keeps sentinel and the podman commands it runs on 2 cores: they are short, and with a thread on every core
+// the kernel spends most of their time syncing memory between the cores (13 of 15 CPU seconds with 18 cores)
+func fewerCores(cpus int, set string) []string {
+	if cpus <= 2 || set != "" {
+		return nil
+	}
+	return []string{"GOMAXPROCS=2"}
 }
 
 // touchContainers must be held around anything that starts, stops or removes containers. An update can begin while sentinel is already running,

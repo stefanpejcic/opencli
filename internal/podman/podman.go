@@ -372,10 +372,27 @@ func FixSharedPerms() {
 	sh.Quiet("find", store, "-name", "*.lock", "-exec", "chmod", "o+rw", "{}", "+")
 }
 
+// SocketFailed is true when a user's podman.socket gave up. It asks the user's systemd directly,
+// systemctl -M opens a whole login session for every question and that took sentinel 10 seconds on a server with 29 accounts
+func SocketFailed(ctx string) bool {
+	st, err := os.Stat("/home/" + ctx)
+	if err != nil {
+		return false
+	}
+	o := st.Sys().(*syscall.Stat_t)
+	// a home owned by root would ask root's own systemd
+	if o.Uid == 0 {
+		return false
+	}
+	run := fmt.Sprintf("/run/user/%d", o.Uid)
+	return sh.C("systemctl", "--user", "is-failed", "--quiet", "podman.socket").As(int(o.Uid), int(o.Gid)).Dir("/").
+		Env("XDG_RUNTIME_DIR="+run, "DBUS_SESSION_BUS_ADDRESS=unix:path="+run+"/bus").Timeout(10 * time.Second).NoErr().OK()
+}
+
 // ReviveSocket starts a user's podman.socket again if it gave up (trigger-limit-hit after podman kept exiting 125), failed is false when it was fine
 func ReviveSocket(ctx string) (failed, started bool) {
 	m := ctx + "@"
-	if !sh.C("systemctl", "--user", "-M", m, "is-failed", "--quiet", "podman.socket").NoErr().OK() {
+	if !SocketFailed(ctx) {
 		return false, false
 	}
 	sh.C("systemctl", "--user", "-M", m, "reset-failed", "podman.socket", "podman.service").Quiet().Run()

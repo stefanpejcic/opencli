@@ -1055,7 +1055,7 @@ func (r *run) checkPodmanSockets() {
 	safe := regexp.MustCompile(`^[a-z0-9_][a-z0-9_.-]*$`)
 	var down []string
 	for _, ctx := range users {
-		if ctx != "root" && safe.MatchString(ctx) && sh.C("systemctl", "--user", "-M", ctx+"@", "is-failed", "--quiet", "podman.socket").NoErr().OK() {
+		if ctx != "root" && safe.MatchString(ctx) && podman.SocketFailed(ctx) {
 			down = append(down, ctx)
 		}
 	}

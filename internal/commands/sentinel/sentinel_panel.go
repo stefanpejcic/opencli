@@ -63,6 +63,30 @@ type panelHelper struct {
 	ok         func() bool
 }
 
+// panelSocketsUp are the active ones of units, swapped out in tests
+var panelSocketsUp = func(units []string) map[string]bool {
+	if len(units) == 0 {
+		return nil
+	}
+	return activeUnits(units, sh.C("systemctl", append([]string{"is-active"}, units...)...).NoErr().Str())
+}
+
+// activeUnits reads what systemctl is-active prints, one state per unit in the same order
+func activeUnits(units []string, out string) map[string]bool {
+	up := map[string]bool{}
+	states := lines(out)
+	// anything else can't be matched to units, each is then asked on its own
+	if len(states) != len(units) {
+		return up
+	}
+	for i, u := range units {
+		if strings.TrimSpace(states[i]) == "active" {
+			up[u] = true
+		}
+	}
+	return up
+}
+
 // panelHelpers are the enabled ones, a disabled unit is left alone and servers before 2.0.40 have none
 func panelHelpers() []panelHelper {
 	var out []panelHelper
@@ -78,12 +102,23 @@ func panelHelpers() []panelHelper {
 	// the accounts' agents start on demand, so only their sockets are looked at and not one agent per account started
 	units, _ := filepath.Glob("/etc/systemd/system/sockets.target.wants/openpanel-fsagent@*.socket")
 	sort.Strings(units)
-	for _, u := range units {
-		unit := filepath.Base(u)
+	for i, u := range units {
+		units[i] = filepath.Base(u)
+	}
+	// one question for all accounts, systemctl for each of them took seconds
+	up := panelSocketsUp(units)
+	for _, unit := range units {
 		user := strings.TrimSuffix(strings.TrimPrefix(unit, "openpanel-fsagent@"), ".socket")
 		out = append(out, panelHelper{unit, "file agent of " + user, func() bool {
-			_, err := os.Stat(agentSocketDir + "/" + user + ".sock")
-			return err == nil && panelHelperRun("systemctl", "is-active", "--quiet", unit)
+			if _, err := os.Stat(agentSocketDir + "/" + user + ".sock"); err != nil {
+				return false
+			}
+			// later calls are after a restart, or a second look at one that was down
+			if up[unit] {
+				delete(up, unit)
+				return true
+			}
+			return panelHelperRun("systemctl", "is-active", "--quiet", unit)
 		}})
 	}
 	return out
