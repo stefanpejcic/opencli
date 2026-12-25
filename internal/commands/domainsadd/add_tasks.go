@@ -449,7 +449,7 @@ func (j *addJob) updateNamedConf(t addTask) {
 	} else {
 		t.log("Adding zone to named.conf.local")
 	}
-	re, err := regexp.Compile(`zone "` + name + `"`)
+	re, err := regexp.Compile(`zone "` + regexp.QuoteMeta(name) + `"`)
 	if err == nil && re.MatchString(conf.Read(addNamedConfLocal)) {
 		if !j.useParent {
 			t.log("Zone '" + name + "' already in " + addNamedConfLocal)

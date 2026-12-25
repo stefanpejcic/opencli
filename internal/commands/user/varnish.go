@@ -37,6 +37,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
 )
@@ -140,6 +141,7 @@ func varnish(args []string) int {
 	if username == "" {
 		cli.Fail("Usage: opencli user-varnish <user> [enable|disable]")
 	}
+	username = db.ContextOf(username)
 	v := &varnishCtx{ctx: username}
 	envFile := "/home/" + username + "/.env"
 	composeFile := podman.ComposeFile(username)

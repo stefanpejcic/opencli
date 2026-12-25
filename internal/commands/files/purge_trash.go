@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/db"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 )
@@ -125,7 +126,7 @@ func purgeTrash(args []string) int {
 
 	var homes []string
 	if targetUser != "" {
-		home := "/home/" + targetUser
+		home := "/home/" + db.ContextOf(targetUser)
 		if st, err := os.Stat(home); err != nil || !st.IsDir() {
 			fmt.Println("[ERROR] User home directory does not exist: " + home)
 			return 1

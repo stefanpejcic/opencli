@@ -72,7 +72,7 @@ func calcResellersStorage(args []string) int {
 	used := calcDiskUsed(sh.Opencli("user-quota").NoErr().Str())
 
 	for _, rs := range strings.Fields(resellers) {
-		users, _ := db.Cmd("SELECT username FROM users WHERE owner='"+db.Escape(rs)+"';", "-N").Out()
+		users, _ := db.Cmd("SELECT server FROM users WHERE owner='"+db.Escape(rs)+"';", "-N").Out()
 		if users == "" {
 			fmt.Println(rs + " has no user accounts - skipping..")
 			continue

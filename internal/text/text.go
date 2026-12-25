@@ -222,3 +222,24 @@ func FromIEC(s string) (int64, bool) {
 	}
 	return n, true
 }
+
+// AtDomain tells if a line has an address of the domain, a.com isn't a.com.au
+func AtDomain(l, domain string) bool {
+	for {
+		i := strings.Index(l, "@"+domain)
+		if i < 0 {
+			return false
+		}
+		if l = l[i+1+len(domain):]; !domainChar(l) {
+			return true
+		}
+	}
+}
+
+// domainChar tells if the name goes on: a letter, a digit, a dash, or a dot with more after it
+func domainChar(rest string) bool {
+	alnum := func(c byte) bool {
+		return c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	return rest != "" && (alnum(rest[0]) || len(rest) > 1 && rest[0] == '.' && alnum(rest[1]))
+}

@@ -153,7 +153,7 @@ func fixApply(username, path string, verbose bool) int {
 	ownerOK := tenantfs.ChownR(root, directory, uid+":"+gid) == nil
 	filesOK := fixChmodWalk(root, directory, false, 0o664, verbose)
 	foldersOK := fixChmodWalk(root, directory, true, 0o775, verbose)
-	ftpOK := fixFTP(username, uid)
+	ftpOK := fixFTP(username, context, uid)
 	if path == "" {
 		// the whole account: also what OpenPanel edits outside the docroot, it writes as the account now
 		if n, err := strconv.Atoi(uid); err == nil && n > 0 {
@@ -272,8 +272,8 @@ func specialBits(m fs.FileMode) uint32 {
 }
 
 // fixFTP returns the status of the last command like the function did
-func fixFTP(user, uid string) bool {
-	base := "/home/" + user + "/docker-data/volumes/" + user + "_html_data/_data"
+func fixFTP(user, context, uid string) bool {
+	base := "/home/" + context + "/docker-data/volumes/" + context + "_html_data/_data"
 	found := false
 	out, _ := sh.Opencli("ftp-list", user).Out()
 	lines := strings.Split(out, "\n")
@@ -305,7 +305,7 @@ func fixFTP(user, uid string) bool {
 	if !found {
 		return true
 	}
-	return tenantfs.HomeForFTP(user)
+	return tenantfs.HomeForFTP(context)
 }
 
 // fixRootOwned gives the account the root-owned files opencli made where OpenPanel writes as the account (vhosts, trash index,

@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,9 +49,11 @@ import (
 	"opencli/internal/db"
 	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
+	"opencli/internal/ftplock"
 	"opencli/internal/grant"
 	"opencli/internal/mail"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/waflog"
@@ -72,6 +75,8 @@ func isTTY(f *os.File) bool {
 	return e == 0
 }
 
+var delSuspendedRe = rx.New(`^SUSPENDED_[0-9]{14}_`)
+
 type delJob struct {
 	username, userID, context string
 }
@@ -87,9 +92,8 @@ func del(args []string) int {
 		fmt.Println("ERROR: Username is required.")
 		return 1
 	}
-	if i := strings.LastIndexByte(username, '_'); i >= 0 {
-		username = username[i+1:]
-	}
+	// only the prefix of a suspended account, "x_stefan" must not delete stefan
+	username = delSuspendedRe.ReplaceAllString(username, "")
 
 	// 1. -y
 	if !skip {
@@ -227,7 +231,7 @@ func (j *delJob) deleteFromDB() {
 		)
 		named := "/etc/bind/named.conf.local"
 		if strings.Contains(conf.Read(named), `zone "`+d+`"`) {
-			start, err1 := regexp.Compile(`zone "` + d + `" IN {`)
+			start, err1 := regexp.Compile(`zone "` + regexp.QuoteMeta(d) + `" IN {`)
 			end := regexp.MustCompile(`};`)
 			if err1 == nil {
 				in := false
@@ -301,8 +305,23 @@ func sortUniq(in []string) []string {
 	return out
 }
 
+// notForeign drops addresses whose domain another account has now, the saved lists can be older than that
+func notForeign(addresses []string, foreign map[string]bool) []string {
+	return slices.DeleteFunc(addresses, func(a string) bool {
+		return foreign[strings.ToLower(a[strings.LastIndex(a, "@")+1:])]
+	})
+}
+
 func (j *delJob) deleteEmails() {
 	core := conf.UsersDir + "/" + j.username
+	foreign := map[string]bool{}
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id <> '" + j.userID + "'") {
+		foreign[strings.ToLower(r[0])] = true
+	}
+	// forwarding a suspension turned off comes back first, or the alias would return after it's deleted
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id = '" + j.userID + "'") {
+		domainlock.Forget(r[0])
+	}
 	var domains, emails []string
 	if conf.IsFile(core + "/emails.yml") {
 		for _, l := range conf.Lines(core + "/emails.yml") {
@@ -346,6 +365,7 @@ func (j *delJob) deleteEmails() {
 		}
 	}
 
+	emails = notForeign(emails, foreign)
 	// not backgrounded, a detached del got lost and left the mailboxes behind
 	if len(emails) > 0 {
 		sh.Opencli(append([]string{"email-setup", "email", "del", "-y"}, emails...)...).Quiet().Run()
@@ -366,11 +386,11 @@ func (j *delJob) deleteEmails() {
 				}
 			}
 		}
-		if len(aliases) > 0 {
+		if aliases = notForeign(aliases, foreign); len(aliases) > 0 {
 			sh.Opencli(append([]string{"email-setup", "alias", "del"}, aliases...)...).Quiet().Background()
 		}
 	}
-	domains = sortUniq(domains)
+	domains = notForeign(sortUniq(domains), foreign)
 
 	// regex aliases (default email address / catch-all)
 	regexFile := "/usr/local/mail/openmail/docker-data/dms/config/postfix-regex.cf"
@@ -413,6 +433,7 @@ func (j *delJob) deleteEmails() {
 func (j *delJob) deleteFTP() {
 	dir := "/etc/openpanel/ftp/users/" + j.context
 	if conf.IsDir(dir) {
+		ftplock.Set(j.context, true) // ends open connections
 		if conf.IsFile(dir + "/users.list") {
 			for _, l := range conf.Lines(dir + "/users.list") {
 				u, _, _ := strings.Cut(l, "|")
@@ -423,6 +444,7 @@ func (j *delJob) deleteFTP() {
 			}
 		}
 		os.RemoveAll(dir)
+		sh.Opencli("ftp-users").Quiet().Run()
 	}
 	if sh.C("podman", "exec", "openadmin_ftp", "getent", "group", j.context).Quiet().OK() {
 		sh.C("podman", "exec", "openadmin_ftp", "delgroup", j.context).Quiet().Run()

@@ -423,7 +423,7 @@ func collectStats(args []string) int {
 			}(u)
 		}
 	} else {
-		s.processUser(args[0], 0.1)
+		s.processUser(db.ContextOf(args[0]), 0.1)
 	}
 	wg.Wait()
 	return 0

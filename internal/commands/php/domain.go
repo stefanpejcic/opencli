@@ -190,8 +190,8 @@ func domain(args []string) int {
 
 	// 2. start new php version container if not running
 	// up -d would recreate it if another domain already runs this version
-	if !podman.CtxIsRunning(owner, "php-fpm-"+newVer) {
-		podman.ComposeUser(owner, "up", "-d", "php-fpm-"+newVer).Quiet().Background()
+	if !podman.CtxIsRunning(context, "php-fpm-"+newVer) {
+		podman.ComposeUser(context, "up", "-d", "php-fpm-"+newVer).Quiet().Background()
 	}
 
 	// 3. previous version gets stopped if not used by other domains AND not set as default
@@ -220,7 +220,7 @@ func domain(args []string) int {
 	}
 
 	// 4. reload webserver once the new php-fpm listens, and only then stop the old one so the site never points at a stopped container
-	sh.Opencli("php-domain-bg", context, ws, "php-fpm-"+newVer, stopOld, owner).Quiet().Background()
+	sh.Opencli("php-domain-bg", context, ws, "php-fpm-"+newVer, stopOld, context).Quiet().Background()
 
 	// 5. save in database
 	db.Plain("UPDATE domains SET php_version='" + db.Escape(newVer) + "' WHERE domain_url='" + db.Escape(dom) + "';").Run()
@@ -231,8 +231,8 @@ func domain(args []string) int {
 	if conf.IsFile(cronsFile) {
 		moved := moveCrons(cronsFile, dom, strings.TrimSuffix(docroot, "/"), "php-fpm-"+oldVer, "php-fpm-"+newVer)
 		if moved > 0 {
-			if podman.CtxIsRunning(owner, "cron") {
-				podman.Ctx(owner, "restart", "cron").Quiet().Run()
+			if podman.CtxIsRunning(context, "cron") {
+				podman.Ctx(context, "restart", "cron").Quiet().Run()
 			}
 			fmt.Printf("Moved %d cron job(s) of %s from php-fpm-%s to php-fpm-%s\n", moved, dom, oldVer, newVer)
 		}

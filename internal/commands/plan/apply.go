@@ -149,7 +149,12 @@ func apply(args []string) int {
 
 	var cpu, ram, diskLimit, inodes, hourly, bw string
 	rows := db.Split(db.Cmd("SELECT cpu, ram, disk_limit, inodes_limit, max_hourly_email, bandwidth FROM plans WHERE id = '"+db.Escape(planID)+"' LIMIT 1;", "-N", "-B").Str())
-	if len(rows) > 0 {
+	if len(rows) == 0 {
+		// empty limits would be applied as unlimited
+		fmt.Println("ERROR: Plan with ID '" + planID + "' not found.")
+		return 1
+	}
+	{
 		f := append(rows[0], "", "", "", "", "", "")
 		cpu, ram, diskLimit, inodes, hourly, bw = f[0], f[1], f[2], f[3], f[4], f[5]
 	}
@@ -190,8 +195,7 @@ func apply(args []string) int {
 			fmt.Printf("ERROR: No context/server found for user '%s' - skipping.\n", username)
 			continue
 		}
-		fileUID("/home/" + context)
-		uid := fileUID("/home/" + username)
+		uid := fileUID("/home/" + context)
 		slice := "user-" + uid + ".slice"
 
 		// cpu and ram together need the slice with delegation first
@@ -209,10 +213,16 @@ func apply(args []string) int {
 					}
 					time.Sleep(time.Second)
 				}
-				sh.C("systemctl", "--user", "-M", username+"@", "enable", "--now", "podman.socket").Quiet().Run()
+				sh.C("systemctl", "--user", "-M", context+"@", "enable", "--now", "podman.socket").Quiet().Run()
 			}
 		}
 
+		var failed error
+		setProp := func(props ...string) {
+			if err := sh.C("systemctl", append([]string{"set-property", slice}, props...)...).Run(); err != nil && failed == nil {
+				failed = err
+			}
+		}
 		if !partial || doram {
 			ram = strings.TrimSuffix(ram, "G")
 			ram = strings.TrimSuffix(ram, "g")
@@ -221,8 +231,8 @@ func apply(args []string) int {
 				_, high, max := podman.UnlimitedSliceCeiling()
 				ramMB = max
 				tasks := podman.TasksMax(max/1024, context)
-				sh.C("systemctl", "set-property", slice, fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max)).Run()
-				sh.C("systemctl", "set-property", slice, fmt.Sprintf("TasksMax=%d", tasks)).Run()
+				setProp(fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max))
+				setProp(fmt.Sprintf("TasksMax=%d", tasks))
 				fmt.Printf("- Ceiling:    [OK]   Unlimited RAM, safety ceiling at %dMB (throttled) / %dMB (max), %d tasks.\n", high, max, tasks)
 			} else {
 				tasks := podman.TasksMax(toInt(ram), context)
@@ -230,25 +240,34 @@ func apply(args []string) int {
 					ramMB = int(f * 1024)
 				}
 				ram += "G"
-				sh.C("systemctl", "set-property", slice, "MemoryHigh=infinity", "MemoryMax="+ram).Run()
-				sh.C("systemctl", "set-property", slice, fmt.Sprintf("TasksMax=%d", tasks)).Run()
+				setProp("MemoryHigh=infinity", "MemoryMax="+ram)
+				setProp(fmt.Sprintf("TasksMax=%d", tasks))
 				fmt.Printf("- Tasks:      [OK]   Ceiling set to %d tasks (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, context)
 			}
 			// no disk swap even on unlimited plans, with zswap the cold pages get compressed in RAM instead
-			sh.C("systemctl", append([]string{"set-property", slice}, podman.SwapProps(ramMB)...)...).Run()
-			fmt.Println("- Memory:     [OK]   " + ramText)
+			setProp(podman.SwapProps(ramMB)...)
+			if failed != nil {
+				fmt.Printf("- Memory:     [WARN] Not applied: %s\n", failed)
+			} else {
+				fmt.Println("- Memory:     [OK]   " + ramText)
+			}
 		}
 
+		failed = nil
 		if !partial || docpu {
 			if toInt(cpu) == 0 && !strings.Contains(cpu, ".") {
 				pct, _, _ := podman.UnlimitedSliceCeiling()
-				sh.C("systemctl", "set-property", slice, fmt.Sprintf("CPUQuota=%d%%", pct)).Run()
+				setProp(fmt.Sprintf("CPUQuota=%d%%", pct))
 				fmt.Printf("- Ceiling:    [OK]   Unlimited CPU, safety ceiling at %d%%.\n", pct)
 			} else {
-				sh.C("systemctl", "set-property", slice, "CPUQuota="+applyCPUPercent(cpu)+"%").Run()
+				setProp("CPUQuota="+applyCPUPercent(cpu)+"%")
 			}
-			sh.C("systemctl", "set-property", slice, fmt.Sprintf("IOWeight=%d", podman.IOWeight(cpu))).Run()
-			fmt.Println("- CPU:        [OK]   " + cpuText)
+			setProp(fmt.Sprintf("IOWeight=%d", podman.IOWeight(cpu)))
+			if failed != nil {
+				fmt.Printf("- CPU:        [WARN] Not applied: %s\n", failed)
+			} else {
+				fmt.Println("- CPU:        [OK]   " + cpuText)
+			}
 		}
 
 		if !partial || dodsk {
@@ -260,7 +279,7 @@ func apply(args []string) int {
 				fmt.Printf("- Disk       [WARN]   Disk quota not applied: %s (filesystem may not support quotas).\n", err)
 			}
 			if !bulk {
-				sh.Opencli("docker-collect_stats", username).Quiet().Background()
+				sh.Opencli("docker-collect_stats", context).Quiet().Background()
 			}
 		}
 

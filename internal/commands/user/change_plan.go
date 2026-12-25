@@ -168,7 +168,7 @@ func (c *cpCtx) updateResource(typ, value string) {
 		if cpIsZero(value) {
 			_, high, max := podman.UnlimitedSliceCeiling()
 			ramMB = max
-			tasks := podman.TasksMax(max/1024, c.username)
+			tasks := podman.TasksMax(max/1024, c.context)
 			c.setProp(fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max))
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
 			fmt.Printf("[✔] Unlimited RAM, safety ceiling set to %dMB (throttled) / %dMB (max), %d tasks.\n", high, max, tasks)
@@ -182,9 +182,9 @@ func (c *cpCtx) updateResource(typ, value string) {
 			}
 			c.setProp("MemoryHigh=infinity", "MemoryMax="+value)
 			n, _ := strconv.Atoi(ramGB)
-			tasks := podman.TasksMax(n, c.username)
+			tasks := podman.TasksMax(n, c.context)
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
-			fmt.Printf("[✔] Tasks ceiling set to %d (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, c.username)
+			fmt.Printf("[✔] Tasks ceiling set to %d (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, c.context)
 		}
 		// no disk swap even on unlimited plans, with zswap the cold pages get compressed in RAM instead
 		c.setProp(podman.SwapProps(ramMB)...)
@@ -197,7 +197,7 @@ func (c *cpCtx) updateDiskInodes() {
 		fmt.Printf("Changing disk limit from: %s (%d blocks), inodes: %s\n", c.newDisk, c.diskBlocks, c.newInodes)
 	}
 	blocks := strconv.Itoa(c.diskBlocks)
-	if _, err := diskquota.Set(c.username, blocks, c.newInodes); err == nil {
+	if _, err := diskquota.Set(c.context, blocks, c.newInodes); err == nil {
 		fmt.Printf("[✔] Disk limit (%s) and inodes (%s) applied successfully.\n", c.newDisk, c.newInodes)
 	} else {
 		c.failures++

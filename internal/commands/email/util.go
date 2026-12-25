@@ -32,13 +32,13 @@ package email
 import (
 	"fmt"
 	"os"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/text"
 )
 
 const (
@@ -83,15 +83,14 @@ func asciiLower(s string) string {
 	return string(b)
 }
 
-// grepAt is the lines with @domain, its dots match any char
-func grepAt(text, domain string) []string {
-	re, err := regexp.Compile("@" + strings.ReplaceAll(regexp.QuoteMeta(domain), `\.`, "."))
-	if err != nil {
+// grepAt is the lines with an address of the domain
+func grepAt(list, domain string) []string {
+	if domain == "" {
 		return nil
 	}
 	var out []string
-	for _, l := range strings.Split(text, "\n") {
-		if re.MatchString(l) {
+	for _, l := range strings.Split(list, "\n") {
+		if text.AtDomain(l, domain) {
 			out = append(out, l)
 		}
 	}

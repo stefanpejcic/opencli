@@ -235,8 +235,10 @@ func (s *suState) reloadEmailsFile() {
 	if s.owner == "" {
 		return
 	}
-	file := conf.UsersDir + "/" + s.owner + "/emails.yml"
-	domains, _ := sh.Opencli("domains-user", s.owner).Out()
+	// the panel keeps its files by username, the owner here is the context
+	name := db.NameOf(s.owner)
+	file := conf.UsersDir + "/" + name + "/emails.yml"
+	domains, _ := sh.Opencli("domains-user", name).Out()
 	// a failed list must not wipe the file
 	allEmails, err := sh.Opencli("email-setup", "email", "list").NoErr().Out()
 	if err != nil {
@@ -261,7 +263,7 @@ func (s *suState) reloadEmailsFile() {
 	}
 	os.WriteFile(file, []byte(b.String()), 0o644)
 	// the panel memoizes the list from this file for 1h (GetEmailList), drop it so /emails shows the change now
-	redis.DropKey("openpanel_cache_email_list:" + s.owner)
+	redis.DropKey("openpanel_cache_email_list:" + name)
 }
 
 func setup(args []string) int {

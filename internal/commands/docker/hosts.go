@@ -40,6 +40,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -373,6 +374,7 @@ func hostsLive(user, addr string, names []string) {
 func hostsApply(only, addr string, restart bool) {
 	var users []string
 	if only != "" {
+		only = db.ContextOf(only)
 		if !conf.IsFile("/home/" + only + "/.env") {
 			fmt.Printf("User %s not found.\n", only)
 			cli.Exit(1)

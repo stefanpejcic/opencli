@@ -87,7 +87,7 @@ func rename(args []string) int {
 
 	// check in db
 	db.Require()
-	n, err := db.Cmd("SELECT COUNT(*) FROM users WHERE username = '"+db.Escape(newName)+"'", "-sN").Out()
+	n, err := db.Cmd("SELECT COUNT(*) FROM users WHERE username = '"+db.Escape(db.StoredName(newName))+"'", "-sN").Out()
 	if err != nil {
 		cli.Fail("Error: Unable to check username existence in the database.")
 	}

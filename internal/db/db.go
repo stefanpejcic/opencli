@@ -117,3 +117,24 @@ func StoredName(username string) string {
 	}
 	return out
 }
+
+// ContextOf is the system user of an account: its home, containers and quota keep that name when the account is renamed or suspended
+func ContextOf(username string) string {
+	esc := Escape(StoredName(username))
+	if ctx := Value("SELECT server FROM users WHERE username = '" + esc + "' LIMIT 1"); ctx != "" && ctx != "NULL" {
+		return ctx
+	}
+	return username
+}
+
+// NameOf is the username of the account with this system user, without the suspended prefix
+func NameOf(context string) string {
+	name := Value("SELECT username FROM users WHERE server = '" + Escape(context) + "' LIMIT 1")
+	if len(name) > 25 && strings.HasPrefix(name, "SUSPENDED_") {
+		return name[25:]
+	}
+	if name == "" {
+		return context
+	}
+	return name
+}

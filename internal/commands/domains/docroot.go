@@ -163,7 +163,7 @@ func docrootUpdate(domain, newDocroot string, log func(string)) int {
 		return 1
 	}
 	var uid int
-	if st, err := os.Stat("/home/" + user); err == nil {
+	if st, err := os.Stat("/home/" + context); err == nil {
 		uid = int(st.Sys().(*syscall.Stat_t).Uid)
 		tenantfs.Chown(htmlRoot, newPath, strconv.Itoa(uid)+":"+strconv.Itoa(uid))
 	}

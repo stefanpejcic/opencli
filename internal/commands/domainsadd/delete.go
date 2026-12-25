@@ -48,6 +48,7 @@ import (
 	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
 	"opencli/internal/extdata"
+	"opencli/internal/ftplock"
 	"opencli/internal/mail"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -208,7 +209,8 @@ func (j *delJob) removeApexDNS() {
 		}
 	}
 	if !found {
-		cli.Fail("ERROR: Invalid domain or unrecognized TLD: .%s", tldLower)
+		// the domain is already gone from the database, stopping here would leave its files, email and FTP
+		j.log("Unrecognized TLD: ." + tldLower)
 	}
 	base := j.domain[:strings.LastIndex(j.domain, ".")]
 	if strings.Contains(base, ".") {
@@ -526,12 +528,13 @@ func (j *delJob) deleteFTPAccounts() {
 	file := "/etc/openpanel/ftp/users/" + j.ctx + "/users.list"
 	if conf.IsFile(file) {
 		j.log("Removing FTP accounts for domain: " + j.domain)
+		ftplock.SetDomain(j.ctx, j.domain, true) // ends open connections
 		for _, l := range readLoopLines(file) {
 			acc, _, _ := strings.Cut(l, "|")
 			if !strings.HasSuffix(acc, "@"+j.domain) {
 				continue
 			}
-			re := regexp.MustCompile(`^` + sedRegexLiteral(acc))
+			re := regexp.MustCompile(`^` + sedRegexLiteral(acc) + `\|`)
 			var keep []string
 			for _, cur := range strings.Split(strings.TrimSuffix(conf.Read(file), "\n"), "\n") {
 				if !re.MatchString(cur) {

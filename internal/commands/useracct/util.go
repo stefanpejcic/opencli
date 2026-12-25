@@ -535,7 +535,7 @@ func postfwdFor(src string, domains []string) string {
 			continue
 		}
 		for _, d := range domains {
-			if strings.Contains(l, "@"+d) {
+			if text.AtDomain(l, d) {
 				b.WriteString(l + "\n")
 				if i+1 < len(lines) {
 					i++

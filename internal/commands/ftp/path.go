@@ -87,8 +87,7 @@ func path(args []string) int {
 	if ftpExec("usermod", "-d", cpath, username).Run() == nil {
 		list := usersDir + ctx + "/users.list"
 		if b, err := os.ReadFile(list); err == nil {
-			// dots in the username match any char
-			re := regexp.MustCompile("^" + username + `\|`)
+			re := regexp.MustCompile("^" + regexp.QuoteMeta(username) + `\|`)
 			dirRe := regexp.MustCompile(`/var/www/html/[^|]*`)
 			lines := strings.SplitAfter(string(b), "\n")
 			for i, l := range lines {
