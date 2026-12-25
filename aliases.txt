@@ -102,5 +102,6 @@ opencli websites-all
 opencli websites-pagespeed
 opencli websites-scan
 opencli websites-secure
+opencli websites-update
 opencli websites-user
 opencli websites-vulnerability
