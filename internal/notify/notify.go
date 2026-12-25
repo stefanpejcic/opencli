@@ -111,6 +111,31 @@ func recentInfo(o *ojson.Object, title, since string) bool {
 	return o.Str("severity") == "info" && o.Str("title") == title && o.Str("time") >= since
 }
 
+// muted is a problem the admin acknowledged that is still going on, OpenAdmin sets muted_until on it
+func muted(o *ojson.Object, title, now string) bool {
+	return o.Str("status") == "read" && o.Str("muted_until") > now && o.Str("resolved_at") == "" && o.Str("title") == title
+}
+
+func percent(det any) float64 {
+	d, ok := det.(*ojson.Object)
+	if !ok {
+		return 0
+	}
+	v, _ := d.Get("percent")
+	n, _ := v.(json.Number)
+	f, _ := n.Float64()
+	return f
+}
+
+// worse is true when the problem grew since it was acknowledged, that has to be reported again
+func worse(o *ojson.Object, severity string, det any) bool {
+	if severity == "critical" && o.Str("severity") != "critical" {
+		return true
+	}
+	old, _ := o.Get("details")
+	return percent(old) > 0 && percent(det) >= percent(old)+5
+}
+
 // anyLine parses only the lines that contain needle, a status or severity value has to be in the line for match to be true, so a full read is only needed when this finds something
 func anyLine(raw, needle string, match func(*ojson.Object) bool) bool {
 	for _, l := range strings.Split(raw, "\n") {
@@ -151,7 +176,7 @@ func IsUnread(title string) bool {
 	return anyLine(conf.Read(Log), `"unread"`, func(o *ojson.Object) bool { return recentUnread(o, title, s) })
 }
 
-// Add writes an entry, dedup "yes" bumps a recent unread one with the same title, "info" bumps recent info ones and swaps the message
+// Add writes an entry, dedup "yes" bumps a recent unread or acknowledged one with the same title, "info" bumps recent info ones and swaps the message
 func Add(dedup, status, severity, category, source, title, message, details string) bool {
 	now := time.Now().Format(stamp)
 	rnd := make([]byte, 3)
@@ -171,14 +196,24 @@ func Add(dedup, status, severity, category, source, title, message, details stri
 		raw := conf.Read(Log)
 		bumpUnread := dedup == "yes" && anyLine(raw, `"unread"`, func(o *ojson.Object) bool { return recentUnread(o, title, s) })
 		bumpInfo := dedup == "info" && anyLine(raw, `"info"`, func(o *ojson.Object) bool { return recentInfo(o, title, s) })
+		quiet := func(o *ojson.Object) bool { return muted(o, title, now) && !worse(o, severity, det) }
+		bumpMuted := dedup == "yes" && !bumpUnread && anyLine(raw, `"muted_until"`, quiet)
 		var lines []line
-		if bumpUnread || bumpInfo {
+		if bumpUnread || bumpInfo || bumpMuted {
 			lines = read()
 		}
 		switch {
 		case bumpUnread:
 			for _, l := range lines {
 				if l.obj != nil && recentUnread(l.obj, title, s) {
+					bump(l.obj)
+					l.obj.Set("last_seen", now)
+				}
+			}
+			write(lines)
+		case bumpMuted:
+			for _, l := range lines {
+				if l.obj != nil && quiet(l.obj) {
 					bump(l.obj)
 					l.obj.Set("last_seen", now)
 				}
@@ -257,10 +292,11 @@ func Merge(key, severity, title, message, details string) bool {
 	return merged
 }
 
-// Resolve marks unread non-info entries with this title read, prefix matches dynamic titles, returns the oldest first seen time
+// Resolve marks unread and muted non-info entries with this title read and resolved, prefix matches dynamic titles, returns the oldest first seen time
 func Resolve(title string, prefix bool) (string, bool) {
+	now := time.Now().Format(stamp)
 	match := func(o *ojson.Object) bool {
-		if o.Str("status") != "unread" || o.Str("severity") == "info" {
+		if (o.Str("status") != "unread" && !muted(o, o.Str("title"), now)) || o.Str("severity") == "info" {
 			return false
 		}
 		if prefix {
@@ -270,10 +306,10 @@ func Resolve(title string, prefix bool) (string, bool) {
 	}
 	initLog()
 	// most runs have nothing to resolve, don't parse the whole log for that
-	if !anyLine(conf.Read(Log), `"unread"`, match) {
+	raw := conf.Read(Log)
+	if !anyLine(raw, `"unread"`, match) && !anyLine(raw, `"muted_until"`, match) {
 		return "", false
 	}
-	now := time.Now().Format(stamp)
 	first := ""
 	withLock(func() {
 		lines := read()

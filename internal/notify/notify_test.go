@@ -42,3 +42,23 @@ func TestAnyLineAgreesWithFullParse(t *testing.T) {
 		}
 	}
 }
+
+func TestMutedUntilWorseOrResolved(t *testing.T) {
+	o, _ := ojson.ParseObject(`{"status":"read","severity":"warning","title":"Disk","muted_until":"2026-12-26 10:00:00","details":{"percent":88}}`)
+	if !muted(o, "Disk", "2026-12-25 10:00:00") || muted(o, "RAM", "2026-12-25 10:00:00") || muted(o, "Disk", "2026-12-26 10:00:01") {
+		t.Error("muted should cover only this title until the given time")
+	}
+	for _, c := range []struct {
+		severity, details string
+		want              bool
+	}{{"warning", `{"percent":90}`, false}, {"warning", `{"percent":93}`, true}, {"critical", `{"percent":88}`, true}} {
+		det, _ := ojson.Parse(c.details)
+		if got := worse(o, c.severity, det); got != c.want {
+			t.Errorf("worse(%s, %s) = %v", c.severity, c.details, got)
+		}
+	}
+	o.Set("resolved_at", "2026-12-25 09:00:00")
+	if muted(o, "Disk", "2026-12-25 10:00:00") {
+		t.Error("a resolved problem isn't muted")
+	}
+}
