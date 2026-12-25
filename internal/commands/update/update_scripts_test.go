@@ -44,6 +44,7 @@ func TestVersionsBetween(t *testing.T) {
 		return []string{"latest", "2.0.40", "2.1.0", "2.0.41", "2.0.41-beta", "2.1.1", "3.0.0", "2.0.9"}
 	}
 	none := func() []string { return nil }
+	next := func() []string { return []string{"latest", "2.0.39", "2.0.40", "2.1.0"} }
 	for _, c := range []struct {
 		from, to string
 		tags     func() []string
@@ -52,6 +53,8 @@ func TestVersionsBetween(t *testing.T) {
 		{"2.0.37", "2.0.40", none, "2.0.38 2.0.39 2.0.40"},
 		{"2.0.40", "2.0.40", none, ""},
 		{"2.0.41", "2.0.40", none, ""},
+		{"2.0.40", "2.1.0", next, "2.1.0"},
+		{"2.0.39", "2.1.0", next, "2.0.40 2.1.0"},
 		{"2.0.40", "2.1.1", tags, "2.0.41 2.1.0 2.1.1"},
 		{"2.0.40", "3.0.0", tags, "2.0.41 2.1.0 2.1.1 3.0.0"},
 	} {

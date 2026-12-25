@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,12 +85,14 @@ func versionsBetween(from, to string, tags func() []string) ([]string, error) {
 	}
 	// 2.0 to 2.1 or 3.0: only the released versions tell where 2.0 ended
 	seen := map[string]bool{to: true}
-	for _, v := range tags() {
+	all := tags()
+	for _, v := range all {
 		if releaseRe.MatchString(v) && compareVersions(from, v) == -1 && compareVersions(v, to) == -1 {
 			seen[v] = true
 		}
 	}
-	if len(seen) == 1 {
+	// 2.1.0 can follow 2.0.40 directly, only a list without the new version itself isn't the real one
+	if !slices.Contains(all, to) {
 		return nil, fmt.Errorf("could not get the list of versions between %s and %s", from, to)
 	}
 	var out []string

@@ -65,7 +65,7 @@ func setupBg(args []string) int {
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
 	case "send-access":
-		// the 2.0.41 update runs it where addresses were suspended before
+		// the 2.1.0 update runs it where addresses were suspended before
 		if !podman.CanExec(container) || !suEnforceSendList() {
 			return 1
 		}
