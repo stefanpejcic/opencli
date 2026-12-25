@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"opencli/internal/domainlock"
 )
 
 func TestOf(t *testing.T) {
@@ -110,5 +112,30 @@ func TestBlocks(t *testing.T) {
 	}
 	if m := Blocks("email-setup", []string{"alias", "add", "a@x.com", "b@x.com"}); m != "" {
 		t.Fatal(m)
+	}
+}
+
+func TestPanelCantDeleteAdminSuspendedDomain(t *testing.T) {
+	t.Setenv(passEnv, "")
+	query = func(string) [][]string { return nil }
+	domainlock.Dir = t.TempDir() + "/"
+	try := func(caller string) bool {
+		t.Setenv("OPENCLI_CALLER", caller)
+		os.Unsetenv(passEnv)
+		return Blocks("domains-delete", []string{"x.com"}) == ""
+	}
+	if !try("openpanel") {
+		t.Fatal("nothing is suspended")
+	}
+	domainlock.Save("x.com", domainlock.State{Services: []string{domainlock.Mail}, By: "user"})
+	if !try("openpanel") {
+		t.Fatal("the user's own suspension")
+	}
+	domainlock.Save("x.com", domainlock.State{Services: []string{domainlock.Mail}, By: "admin"})
+	if try("openpanel") {
+		t.Fatal("a user could lift it")
+	}
+	if !try("") {
+		t.Fatal("the administrator can delete it")
 	}
 }

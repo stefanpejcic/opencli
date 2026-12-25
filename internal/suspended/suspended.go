@@ -211,6 +211,10 @@ func Blocks(command string, args []string) string {
 	if name := find(Of(command, args)); name != "" {
 		return "Error: User '" + name + "' is suspended, unsuspend the account first."
 	}
+	// deleting the domain and adding it again would lift what the administrator suspended
+	if command == "domains-delete" && os.Getenv("OPENCLI_CALLER") == "openpanel" && domainlock.ByAdmin(strings.ToLower(cli.Arg(args, 0))) {
+		return "Error: Domain '" + args[0] + "' was suspended by the administrator and can't be deleted."
+	}
 	if why := locked(command, args); why != "" {
 		return why
 	}

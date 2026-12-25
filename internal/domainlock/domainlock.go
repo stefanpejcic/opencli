@@ -11,6 +11,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/mailforward"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -161,6 +162,14 @@ func writeSendList() error {
 		return os.WriteFile(sendList, []byte(text), 0o644)
 	}
 	return conf.WriteFileKeep(sendList, text, false)
+}
+
+var webByAdmin = rx.New(`(?m)^# suspended_by: admin`)
+
+// ByAdmin tells if an administrator suspended anything of the domain
+func ByAdmin(domain string) bool {
+	st := Load(domain)
+	return len(st.Services) > 0 && st.By == "admin" || webByAdmin.MatchString(conf.Read(vhosts+filepath.Base(domain)+".conf"))
 }
 
 // Forget is for a deleted domain
