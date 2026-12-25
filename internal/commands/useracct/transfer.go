@@ -273,6 +273,7 @@ func transfer(args []string) int {
 		return t.mailOnlyRun()
 	}
 	os.Remove(switchedFile(t.username))
+	t.restoreTTL()
 	// a killed transfer can leave the account half switched
 	if t.context = t.q("SELECT server FROM users WHERE username = '" + t.username + "';"); t.context != "" {
 		t.undoCutover()
@@ -292,6 +293,10 @@ func transfer(args []string) int {
 	t.speed = t.newSpeed()
 	defer t.speed.close()
 	t.checkDestination()
+	if t.live {
+		t.lowerTTL(t.liveDomains())
+		defer t.restoreTTL() // does nothing once the dns is switched
+	}
 	t.speed.start()
 
 	t.exportMySQL()
@@ -781,7 +786,7 @@ func (t *transferJob) rsyncFiles() {
 				}
 			}
 			if c := "/etc/bind/zones/" + domain + ".zone"; conf.IsFile(c) {
-				t.rsync(c, t.remote("/etc/bind/zones/")).Run()
+				t.rsync(originalZone(t.username, domain), t.remote(c)).Run()
 				t.ssh("sed -i 's/" + t.currentIP + "/" + t.host + "/g' /etc/bind/zones/" + domain + ".zone").Run()
 				t.ssh().Stdin(bashHeredoc(trNamedZone, map[string]string{"domain": domain})).Quiet().Run()
 			}

@@ -231,3 +231,35 @@ func Repair(zone, apex string) (string, []string) {
 	}
 	return out, names
 }
+
+var ttlRecordRe = rx.New(`^(\S*)(\s+)(\d+[smhdwSMHDW]?\s+)?((?i:IN)\s+)?(\d+[smhdwSMHDW]?\s+)?((?i:AAAA|A|MX)\s.*)$`)
+
+// LowerTTL shortens how long others keep the addresses of a zone, records that are shorter already stay as they are
+func LowerTTL(zone string, seconds int) string {
+	lines := strings.Split(zone, "\n")
+	open := 0
+	for i, l := range lines {
+		plain := stripComment(l)
+		inside := open > 0
+		open += parens(plain)
+		m := ttlRecordRe.FindStringSubmatch(l)
+		if inside || m == nil || strings.HasPrefix(l, ";") || strings.HasPrefix(l, "$") {
+			continue
+		}
+		if old := strings.TrimSpace(m[3] + m[5]); old != "" && ttlSeconds(old) <= seconds {
+			continue
+		}
+		lines[i] = m[1] + m[2] + strconv.Itoa(seconds) + "\t" + m[4] + m[6]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func ttlSeconds(s string) int {
+	unit := map[byte]int{'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}[s[len(s)-1]|0x20]
+	if unit == 0 {
+		n, _ := strconv.Atoi(s)
+		return n
+	}
+	n, _ := strconv.Atoi(s[:len(s)-1])
+	return n * unit
+}

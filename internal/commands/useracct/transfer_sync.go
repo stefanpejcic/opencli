@@ -156,8 +156,12 @@ func pipeDump(from, to *sh.Cmd) (int64, error) {
 	return end.n, err
 }
 
+func (t *transferJob) podmanThere(args string) string {
+	return "remote_uid=$(stat -c '%u' /home/" + t.context + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman --remote " + args
+}
+
 func (t *transferJob) execThere(name, script string) string {
-	return "remote_uid=$(stat -c '%u' /home/" + t.context + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman --remote exec -i " + name + " sh -c " + shellQuote(script)
+	return t.podmanThere("exec -i " + name + " sh -c " + shellQuote(script))
 }
 
 func (t *transferJob) dbReadyThere(name string) bool {

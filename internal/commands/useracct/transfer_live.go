@@ -30,6 +30,7 @@
 package useracct
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"net"
@@ -243,17 +244,13 @@ func (t *transferJob) undoCutover() {
 			cp(vhostKeepDir+d+".conf", vhostDir+d+".conf")
 			os.Remove(vhostKeepDir + d + ".conf")
 		}
-		if zone := "/etc/bind/zones/" + d + ".zone"; conf.IsFile(zone + ".pre-move") {
-			cp(zone+".pre-move", zone)
-			os.Remove(zone + ".pre-move")
-		}
 	}
 	reloadCaddy()
-	sh.C("podman", "exec", "openpanel_dns", "rndc", "reload").Quiet().Run()
 	os.Remove(cutoverFile(t.username))
 }
 
 func (t *transferJob) undoRun() int {
+	t.restoreTTL()
 	if _, ok := loadCutover(t.username); !ok {
 		t.log("Nothing to undo for " + t.username + ".")
 		return 0
@@ -437,6 +434,8 @@ func (t *transferJob) goLive(domains []string) {
 	drain(ports)
 	sessions := t.saveSessions(rest)
 	defer os.RemoveAll(sessions)
+	caches := t.saveCaches(rest)
+	defer os.RemoveAll(caches)
 	// nothing may write anymore, databases are stopped so their files are complete and the rest only stands still
 	if len(rest) > 0 && podman.User(t.context, append([]string{"pause"}, rest...)...).Quiet().Run() != nil {
 		t.log("[!] Warning: some containers could not be paused.")
@@ -464,6 +463,7 @@ func (t *transferJob) goLive(domains []string) {
 				fail("The database didn't start on the destination.")
 			}
 		}
+		t.restoreCaches(caches)
 		t.remoteCompose("podman-compose up -d " + names)
 		t.restoreSessions(sessions)
 	}
@@ -497,6 +497,9 @@ func (t *transferJob) goLive(domains []string) {
 	}) {
 		fail("Caddy didn't accept the forwarding.")
 	}
+	if slices.Contains(rest, "varnish") {
+		t.warmVarnish(move)
+	}
 	// from here the destination has the newest data, going back would lose it
 	once.Do(func() {})
 	os.WriteFile(switchedFile(t.username), []byte(t.host+"\n"), 0o600)
@@ -511,15 +514,84 @@ func (t *transferJob) goLive(domains []string) {
 	time.Sleep(5 * time.Second)
 }
 
+const liveTTL = 300
+
+func ttlFile(account string) string { return mailStateDir + "/" + account + ".ttl" }
+
+var zoneDir = "/etc/bind/zones/" // a var for tests
+
+func zoneSum(zone string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(conf.Read(zone)))) }
+
+func reloadDNS() { sh.C("podman", "exec", "openpanel_dns", "rndc", "reload").Quiet().Run() }
+
+// lowerTTL runs first in a live transfer, others then ask for the new address sooner once it changes
+func (t *transferJob) lowerTTL(domains []string) {
+	t.restoreTTL() // left by a killed transfer
+	var marks strings.Builder
+	for _, d := range domains {
+		zone := zoneDir + d + ".zone"
+		if !conf.IsFile(zone) {
+			continue
+		}
+		old := conf.Read(zone)
+		low := dnszone.LowerTTL(old, liveTTL)
+		if low == old || !cp(zone, zone+".pre-move") {
+			continue
+		}
+		conf.WriteFileKeep(zone, dnszone.BumpSerial(low, time.Now()), false)
+		marks.WriteString(d + " " + zoneSum(zone) + "\n")
+	}
+	if marks.Len() == 0 {
+		return
+	}
+	os.MkdirAll(mailStateDir, 0o700)
+	conf.WriteTmp(ttlFile(t.username), []byte(marks.String()), 0o600)
+	reloadDNS()
+	t.log(fmt.Sprintf("DNS records are kept by others for %d minutes at most from now on.", liveTTL/60))
+}
+
+// lowered tells if a zone is still as lowerTTL left it, one edited meanwhile keeps its edits
+func lowered(account, domain string) bool {
+	return slices.Contains(conf.Lines(ttlFile(account)), domain+" "+zoneSum(zoneDir+domain+".zone"))
+}
+
+// restoreTTL puts the zones back when the visitors stay here
+func (t *transferJob) restoreTTL() {
+	if !conf.IsFile(ttlFile(t.username)) {
+		return
+	}
+	for _, l := range conf.Lines(ttlFile(t.username)) {
+		d, _, _ := strings.Cut(l, " ")
+		zone := zoneDir + d + ".zone"
+		if lowered(t.username, d) && conf.IsFile(zone+".pre-move") {
+			// one for the lower ttl and one for this, or secondary servers keep the lower one
+			conf.WriteFileKeep(zone, dnszone.BumpSerial(dnszone.BumpSerial(conf.Read(zone+".pre-move"), time.Now()), time.Now()), false)
+		}
+		os.Remove(zone + ".pre-move")
+	}
+	os.Remove(ttlFile(t.username))
+	reloadDNS()
+}
+
+// originalZone is the file with the zone's own ttl
+func originalZone(account, domain string) string {
+	if zone := zoneDir + domain + ".zone"; conf.IsFile(zone+".pre-move") && lowered(account, domain) {
+		return zone + ".pre-move"
+	}
+	return zoneDir + domain + ".zone"
+}
+
 // switchDNS points this server's zones at the destination, the kept copy lets a cancelled move put them back
 func (t *transferJob) switchDNS(domains []string) {
 	re := regexp.MustCompile(`(^|[^0-9.])` + regexp.QuoteMeta(t.currentIP) + `($|[^0-9.])`)
 	for _, d := range domains {
-		zone := "/etc/bind/zones/" + d + ".zone"
+		zone := zoneDir + d + ".zone"
 		if !conf.IsFile(zone) {
 			continue
 		}
-		cp(zone, zone+".pre-move")
+		if originalZone(t.username, d) == zone {
+			cp(zone, zone+".pre-move")
+		}
 		fmt.Println("[LIVE] Updating DNS zone for " + d + " locally")
 		if t.currentIP != "" {
 			conf.WriteFileKeep(zone, re.ReplaceAllString(conf.Read(zone), "${1}"+t.host+"${2}"), false)
@@ -527,7 +599,8 @@ func (t *transferJob) switchDNS(domains []string) {
 		t.updateZoneFile(zone)
 		conf.WriteFileKeep(zone, dnszone.BumpSerial(conf.Read(zone), time.Now()), false)
 	}
-	sh.C("podman", "exec", "openpanel_dns", "rndc", "reload").Quiet().Run()
+	os.Remove(ttlFile(t.username))
+	reloadDNS()
 }
 
 func (t *transferJob) liveDomains() []string {
