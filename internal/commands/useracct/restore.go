@@ -1149,7 +1149,7 @@ func (r *restoreJob) restoreDomains() {
 	// blocked IPs are rebuilt from the addresses alone, the archive's file is imported into every Caddy site of the account
 	if f := r.work + "/caddy/blocked.ips"; restoreRegular(f) && len(r.domains) > 0 {
 		var ips []string
-		for _, m := range regexp.MustCompile(`remote_ip\s+([0-9./]+)`).FindAllStringSubmatch(conf.Read(f), -1) {
+		for _, m := range regexp.MustCompile(`(?:remote|client)_ip\s+([0-9A-Fa-f./:]+)`).FindAllStringSubmatch(conf.Read(f), -1) {
 			ips = append(ips, m[1])
 		}
 		if len(ips) > 0 {

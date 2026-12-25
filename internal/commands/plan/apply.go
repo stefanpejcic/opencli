@@ -260,7 +260,7 @@ func apply(args []string) int {
 				setProp(fmt.Sprintf("CPUQuota=%d%%", pct))
 				fmt.Printf("- Ceiling:    [OK]   Unlimited CPU, safety ceiling at %d%%.\n", pct)
 			} else {
-				setProp("CPUQuota="+applyCPUPercent(cpu)+"%")
+				setProp("CPUQuota=" + applyCPUPercent(cpu) + "%")
 			}
 			setProp(fmt.Sprintf("IOWeight=%d", podman.IOWeight(cpu)))
 			if failed != nil {

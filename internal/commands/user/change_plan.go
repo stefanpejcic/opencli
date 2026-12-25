@@ -299,6 +299,7 @@ func changePlan(args []string) int {
 	} else {
 		fmt.Println("Error: Could not update plan_id in database — is MariaDB running?")
 	}
+	sh.Opencli("email-ratelimit", "--username="+c.username).Quiet().Background()
 	// a plan change only affects the user's plan/feature-set lookups
 	redis.DropUserCache(c.userID, dbUsername)
 	return 0

@@ -31,10 +31,10 @@ package user
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"opencli/internal/cli"
@@ -54,25 +54,44 @@ func init() {
 }
 
 var (
-	blockIPRe   = rx.New(`^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[1-2][0-9]|3[0-2]))?$`)
-	blockListRe = rx.New(`remote_ip\s+([0-9./]+)`)
+	blockListRe = rx.New(`(?:remote|client)_ip\s+([0-9A-Fa-f./:]+)`)
 )
 
-func blockValid(ip string) bool {
-	if !blockIPRe.MatchString(ip) {
-		return false
-	}
-	only, _, _ := strings.Cut(ip, "/")
-	for _, o := range strings.Split(only, ".") {
-		// a leading zero means octal, three digits can't pass 255 that way
-		if len(o) > 1 && o[0] == '0' {
-			continue
+// blockAddr is an IPv4 or IPv6 address or range as Caddy reads it, one it can't read would stop its reload for all websites
+func blockAddr(ip string) (string, bool) {
+	if strings.Contains(ip, "/") {
+		p, err := netip.ParsePrefix(ip)
+		// a /0 is everyone
+		if err != nil || p.Bits() == 0 {
+			return "", false
 		}
-		if n, _ := strconv.Atoi(o); n > 255 {
-			return false
-		}
+		return p.Masked().String(), true
 	}
-	return true
+	a, err := netip.ParseAddr(ip)
+	if err != nil || a.Zone() != "" {
+		return "", false
+	}
+	return a.Unmap().String(), true
+}
+
+// blockRules is the file Caddy imports, client_ip is the visitor behind Cloudflare too
+func blockRules(ips []string) string {
+	var b strings.Builder
+	b.WriteString("@blocked {\n")
+	for _, ip := range ips {
+		b.WriteString("    client_ip " + ip + "\n")
+	}
+	b.WriteString("}\n\nrespond @blocked \"Access Denied\" 403\n")
+	return b.String()
+}
+
+// blockedIn are the addresses in such a file, older ones have remote_ip
+func blockedIn(rules string) []string {
+	var out []string
+	for _, m := range blockListRe.FindAllStringSubmatch(rules, -1) {
+		out = append(out, m[1])
+	}
+	return out
 }
 
 func blockIP(args []string) int {
@@ -115,10 +134,8 @@ func blockIP(args []string) int {
 	}
 	if showIPs {
 		if conf.IsFile(denyFile) {
-			for _, l := range conf.Lines(denyFile) {
-				for _, m := range blockListRe.FindAllStringSubmatch(l, -1) {
-					fmt.Println(m[1])
-				}
+			for _, ip := range blockedIn(conf.Read(denyFile)) {
+				fmt.Println(ip)
 			}
 		}
 		return 0
@@ -129,21 +146,19 @@ func blockIP(args []string) int {
 
 	var valid []string
 	for _, ip := range strings.FieldsFunc(strings.ReplaceAll(list, "\n", " "), func(r rune) bool { return r == ' ' }) {
-		if blockValid(ip) {
-			fmt.Printf("Blocking IP %s for user %s...\n", ip, username)
-			valid = append(valid, ip)
+		if addr, ok := blockAddr(ip); ok {
+			fmt.Printf("Blocking IP %s for user %s...\n", addr, username)
+			valid = append(valid, addr)
 		} else {
 			fmt.Println("Warning: Invalid IP or CIDR skipped: " + ip)
 		}
 	}
-	os.MkdirAll(filepath.Dir(denyFile), 0o755) // <1.7.47
-	var b strings.Builder
-	b.WriteString("@blocked {\n")
-	for _, ip := range valid {
-		b.WriteString("    remote_ip " + ip + "\n")
+	// a rule without addresses blocks everyone
+	if len(valid) == 0 {
+		cli.Fail("ERROR: No valid IP addresses in the list, nothing changed.")
 	}
-	b.WriteString("}\n\nrespond @blocked \"Access Denied\" 403\n")
-	os.WriteFile(denyFile, []byte(b.String()), 0o644)
+	os.MkdirAll(filepath.Dir(denyFile), 0o755) // <1.7.47
+	os.WriteFile(denyFile, []byte(blockRules(valid)), 0o644)
 
 	domains, _ := sh.Opencli("domains-user", username).Out()
 	hasDomains := false

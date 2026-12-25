@@ -221,6 +221,7 @@ func rlAllUsers() {
 		if len(r) < 3 {
 			continue
 		}
+		r[0] = rlAccount(r[0])
 		tmp.WriteString(rlBuildRule(r[0], r[1], r[2]))
 		fmt.Printf("OK: %s limit=%s/hr domain=%s\n", r[0], r[1], r[2])
 	}
@@ -240,12 +241,18 @@ func rlTouch() {
 	}
 }
 
+var rlSuspendedRe = rx.New(`^SUSPENDED_[0-9]{14}_`)
+
+// rlAccount is the name without the suspended prefix, rules made while an account is suspended have to be found again after it
+func rlAccount(username string) string { return rlSuspendedRe.ReplaceAllString(username, "") }
+
 func rlUsername(user string) {
+	user = rlAccount(user)
 	fmt.Printf("Updating rules for user: %s\n", user)
 	rlTouch()
 	clean := rlRemove(rlOutput, "id=limit_"+user+"_")
 	var rules strings.Builder
-	rows := rlRows("SELECT p.max_hourly_email, d.domain_url FROM users u JOIN plans p ON u.plan_id = p.id JOIN domains d ON d.user_id = u.id WHERE u.username = '" + db.Escape(user) + "' AND p.max_hourly_email IS NOT NULL AND p.max_hourly_email > 0")
+	rows := rlRows("SELECT p.max_hourly_email, d.domain_url FROM users u JOIN plans p ON u.plan_id = p.id JOIN domains d ON d.user_id = u.id WHERE u.username = '" + db.Escape(db.StoredName(user)) + "' AND p.max_hourly_email IS NOT NULL AND p.max_hourly_email > 0")
 	for _, r := range rows {
 		if len(r) < 2 {
 			continue
@@ -267,7 +274,7 @@ func rlDomain(domain string) {
 		cli.Fail("ERROR: No user/plan found for domain '%s' (or limit is 0/NULL). Nothing changed.", domain)
 	}
 	f := strings.Split(row, "\t")
-	user, limit := f[0], ""
+	user, limit := rlAccount(f[0]), ""
 	if len(f) > 1 {
 		limit = f[1]
 	}
