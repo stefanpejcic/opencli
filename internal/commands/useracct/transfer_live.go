@@ -497,9 +497,6 @@ func (t *transferJob) goLive(domains []string) {
 	}) {
 		fail("Caddy didn't accept the forwarding.")
 	}
-	if slices.Contains(rest, "varnish") {
-		t.warmVarnish(move)
-	}
 	// from here the destination has the newest data, going back would lose it
 	once.Do(func() {})
 	os.WriteFile(switchedFile(t.username), []byte(t.host+"\n"), 0o600)

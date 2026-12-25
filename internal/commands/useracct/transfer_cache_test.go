@@ -142,13 +142,3 @@ func TestRedisMemoryMovesOver(t *testing.T) {
 		t.Fatalf("got %q", out)
 	}
 }
-
-func TestPopularPages(t *testing.T) {
-	l := func(uri string, status int, method string) string {
-		return fmt.Sprintf(`{"request":{"method":%q,"uri":%q},"status":%d}`+"\n", method, uri, status)
-	}
-	log := l("/b", 200, "GET") + l("/a", 200, "GET") + l("/a", 200, "GET") + l("/x", 404, "GET") + l("/cart", 200, "POST") + "junk\n"
-	if got := strings.Join(popularPages(strings.NewReader(log), 5), " "); got != "/a /b" {
-		t.Fatalf("got %s", got)
-	}
-}

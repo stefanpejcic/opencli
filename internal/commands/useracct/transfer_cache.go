@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/commands/useracct/transfer_cache.go
-// Description: Brings what redis, valkey and memcached keep in memory over to the destination and fills varnish there.
+// Description: Brings what redis, valkey and memcached keep in memory over to the destination.
 // Usage: imported by user-transfer
 // Author: Stefan Pejcic
 // Created: 25.12.2026
@@ -31,14 +31,12 @@ package useracct
 
 import (
 	"bufio"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -212,45 +210,4 @@ func writeMemcached(c *sh.Cmd, from io.Reader) error {
 			}
 		}
 	})
-}
-
-// popularPages are the most visited pages in a caddy access log
-func popularPages(r io.Reader, limit int) []string {
-	hits := map[string]int{}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(nil, 1<<20)
-	for sc.Scan() {
-		var l struct {
-			Status  int
-			Request struct{ Method, URI string }
-		}
-		if json.Unmarshal(sc.Bytes(), &l) == nil && l.Status == 200 && l.Request.Method == "GET" && strings.HasPrefix(l.Request.URI, "/") {
-			hits[l.Request.URI]++
-		}
-	}
-	pages := make([]string, 0, len(hits))
-	for p := range hits {
-		pages = append(pages, p)
-	}
-	sort.Slice(pages, func(i, j int) bool {
-		if hits[pages[i]] != hits[pages[j]] {
-			return hits[pages[i]] > hits[pages[j]]
-		}
-		return pages[i] < pages[j]
-	})
-	return pages[:min(limit, len(pages))]
-}
-
-// warmVarnish asks for the popular pages on the destination, varnish can't export its cache
-func (t *transferJob) warmVarnish(domains []string) {
-	var b strings.Builder
-	for _, d := range domains {
-		out, _ := sh.C("tail", "-n", "5000", "/var/log/caddy/domlogs/"+d+"/access.log").NoErr().Raw()
-		for _, p := range popularPages(strings.NewReader(out), 30) {
-			b.WriteString("curl --noproxy '*' -gsk -o /dev/null -m 20 --resolve " + shellQuote(d+":443:127.0.0.1") + " -- " + shellQuote("https://"+d+p) + "\n")
-		}
-	}
-	if b.Len() > 0 {
-		t.ssh("nohup sh -s >/dev/null 2>&1").Stdin(b.String()).Quiet().Background()
-	}
 }
