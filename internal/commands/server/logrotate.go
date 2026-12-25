@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/server/logrotate.go
 // Description: Configures logrotate for caddy, openpanel, syslog and limits the journald size.
-// Usage: opencli server-logrotate
+// Usage: opencli server-logrotate [--run]
 // Author: Stefan Pejcic
 // Created: 16.01.2024
-// Last Modified: 29.11.2026
+// Last Modified: 25.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -49,7 +49,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "server-logrotate",
 		Desc:  "Configures logrotate for caddy, openpanel, syslog and limits the journald size.",
-		Usage: "opencli server-logrotate",
+		Usage: "opencli server-logrotate [--run]",
 		Run:   logrotate,
 	})
 }
@@ -134,8 +134,61 @@ func syslogInOther(dir string) bool {
 	return false
 }
 
+const (
+	caddyLogrotate = "/etc/logrotate.d/caddy-logs"
+	// no dot in the name, run-parts skips those
+	caddyHourly = "/etc/cron.hourly/openpanel-caddy-logs"
+)
+
+// caddyDomainLog is a var so tests can use their own file
+var caddyDomainLog = "/etc/openpanel/caddy/templates/domain_log"
+
+// caddyRollOff leaves rotating to logrotate: after caddy rotates a log itself it opens the new one without append,
+// and every copytruncate then leaves a hole of zero bytes as big as the old log. True when it changed the file
+func caddyRollOff() bool {
+	var out []string
+	changed := false
+	for _, l := range conf.Lines(caddyDomainLog) {
+		t := strings.TrimSpace(l)
+		if t == "roll_disabled" {
+			return false
+		}
+		if strings.HasPrefix(t, "roll_") {
+			if !changed {
+				out = append(out, l[:strings.Index(l, "roll_")]+"roll_disabled")
+			}
+			changed = true
+			continue
+		}
+		out = append(out, l)
+	}
+	if changed {
+		conf.WriteInPlace(caddyDomainLog, strings.Join(out, "\n")+"\n")
+	}
+	return changed
+}
+
+// logrotateRun rotates caddy logs over the size limit, cron calls it every hour since logrotate itself runs once a day
+func logrotateRun() int {
+	if !conf.IsFile(caddyLogrotate) {
+		return 0
+	}
+	if !sh.LowPrio("logrotate", caddyLogrotate).OK() {
+		return 1
+	}
+	return 0
+}
+
 func logrotate(args []string) int {
 	requirement.Command("logrotate")
+
+	for _, a := range args {
+		if a != "--run" {
+			fmt.Println("Usage: opencli server-logrotate [--run]")
+			return 1
+		}
+		return logrotateRun()
+	}
 
 	enable := logrotateConf("logrotate_enable")
 	size := logrotateConf("logrotate_size_limit")
@@ -148,8 +201,8 @@ func logrotate(args []string) int {
 	}
 
 	// caddy, maxsize not size since size next to daily/weekly gets overridden and the limit never applied
-	caddyExisted := conf.IsFile("/etc/logrotate.d/caddy-logs")
-	conf.WriteInPlace("/etc/logrotate.d/caddy-logs", `/var/log/caddy/coraza_waf/*.log
+	caddyExisted := conf.IsFile(caddyLogrotate)
+	conf.WriteInPlace(caddyLogrotate, `/var/log/caddy/coraza_waf/*.log
 /var/log/caddy/domlogs/*/access.log {
     maxsize `+size+`
     rotate `+retention+`
@@ -167,9 +220,15 @@ func logrotate(args []string) int {
 
 	// only forced on first setup, update reruns this and used to rotate every log each time
 	if !caddyExisted {
-		sh.Run("logrotate", "-f", "/etc/logrotate.d/caddy-logs")
+		sh.Run("logrotate", "-f", caddyLogrotate)
+	}
+	if os.WriteFile(caddyHourly, []byte("#!/bin/sh\n# keeps website logs under logrotate_size_limit between the nightly rotations\nexec /usr/local/bin/opencli server-logrotate --run\n"), 0o755) == nil {
+		os.Chmod(caddyHourly, 0o755)
 	}
 	fmt.Println("Caddy log rotation configured.")
+	if caddyRollOff() {
+		fmt.Println("Caddy no longer rotates website logs itself, applies after Caddy is restarted.")
+	}
 
 	// syslog, our own file from older runs gets rewritten too since it had size instead of maxsize
 	ownSyslog := conf.IsFile("/etc/logrotate.d/syslog") && strings.Contains(conf.Read("/etc/logrotate.d/syslog"), syslogMarker)

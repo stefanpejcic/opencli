@@ -31,6 +31,7 @@ package domains
 
 import (
 	"bufio"
+	"bytes"
 	"compress/gzip"
 	"fmt"
 	"io"
@@ -693,7 +694,8 @@ func rlDomainStats(domain string, hours int) rlStat {
 			r = gz
 		}
 		b, _ := io.ReadAll(r)
-		data.Write(b)
+		// a log emptied under caddy can start with a hole of zero bytes, longer than the scanner takes
+		data.Write(bytes.TrimLeft(b, "\x00"))
 		fh.Close()
 	}
 	sc := bufio.NewScanner(strings.NewReader(data.String()))
