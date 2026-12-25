@@ -1,6 +1,7 @@
 package domains
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -40,19 +41,30 @@ func TestVhostApps(t *testing.T) {
 	}
 }
 
-func TestHoldAndReleaseLines(t *testing.T) {
-	off := holdLines(nginxVhost, []string{"node_a", "py.app", "api"})
-	want := strings.NewReplacer("        proxy_pass http://node_a", "        return 503; #suspended proxy_pass http://node_a", "    server api:4000", "    server 127.0.0.1:9 down; #suspended server api:4000").Replace(nginxVhost)
-	if off != want || holdLines(off, []string{"node_a", "api"}) != off {
-		t.Fatalf("got %s", off)
+func TestRenameVhost(t *testing.T) {
+	r, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := strings.Join(vhostApps(off, []string{"node_a", "api"}), " "); got != "api node_a" {
-		t.Fatal("a held app is still the website's", got)
+	put := func(name, text string) { r.WriteFile(name, []byte(text), 0o644) }
+	get := func(name string) string { b, _ := r.ReadFile(name); return string(b) }
+	put("a.com.conf", "mine")
+	for range 2 {
+		if err := renameIn(r, "a.com", true); err != nil || get("a.com.conf") != "" || get("a.com.conf.suspended") != "mine" {
+			t.Fatal(err, get("a.com.conf.suspended"))
+		}
 	}
-	if half := releaseLines(off, []string{"api"}); !strings.Contains(half, "\n    server api") || !strings.Contains(half, vhostOff) {
-		t.Fatalf("got %s", half)
+	// domains-add makes a default one while restoring
+	put("a.com.conf", "default")
+	renameIn(r, "a.com", true)
+	if get("a.com.conf") != "" || get("a.com.conf.suspended") != "mine" {
+		t.Fatal("the website's own vhost has to win")
 	}
-	if got := releaseLines(off, []string{"node_a", "api"}); got != nginxVhost {
-		t.Fatalf("got %s", got)
+	put("a.com.conf", "default")
+	if err := renameIn(r, "a.com", false); err != nil || get("a.com.conf") != "mine" || get("a.com.conf.suspended") != "" {
+		t.Fatal(err, get("a.com.conf"))
+	}
+	if err := renameIn(r, "a.com", false); err != nil || get("a.com.conf") != "mine" {
+		t.Fatal(err)
 	}
 }

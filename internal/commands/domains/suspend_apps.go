@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,21 +17,16 @@ import (
 )
 
 var (
-	appURLRe      = rx.New(`(?i)\b(?:https?|wss?|h2c?|grpcs?|fcgi|scgi|uwsgi|ajp)://([a-z0-9][a-z0-9._-]*)`)
-	appPassRe     = rx.New(`(?i)^\s*(?:server|grpc_pass|uwsgi_pass|scgi_pass|fastcgi_pass)\s+([a-z0-9][a-z0-9._-]*)(?::[0-9]+)?[\s;]`)
-	nginxUpstream = rx.New(`^\s*(?:proxy_pass|grpc_pass|uwsgi_pass|scgi_pass|server)\s`)
+	appURLRe     = rx.New(`(?i)\b(?:https?|wss?|h2c?|grpcs?|fcgi|scgi|uwsgi|ajp)://([a-z0-9][a-z0-9._-]*)`)
+	appPassRe    = rx.New(`(?i)^\s*(?:server|grpc_pass|uwsgi_pass|scgi_pass|fastcgi_pass)\s+([a-z0-9][a-z0-9._-]*)(?::[0-9]+)?[\s;]`)
+	phpServiceRe = regexp.MustCompile(`php-fpm-[0-9]+\.[0-9]+`)
 	// the account's own services, other websites and features use them too
 	sharedServiceRe = rx.New(`^(php-fpm-.*|nginx|openresty|apache|openlitespeed|litespeed|caddy|varnish|tor|docker-proxy|socket-proxy|cron|backup|mysql|mariadb|postgres|mongodb|redis|valkey|memcached|elasticsearch|opensearch)$`)
 )
 
-// a line nginx can't start with once its container is off
-const vhostOff = "return 503; #suspended "
-
 // lineApps are the names a vhost line sends visitors to
 func lineApps(l string) []string {
 	l = strings.TrimSpace(l)
-	l = strings.TrimPrefix(l, vhostOff)
-	l = strings.TrimPrefix(l, upstreamOff)
 	if strings.HasPrefix(l, "#") {
 		return nil
 	}
@@ -59,48 +55,17 @@ func vhostApps(vhost string, containers []string) []string {
 	return out
 }
 
-const upstreamOff = "server 127.0.0.1:9 down; #suspended "
+// vhostOff is put after a suspended website's vhost, webservers only load *.conf. With its app off nginx couldn't start for any website of the account
+const vhostOff = ".suspended"
 
-// holdLines turns off the nginx lines that need a stopped container, nginx looks their names up when it starts and wouldn't run for any website
-func holdLines(vhost string, stopped []string) string {
-	lines := strings.Split(vhost, "\n")
-	for i, l := range lines {
-		if strings.Contains(l, vhostOff) || strings.Contains(l, upstreamOff) || !nginxUpstream.MatchString(l) {
-			continue
-		}
-		if !slices.ContainsFunc(lineApps(l), func(n string) bool {
-			return slices.ContainsFunc(stopped, func(c string) bool { return strings.EqualFold(c, n) })
-		}) {
-			continue
-		}
-		text := strings.TrimLeft(l, " \t")
-		off := vhostOff
-		if strings.HasPrefix(text, "server") {
-			off = upstreamOff
-		}
-		lines[i] = l[:len(l)-len(text)] + off + text
-	}
-	return strings.Join(lines, "\n")
-}
-
-// releaseLines undoes it for the containers that run again
-func releaseLines(vhost string, started []string) string {
-	lines := strings.Split(vhost, "\n")
-	for i, l := range lines {
-		for _, off := range []string{vhostOff, upstreamOff} {
-			if strings.Contains(l, off) && slices.ContainsFunc(lineApps(l), func(n string) bool {
-				return slices.ContainsFunc(started, func(c string) bool { return strings.EqualFold(c, n) })
-			}) {
-				lines[i] = strings.Replace(l, off, "", 1)
-			}
-		}
-	}
-	return strings.Join(lines, "\n")
+type vhostFile struct {
+	text string
+	off  bool
 }
 
 // accountVhosts are the vhosts in an account's webserver volume by domain
-func accountVhosts(context string) map[string]string {
-	out := map[string]string{}
+func accountVhosts(context string) map[string]vhostFile {
+	out := map[string]vhostFile{}
 	root := tenantfs.Volume(context, "webserver_data")
 	r, err := tenantfs.OpenDir(root, root)
 	if err != nil {
@@ -114,25 +79,49 @@ func accountVhosts(context string) map[string]string {
 	names, _ := d.Readdirnames(-1)
 	d.Close()
 	for _, n := range names {
-		if domain, ok := strings.CutSuffix(n, ".conf"); ok {
-			if b, err := tenantfs.Read(root, root+"/"+n); err == nil {
-				out[domain] = string(b)
-			}
+		name, off := strings.CutSuffix(n, vhostOff)
+		domain, ok := strings.CutSuffix(name, ".conf")
+		if !ok || out[domain].off {
+			continue
+		}
+		if b, err := tenantfs.Read(root, root+"/"+n); err == nil {
+			out[domain] = vhostFile{string(b), off}
 		}
 	}
 	return out
 }
 
-func editVhosts(context string, fn func(string) string) {
+// renameVhost turns a domain's vhost off or on
+func renameVhost(context, domain string, off bool) error {
 	root := tenantfs.Volume(context, "webserver_data")
-	for domain, vhost := range accountVhosts(context) {
-		if fn(vhost) == vhost {
-			continue
-		}
-		if err := tenantfs.Edit(root, root+"/"+domain+".conf", func(in []byte) ([]byte, error) { return []byte(fn(string(in))), nil }); err != nil {
-			fmt.Fprintf(os.Stderr, "Warning: could not change the vhost of %s: %v\n", domain, err)
-		}
+	r, err := tenantfs.OpenDir(root, root)
+	if err != nil {
+		return nil // caddy mode has none
 	}
+	defer r.Close()
+	if err := renameIn(r, domain, off); err != nil {
+		return err
+	}
+	return olsEdit(context, func(s string) (string, error) { return olsHold(s, domain, off) })
+}
+
+func renameIn(r *os.Root, domain string, off bool) error {
+	on := filepath.Base(domain) + ".conf"
+	from, to := on, on+vhostOff
+	if !off {
+		from, to = to, from
+	}
+	if _, err := r.Lstat(on + vhostOff); err == nil && off {
+		// it's off already, a restore made a new default one next to it
+		if err := r.Remove(on); !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	if err := r.Rename(from, to); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func websiteSuspended(domain string) bool {
@@ -143,19 +132,39 @@ func appContainers(context string) []string {
 	return strings.Fields(podman.User(context, "ps", "-a", "--format", "{{.Names}}").NoErr().Timeout(20 * time.Second).Str())
 }
 
-// stopApps stops the containers behind a suspended website, one that another running website uses stays on
-func stopApps(domain, by string) {
+func stopSite(domain, by string) {
 	context := domainContext(domain)
 	if context == "" {
 		return
 	}
+	stopApps(context, domain, by)
+}
+
+func startSite(domain string) {
+	if context := domainContext(domain); context != "" {
+		startApps(context, domain)
+	}
+}
+
+// stopApps stops the containers behind a suspended website, one that another running website uses stays on
+func stopApps(context, domain, by string) {
 	vhosts := accountVhosts(context)
-	apps := vhostApps(vhosts[domain], appContainers(context))
+	apps := vhostApps(vhosts[domain].text, appContainers(context))
+	for d, v := range vhosts {
+		// the ones suspended before this existed too
+		if v.off || d != domain && !websiteSuspended(d) {
+			continue
+		}
+		if err := renameVhost(context, d, true); err != nil {
+			fmt.Printf("WARNING: the vhost of %s could not be turned off, its containers keep running: %v\n", d, err)
+			return
+		}
+	}
 	var stop []string
 	for _, c := range apps {
 		usedBy := ""
 		for d, v := range vhosts {
-			if d != domain && !websiteSuspended(d) && len(vhostApps(v, []string{c})) > 0 {
+			if d != domain && !v.off && !websiteSuspended(d) && len(vhostApps(v.text, []string{c})) > 0 {
 				usedBy = d
 			}
 		}
@@ -183,10 +192,6 @@ func stopApps(domain, by string) {
 		fmt.Printf("WARNING: the website's containers were not stopped: %v\n", err)
 		return
 	}
-	switch conf.Env("/home/"+context+"/.env", "WEB_SERVER") {
-	case "nginx", "openresty":
-		editVhosts(context, func(v string) string { return holdLines(v, stop) })
-	}
 	if podman.User(context, append([]string{"stop", "-t", "10"}, stop...)...).Quiet().Timeout(2*time.Minute).Run() != nil {
 		fmt.Println("WARNING: some containers could not be stopped: " + strings.Join(stop, ", "))
 		return
@@ -195,35 +200,33 @@ func stopApps(domain, by string) {
 }
 
 // startApps starts what was stopped with the website, also when it was another domain's suspension that stopped it
-func startApps(domain string) {
+func startApps(context, domain string) {
+	vhost := accountVhosts(context)[domain].text
 	st := domainlock.Load(domain)
-	context := st.Context
-	if context == "" {
-		if context = domainContext(domain); context == "" {
-			return
-		}
-	}
-	off := domainlock.Stopped(context)
-	if len(off) == 0 {
-		return
-	}
-	start := vhostApps(accountVhosts(context)[domain], off)
+	start := vhostApps(vhost, domainlock.Stopped(context))
 	// an app the vhost doesn't mention anymore, unless another suspended website has it too
 	own := st.Stopped
-	st.Stopped = nil
-	domainlock.Save(domain, st)
+	if len(own) > 0 {
+		st.Stopped = nil
+		domainlock.Save(domain, st)
+	}
 	others := domainlock.Stopped(context)
 	for _, c := range own {
 		if !slices.Contains(start, c) && !slices.Contains(others, c) {
 			start = append(start, c)
 		}
 	}
-	if len(start) == 0 {
-		return
+	for _, c := range start {
+		domainlock.DropStopped(context, c)
+	}
+	// sentinel may have stopped a php version only this website uses
+	for _, v := range phpServiceRe.FindAllString(vhost, -1) {
+		if !slices.Contains(start, v) && !podman.CtxIsRunning(context, v) {
+			start = append(start, v)
+		}
 	}
 	var ok []string
 	for _, c := range start {
-		domainlock.DropStopped(context, c)
 		if podman.User(context, "start", c).Quiet().Timeout(time.Minute).OK() ||
 			podman.ComposeUser(context, "up", "-d", "--no-deps", c).Dir("/home/"+context).Quiet().Timeout(3*time.Minute).OK() {
 			ok = append(ok, c)
@@ -231,13 +234,19 @@ func startApps(domain string) {
 			fmt.Println("WARNING: container " + c + " could not be started.")
 		}
 	}
-	if len(ok) == 0 {
-		return
+	if err := renameVhost(context, domain, false); err != nil {
+		fmt.Printf("WARNING: the vhost of %s could not be turned on: %v\n", domain, err)
 	}
-	editVhosts(context, func(v string) string { return releaseLines(v, ok) })
-	// the containers have new addresses
-	if ws := conf.Env("/home/"+context+"/.env", "WEB_SERVER"); ws != "" && podman.CtxIsRunning(context, ws) {
-		podman.ReloadWebserver(context, ws)
+	if ws := conf.Env("/home/"+context+"/.env", "WEB_SERVER"); ws != "" && ws != "caddy" && vhost != "" && podman.CtxIsRunning(context, ws) {
+		switch {
+		case ws == "openlitespeed" && podman.RegisterOLSVhosts(context):
+		case ws == "litespeed": // reads the vhosts only when it starts, same as for a new domain
+			podman.RestartWebserver(context, ws)
+		default:
+			podman.ReloadWebserver(context, ws)
+		}
 	}
-	fmt.Println("Started containers of the website: " + strings.Join(ok, ", "))
+	if len(ok) > 0 {
+		fmt.Println("Started containers of the website: " + strings.Join(ok, ", "))
+	}
 }

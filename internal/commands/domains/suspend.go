@@ -174,7 +174,7 @@ func suspend(args []string) int {
 		}
 		// admin can take over or update a suspension, users can't touch an admin one
 		if by != "admin" || (currentBy == "admin" && template == "" && comment == "") {
-			stopApps(domain, by)
+			stopSite(domain, by)
 			if len(only) > 1 {
 				notifySuspended(domain, what, by, reason, comment)
 				fmt.Println("Domain suspended successfully.")
@@ -205,7 +205,7 @@ func suspend(args []string) int {
 		fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", confTemplate)
 	}
 	conf.WriteInPlace(vhost, b.String())
-	stopApps(domain, by)
+	stopSite(domain, by)
 
 	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
 

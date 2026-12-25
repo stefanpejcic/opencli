@@ -198,6 +198,13 @@ func writeSendList() error {
 
 var webByAdmin = rx.New(`(?m)^# suspended_by: admin`)
 
+var webSuspended = rx.New(`(?m)^# suspended_by:`)
+
+// WebSuspended tells if a domain shows the suspended page
+func WebSuspended(domain string) bool {
+	return webSuspended.MatchString(conf.Read(vhosts + filepath.Base(domain) + ".conf"))
+}
+
 // ByAdmin tells if an administrator suspended anything of the domain
 func ByAdmin(domain string) bool {
 	st := Load(domain)

@@ -376,7 +376,7 @@ func transfer(args []string) int {
 func (t *transferJob) suspendServicesThere() {
 	for _, d := range t.domainList() {
 		st := domainlock.Load(d)
-		if len(st.Services)+len(st.Stopped) == 0 || slices.Contains(t.skippedDomains, d) {
+		if len(st.Services) == 0 && len(st.Stopped) == 0 || slices.Contains(t.skippedDomains, d) {
 			continue
 		}
 		if len(st.Services) == 0 {
@@ -392,7 +392,7 @@ func (t *transferJob) suspendServicesThere() {
 	}
 }
 
-// copyState keeps the list of stopped app containers, unsuspending the website there starts them
+// copyState keeps what was stopped with the website, unsuspending it there starts it
 func (t *transferJob) copyState(domain string) {
 	f := domainlock.Dir + domain + ".json"
 	t.rsync(f, t.remote(f)).Quiet().Run()

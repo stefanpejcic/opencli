@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/backups"
 	"opencli/internal/cli"
+	"opencli/internal/commands/domains"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnszone"
@@ -164,6 +165,8 @@ func (j *delJob) getWebServer() {
 func (j *delJob) vhostDelete() {
 	j.log("Deleting /etc/" + j.webServer + "/sites-available/" + j.domain + ".conf")
 	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf")
+	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf.suspended")
+	domains.ForgetOLS(j.ctx, j.domain)
 	j.log("Reloading " + j.webServer + " to apply changes")
 	silence(func() { podman.ReloadWebserver(j.ctx, j.webServer) })
 }

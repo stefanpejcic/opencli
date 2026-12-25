@@ -52,7 +52,7 @@ func Of(command string, args []string) Target {
 	arg := func(i int) string { return cli.Arg(args, i) }
 	none := Target{}
 	switch command {
-	case "user-password", "user-email", "user-2fa", "user-rename", "user-block_ip", "user-mcp", "user-litespeed",
+	case "user-rename", "user-block_ip", "user-mcp", "user-litespeed",
 		"php-default", "php-snuffleupagus", "websites-scan":
 		return user(arg(0))
 	case "files-fix_permissions":
@@ -228,6 +228,10 @@ func Blocks(command string, args []string) string {
 func locked(command string, args []string) string {
 	service, name, t := domainlock.Mail, "Email", Target{}
 	switch {
+	case command == "php-domain" && cli.Arg(args, 1) == "--update", command == "domains-docroot" && cli.Arg(plain(args), 1) == "update":
+		if d := cli.Arg(plain(args), 0); domainlock.WebSuspended(d) {
+			return "Error: The website of domain '" + d + "' is suspended, unsuspend the domain first."
+		}
 	case command == "ftp-add":
 		service, name, t = domainlock.FTP, "FTP", domain(cli.Arg(args, 0))
 	case command == "email-setup" && cli.Arg(plain(args), 0) != "config":

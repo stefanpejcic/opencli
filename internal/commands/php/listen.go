@@ -290,7 +290,7 @@ parse:
 				phplisten.CaddyConfProxy(cf)
 			}
 			vf := vhostDir + "/" + domain + ".conf"
-			if !conf.IsFile(vf) {
+			if !conf.IsFile(vf) && !conf.IsFile(vf+".suspended") {
 				tpl := "/etc/openpanel/nginx/vhosts/1.1/docker_" + webServer + "_domain.conf"
 				b, err := os.ReadFile(tpl)
 				if err != nil {
@@ -304,12 +304,14 @@ parse:
 	}
 
 	files, _ := filepath.Glob(vhostDir + "/*.conf")
+	off, _ := filepath.Glob(vhostDir + "/*.conf.suspended") // of suspended websites
+	files = append(files, off...)
 	for _, f := range files {
 		base := filepath.Base(f)
 		if strings.HasPrefix(base, ".") || !conf.IsFile(f) {
 			continue
 		}
-		name := strings.TrimSuffix(base, ".conf")
+		name := strings.TrimSuffix(strings.TrimSuffix(base, ".suspended"), ".conf")
 		// read first and never write an empty result, a failed read must not wipe the vhost
 		b, err := tenantfs.Read(wsVolume, f)
 		vhost := strings.TrimRight(string(b), "\n")
