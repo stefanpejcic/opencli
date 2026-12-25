@@ -37,6 +37,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/ftplock"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
@@ -77,6 +78,11 @@ func unsuspend(args []string) int {
 	u.renameInDB()
 	u.unsuspendDomains()
 	u.startContainers()
+	if n, err := ftplock.Set(u.context, false); err != nil {
+		cli.Errf("WARNING: FTP accounts of '%s' could not be unlocked: %v", u.username, err)
+	} else if n > 0 && u.debug {
+		fmt.Printf("Unlocked %d FTP account(s)\n", n)
+	}
 	return 0
 }
 

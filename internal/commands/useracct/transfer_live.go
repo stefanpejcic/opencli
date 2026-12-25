@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/dnszone"
+	"opencli/internal/ftplock"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -230,6 +231,7 @@ func (t *transferJob) undoCutover() {
 		return
 	}
 	t.log("Putting the account back on this server ...")
+	ftplock.Set(t.context, false)
 	if len(c.stopped) > 0 {
 		podman.User(t.context, append([]string{"start"}, c.stopped...)...).Quiet().Run()
 		for _, n := range c.stopped {
@@ -432,6 +434,10 @@ func (t *transferJob) goLive(domains []string) {
 		fail("Caddy didn't accept the forwarding.")
 	}
 	drain(ports)
+	// an upload that lands here after the last copy would be lost, the destination has these logins open already
+	if _, err := ftplock.Set(t.context, true); err != nil {
+		t.log("[!] Warning: FTP accounts could not be locked on this server: " + err.Error())
+	}
 	sessions := t.saveSessions(rest)
 	defer os.RemoveAll(sessions)
 	caches := t.saveCaches(rest)

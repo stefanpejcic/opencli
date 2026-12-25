@@ -36,6 +36,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/ftplock"
 )
 
 func init() {
@@ -67,6 +68,12 @@ func password(args []string) int {
 	checkPassword(newPass, "new")
 
 	hashed := hashPassword(newPass, false)
+	// a suspended account stays locked, unsuspend opens it with the new password
+	for _, r := range readRows(list) {
+		if r.user == username && ftplock.Locked(r.pass) {
+			hashed = ftplock.Hash(hashed, true)
+		}
+	}
 	if ftpExec("usermod", "-p", hashed, username).Run() == nil {
 		// new hash in the second field of this user's line
 		b, _ := os.ReadFile(list)

@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/user/suspend.go
-// Description: Suspend user: stop all containers and suspend domains.
-// Usage: opencli user-suspend <USERNAME> [-y] [--debug]
+// Description: Suspend user: stop all containers, suspend domains and lock FTP accounts.
+// Usage: opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 25.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/ftplock"
 	"opencli/internal/grant"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
@@ -48,7 +49,7 @@ import (
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "user-suspend",
-		Desc:  "Suspend user: stop all containers and suspend domains.",
+		Desc:  "Suspend user: stop all containers, suspend domains and lock FTP accounts.",
 		Usage: "opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]",
 		Run:   suspend,
 	})
@@ -106,6 +107,7 @@ func suspend(args []string) int {
 	if !s.keepVhosts {
 		s.suspendDomains()
 	}
+	s.lockFTP()
 	s.stopContainers()
 	s.renameInDB()
 	return 0
@@ -178,6 +180,16 @@ func suspendFileMarked(p string) bool {
 		}
 	}
 	return false
+}
+
+// lockFTP is needed since the FTP server is shared, it keeps running and would still take uploads
+func (s *suspendCtx) lockFTP() {
+	n, err := ftplock.Set(s.context, true)
+	if err != nil {
+		cli.Errf("WARNING: FTP accounts of '%s' could not be locked: %v", s.username, err)
+	} else if n > 0 && s.debug {
+		fmt.Printf("Locked %d FTP account(s)\n", n)
+	}
 }
 
 func (s *suspendCtx) stopContainers() {

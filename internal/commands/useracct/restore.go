@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/ftplock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/reseller"
@@ -1354,7 +1355,8 @@ func (r *restoreJob) restoreFTP() {
 		for len(f) < 6 {
 			f = append(f, "")
 		}
-		fu, hp, dir := f[0], f[1], f[2]
+		// a backup of a suspended account has its logins locked, unsuspend opens them
+		fu, hp, dir := f[0], ftplock.Hash(f[1], false), f[2]
 		if fu == "" {
 			continue
 		}
@@ -1388,6 +1390,11 @@ func (r *restoreJob) restoreFTP() {
 			continue
 		}
 		sh.C("podman", "exec", "openadmin_ftp", "useradd", "-d", nd, "-s", "/sbin/nologin", "-g", r.context, "-M", fu, "--badname").NoErr().Run()
+		if ftplock.Locked(f[1]) && !strings.HasPrefix(r.username, "SUSPENDED_") {
+			l = strings.Replace(l, "|"+f[1]+"|", "|"+hp+"|", 1)
+		} else {
+			hp = f[1]
+		}
 		sh.C("podman", "exec", "openadmin_ftp", "usermod", "-p", hp, fu).Run()
 		kept = append(kept, l)
 		r.log("FTP user restored: " + fu)
