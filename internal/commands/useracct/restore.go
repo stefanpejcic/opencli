@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/ftplock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
@@ -325,6 +326,7 @@ func restore(args []string) int {
 	r.restoreDomains()
 	r.restoreFTP()
 	r.restoreEmail()
+	r.suspendServices()
 	r.restoreDocker()
 
 	// 9) Reload services + quotas
@@ -1410,6 +1412,19 @@ func (r *restoreJob) restoreFTP() {
 }
 
 // 7) Email, existing mailboxes are skipped
+// suspendServices needs the restored FTP accounts and mailboxes
+func (r *restoreJob) suspendServices() {
+	files, _ := filepath.Glob(r.work + "/caddy/suspended/*.json")
+	for _, f := range files {
+		domain := strings.TrimSuffix(filepath.Base(f), ".json")
+		if st := domainlock.Read(f); restoreRegular(f) && len(st.Services) > 0 && r.mailKeyOK("x@"+domain) {
+			if sh.Opencli("domains-suspend", domain, "--only="+strings.Join(st.Services, ","), "--by="+st.By, "--comment="+st.Comment).Quiet().Run() != nil {
+				r.warn("Email or FTP of '" + domain + "' was suspended in the archive and could not be suspended here.")
+			}
+		}
+	}
+}
+
 func (r *restoreJob) restoreEmail() {
 	ed := r.work + "/emails"
 	dms := "/usr/local/mail/openmail/docker-data/dms/config"
@@ -1515,7 +1530,8 @@ func (r *restoreJob) restoreEmail() {
 			r.emailsSkipped++
 			continue
 		}
-		appendFile(adst, addr+"|"+hash+"\n")
+		// the domain is suspended again when everything is back
+		appendFile(adst, addr+"|"+domainlock.Hash(hash, false)+"\n")
 		r.emailsAdded++
 		r.log("Mailbox restored: " + addr)
 	}

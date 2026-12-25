@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
 	"opencli/internal/grant"
 	"opencli/internal/mail"
@@ -215,6 +216,7 @@ func (j *delJob) deleteFromDB() {
 	var paths []string
 	waflog.Purge(strings.Split(urls, ",")...)
 	for _, d := range strings.Split(urls, ",") {
+		domainlock.Forget(d)
 		if strings.HasPrefix(storage, "/") && storage != "user_dir" {
 			paths = append(paths, storage+"/"+d)
 		}

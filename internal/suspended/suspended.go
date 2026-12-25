@@ -8,6 +8,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/rx"
 )
 
@@ -115,7 +116,7 @@ func Of(command string, args []string) Target {
 		if arg(1) != "--check" {
 			return domain(arg(0))
 		}
-	case "domains-update_ns":
+	case "domains-update_ns", "domains-suspend", "domains-unsuspend":
 		return domain(arg(0))
 	case "php-domain":
 		if arg(1) == "--update" {
@@ -210,8 +211,28 @@ func Blocks(command string, args []string) string {
 	if name := find(Of(command, args)); name != "" {
 		return "Error: User '" + name + "' is suspended, unsuspend the account first."
 	}
+	if why := locked(command, args); why != "" {
+		return why
+	}
 	if slices.Contains(handles, command) {
 		os.Setenv(passEnv, "1")
+	}
+	return ""
+}
+
+// locked is for one suspended service of a domain, a new account or password would open it again
+func locked(command string, args []string) string {
+	service, name, t := domainlock.Mail, "Email", Target{}
+	switch {
+	case command == "ftp-add":
+		service, name, t = domainlock.FTP, "FTP", domain(cli.Arg(args, 0))
+	case command == "email-setup" && cli.Arg(plain(args), 0) != "config":
+		t = ofEmail(plain(args))
+	}
+	for _, d := range t.Domains {
+		if domainlock.Load(d).Has(service) {
+			return "Error: " + name + " of domain '" + d + "' is suspended, unsuspend the domain first."
+		}
 	}
 	return ""
 }

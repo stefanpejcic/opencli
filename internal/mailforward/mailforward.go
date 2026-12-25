@@ -120,7 +120,8 @@ func owner(l string) string {
 // a session that's already open stays where it is until it's closed, mail programs come back by themselves
 const kick = `while read -r name; do doveadm kick "$name"; doveadm proxy kick "$name"; done >/dev/null 2>&1`
 
-func reconnect(names []string) {
+// Reconnect closes the open sessions of these logins
+func Reconnect(names []string) {
 	sh.C("podman", "exec", "-i", container, "sh", "-c", kick).Stdin(strings.Join(names, "\n") + "\n").Quiet().Timeout(2 * time.Minute).Run()
 }
 
@@ -157,7 +158,7 @@ func On(domains []string, ip, there string) (on, skipped int, err error) {
 		edit(func(address, _ string) bool { return want[address] }, "")
 		return 0, skipped, errNotApplied
 	}
-	reconnect(names)
+	Reconnect(names)
 	return len(want), skipped, nil
 }
 
@@ -178,7 +179,7 @@ func Off(domains []string) (int, error) {
 	if !ok {
 		return n, errNotApplied
 	}
-	reconnect(names)
+	Reconnect(names)
 	return n, nil
 }
 

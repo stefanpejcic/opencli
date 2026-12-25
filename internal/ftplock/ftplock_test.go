@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"opencli/internal/domainlock"
 )
 
 func TestSetKeepsPasswordsAndOtherFields(t *testing.T) {
@@ -43,5 +45,27 @@ func TestSetKeepsPasswordsAndOtherFields(t *testing.T) {
 	}
 	if n, err := Set("nobody", true); n != 0 || err != nil {
 		t.Fatal(n, err)
+	}
+}
+
+func TestSuspendedDomainStaysLocked(t *testing.T) {
+	Dir, refresh, domainlock.Dir = t.TempDir()+"/", func() {}, t.TempDir()+"/"
+	t.Setenv("PATH", t.TempDir())
+	os.MkdirAll(Dir+"bob", 0o755)
+	const list = "a@x.com|$6$a|/|1|1\nb@y.com|$6$b|/|1|1"
+	os.WriteFile(Dir+"bob/users.list", []byte(list), 0o644)
+	read := func() string { b, _ := os.ReadFile(Dir + "bob/users.list"); return string(b) }
+	domainlock.Save("x.com", domainlock.State{Services: []string{domainlock.FTP}})
+	if n, _ := SetDomain("bob", "x.com", true); n != 1 {
+		t.Fatal(n)
+	}
+	locked := read()
+	Set("bob", true)
+	if Set("bob", false); read() != locked || strings.Count(locked, "|!") != 1 {
+		t.Fatal(read())
+	}
+	domainlock.Save("x.com", domainlock.State{})
+	if SetDomain("bob", "x.com", false); read() != list {
+		t.Fatal(read())
 	}
 }

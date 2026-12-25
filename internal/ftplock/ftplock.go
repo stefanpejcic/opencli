@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/sh"
 )
 
@@ -38,8 +39,18 @@ const apply = `while read -r name hash; do
     ps -o pid,args | grep -F "/$name: " | grep "vsftpd:" | grep -v grep | awk '{print $1}' | xargs -r kill 2>/dev/null
 done`
 
-// Set locks or unlocks every FTP login of an account and returns how many changed, locking also ends their open connections
+// Set locks or unlocks every FTP login of an account and returns how many changed, a suspended domain's logins stay locked
 func Set(ctx string, lock bool) (int, error) {
+	return set(ctx, lock, func(domain string) bool { return lock || !domainlock.Load(domain).Has(domainlock.FTP) })
+}
+
+// SetDomain does it for the logins of one domain
+func SetDomain(ctx, name string, lock bool) (int, error) {
+	return set(ctx, lock, func(domain string) bool { return strings.EqualFold(domain, name) })
+}
+
+// locking also ends their open connections
+func set(ctx string, lock bool, pick func(domain string) bool) (int, error) {
 	list := Dir + ctx + "/users.list"
 	b, err := os.ReadFile(list)
 	if os.IsNotExist(err) {
@@ -53,7 +64,7 @@ func Set(ctx string, lock bool) (int, error) {
 	n := 0
 	for i, l := range lines {
 		f := strings.Split(l, "|")
-		if len(f) < 2 || f[0] == "" || Locked(f[1]) == lock {
+		if len(f) < 2 || f[0] == "" || Locked(f[1]) == lock || !pick(f[0][strings.LastIndex(f[0], "@")+1:]) {
 			continue
 		}
 		f[1] = Hash(f[1], lock)

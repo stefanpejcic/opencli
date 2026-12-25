@@ -44,6 +44,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnszone"
+	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
 	"opencli/internal/extdata"
 	"opencli/internal/mail"
@@ -296,6 +297,7 @@ func (j *delJob) deleteCaddyFiles() {
 	j.log("Removing domain from the proxy")
 	os.Remove("/etc/openpanel/caddy/domains/" + j.domain + ".conf")
 	os.Remove("/etc/openpanel/caddy/suspended_domains/" + j.domain + ".conf")
+	domainlock.Forget(j.domain)
 	if bare, ok := strings.CutPrefix(j.domain, "www."); ok {
 		setWWW(bare, true)
 	}

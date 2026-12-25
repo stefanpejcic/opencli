@@ -38,7 +38,9 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/hostcert"
+	"opencli/internal/mailforward"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	wm "opencli/internal/webmail"
@@ -64,6 +66,8 @@ func setupBg(args []string) int {
 		suWaitOwner(user+"@"+domain, uid)
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
+	case "domain-lock":
+		suDomainLock(cli.Arg(args, 1))
 	case "send-access":
 		// the 2.1.0 update runs it where addresses were suspended before
 		if !podman.CanExec(container) || !suEnforceSendList() {
@@ -90,6 +94,39 @@ func suWaitOwner(address, uid string) {
 		}
 		if i%4 == 0 {
 			sh.C("podman", "exec", container, "sh", "-c", suForceReload).Quiet().Run()
+		}
+	}
+}
+
+// suDomainLock makes the mailserver use what domains-suspend changed, sessions that are open would go on without this
+func suDomainLock(domain string) {
+	if !podman.CanExec(container) {
+		return
+	}
+	locked := domainlock.Load(domain).Has(domainlock.Mail)
+	if locked {
+		suEnforceSendList()
+	}
+	sh.C("podman", "exec", container, "postfix", "reload").Quiet().Run()
+	if !locked {
+		return
+	}
+	at := "@" + strings.ToLower(domain)
+	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+		var names []string
+		open := false
+		for _, l := range strings.Split(mailforward.Loaded(), "\n") {
+			// aliases have the mailbox's hash
+			f := strings.SplitN(l, ":", 3)
+			if len(f) < 3 || !strings.HasSuffix(strings.ToLower(f[0]), at) && !strings.Contains(f[2], "/"+at[1:]+"/") {
+				continue
+			}
+			names = append(names, f[0])
+			open = open || domainlock.Hash(f[1], true) != f[1]
+		}
+		if !open {
+			mailforward.Reconnect(names)
+			return
 		}
 	}
 }

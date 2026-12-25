@@ -36,6 +36,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -76,9 +77,31 @@ func unsuspend(args []string) int {
 	vhost := "/etc/openpanel/caddy/domains/" + domain + ".conf"
 	suspendedVhost := "/etc/openpanel/caddy/suspended_domains/" + domain + ".conf"
 
-	if !conf.IsFile(suspendedVhost) {
-		fmt.Printf("Domain %s is not suspended.\n", domain)
+	done := false
+	if st := domainlock.Load(domain); len(st.Services) > 0 {
+		if by != "admin" && st.By == "admin" {
+			if !conf.IsFile(suspendedVhost) {
+				fmt.Printf("ERROR: Domain %s was suspended by the administrator and can only be unsuspended by them.\n", domain)
+				return 1
+			}
+		} else if err := unlockServices(domain); err != nil {
+			fmt.Printf("ERROR: email or FTP of %s could not be unsuspended: %v\n", domain, err)
+			return 1
+		} else {
+			done = true
+		}
+	}
+	notSuspended := func() int {
+		if done {
+			notifyUnsuspended(domain)
+		} else {
+			fmt.Printf("Domain %s is not suspended.\n", domain)
+		}
 		return 0
+	}
+
+	if !conf.IsFile(suspendedVhost) {
+		return notSuspended()
 	}
 	current := conf.Read(vhost)
 	// while the account is suspended that copy is the only real vhost, don't touch it
@@ -89,8 +112,7 @@ func unsuspend(args []string) int {
 	// a copy left behind by an older unsuspend must not overwrite a live, unsuspended vhost
 	if !suspendedRe.MatchString(current) {
 		os.Remove(suspendedVhost)
-		fmt.Printf("Domain %s is not suspended.\n", domain)
-		return 0
+		return notSuspended()
 	}
 	if by != "admin" && suspendedByAdminRe.MatchString(current) {
 		fmt.Printf("ERROR: Domain %s was suspended by the administrator and can only be unsuspended by them.\n", domain)
@@ -102,8 +124,12 @@ func unsuspend(args []string) int {
 
 	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
 
+	notifyUnsuspended(domain)
+	return 0
+}
+
+func notifyUnsuspended(domain string) {
 	sh.Opencli("sentinel", "--action=domains_status", "--title=Domain name "+domain+" unsuspended", "--message=Domain name "+domain+" has been unsuspended.").Quiet().Background()
 
 	fmt.Println("Domain unsuspended successfully.")
-	return 0
 }

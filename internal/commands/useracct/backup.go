@@ -45,6 +45,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/sh"
@@ -428,6 +429,9 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 			}
 			if f := "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
 				b.log(sub + "├── Suspended")
+			}
+			if f := domainlock.Dir + d + ".json"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
+				b.log(sub + "├── Suspended email or FTP")
 			}
 			if f := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/acme/") == nil {
 				b.log(sub + "├── Let's Encrypt SSL")

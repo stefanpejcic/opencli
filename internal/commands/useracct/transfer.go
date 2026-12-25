@@ -37,6 +37,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -45,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/requirement"
@@ -351,6 +353,7 @@ func transfer(args []string) int {
 	}
 	os.Remove("/tmp/" + t.context + "_uid_map.txt")
 	t.restartServicesOnTarget()
+	t.suspendServicesThere()
 	if t.live && t.keyValue != "" {
 		t.forwardMail(t.domainList())
 	}
@@ -367,6 +370,20 @@ func transfer(args []string) int {
 	}
 	t.log("SUCCESS: Transfer process for user " + t.username + " completed.")
 	return 0
+}
+
+// suspendServicesThere needs the copied FTP accounts and mailboxes, their passwords went over locked
+func (t *transferJob) suspendServicesThere() {
+	for _, d := range t.domainList() {
+		st := domainlock.Load(d)
+		if len(st.Services) == 0 || slices.Contains(t.skippedDomains, d) {
+			continue
+		}
+		cmd := "opencli domains-suspend " + bashQuote(d) + " --only=" + strings.Join(st.Services, ",") + " --by=" + st.By + " --comment=" + bashQuote(st.Comment)
+		if !t.ssh(cmd).Stdin("").Quiet().OK() {
+			t.log("[!] Warning: email or FTP of " + d + " is suspended here and could not be marked as suspended on " + t.host + ".")
+		}
+	}
 }
 
 func (t *transferJob) formatCommands() {
