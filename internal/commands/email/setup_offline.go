@@ -76,6 +76,7 @@ func suHasKey(file, key, sep string, ci bool) bool {
 
 // suEdit goes over a file, fn gets each line without the newline and says whether to keep it and its new text
 func suEdit(file string, fn func(l string) (string, bool)) {
+	defer conf.Lock(file)()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return

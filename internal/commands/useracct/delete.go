@@ -230,6 +230,7 @@ func (j *delJob) deleteFromDB() {
 			"/etc/bind/zones/"+d+".zone",
 		)
 		named := "/etc/bind/named.conf.local"
+		unlock := conf.Lock(named)
 		if strings.Contains(conf.Read(named), `zone "`+d+`"`) {
 			start, err1 := regexp.Compile(`zone "` + regexp.QuoteMeta(d) + `" IN {`)
 			end := regexp.MustCompile(`};`)
@@ -256,6 +257,7 @@ func (j *delJob) deleteFromDB() {
 				conf.WriteFileKeep(named, out, false)
 			}
 		}
+		unlock()
 	}
 	for _, p := range paths {
 		os.RemoveAll(p)

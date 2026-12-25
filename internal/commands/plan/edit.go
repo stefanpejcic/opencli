@@ -140,7 +140,7 @@ func edit(args []string) int {
 		}
 	}
 
-	if db.Cmd("SELECT id FROM plans WHERE id='"+id+"';", "-N", "-B").Str() == "" {
+	if db.Cmd("SELECT id FROM plans WHERE id='"+db.Escape(id)+"';", "-N", "-B").Str() == "" {
 		fmt.Printf("ERROR: Plan with id '%s' does not exist.\n", id)
 		return 1
 	}
@@ -159,6 +159,11 @@ func edit(args []string) int {
 		return 1
 	}
 
+	// plans are looked up by name when an account changes plan
+	if db.Value("SELECT id FROM plans WHERE name='"+db.Escape(name)+"' AND id<>'"+id+"' LIMIT 1") != "" {
+		fmt.Printf("Error: Plan name '%s' already exists. Please choose another name.\n", name)
+		return 1
+	}
 	if !editUpdate(id, name, description, ftp, emails, domains, websites, disk, inodes, databases, cpu, ram, bandwidth, feature, quota, hourly, debug) {
 		return 1
 	}

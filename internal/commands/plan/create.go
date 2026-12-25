@@ -176,7 +176,7 @@ func create(args []string) int {
 		esc, db.Escape(description), emails, ftp, domains, websites, disk+" GB", inodes, databases, cpu, ram+"g", bandwidth, db.Escape(feature), quota, hourly)
 	if db.Exec(sql) != nil {
 		fmt.Println("Failed to create plan: " + name)
-		return 0
+		return 1
 	}
 	if resellerFile != "" {
 		createGrant(esc, resellerFile)

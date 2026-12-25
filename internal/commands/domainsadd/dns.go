@@ -296,6 +296,7 @@ func (d *dnsJob) deleteZone(domain, yes string) {
 		d.moveToBackup(domain)
 		// drop the zone from named.conf.local and reload bind, otherwise it keeps serving a zone whose file is gone and the next reconfig errors on the missing file
 		ncl := addNamedConfLocal
+		defer conf.Lock(ncl)()
 		if conf.IsFile(ncl) && strings.Contains(conf.Read(ncl), `zone "`+domain+`"`) {
 			var keep []string
 			for _, l := range strings.Split(strings.TrimSuffix(conf.Read(ncl), "\n"), "\n") {
@@ -303,12 +304,7 @@ func (d *dnsJob) deleteZone(domain, yes string) {
 					keep = append(keep, l)
 				}
 			}
-			if len(keep) > 0 {
-				s := strings.Join(keep, "\n") + "\n"
-				if os.WriteFile(ncl+".tmp", []byte(s), 0o666&^0o022) == nil {
-					os.Rename(ncl+".tmp", ncl)
-				}
-			}
+			writeLines(ncl, keep)
 		}
 		d.rndc("reconfig")
 	}
@@ -466,9 +462,11 @@ func (d *dnsJob) create(domain string) {
 	os.WriteFile(dnsZones+domain+".zone", []byte(content+"\n"), 0o666&^0o022)
 
 	// delete drops the zone from named.conf.local, without it back bind never loaded the new file
+	unlock := conf.Lock(addNamedConfLocal)
 	if !strings.Contains(conf.Read(addNamedConfLocal), `zone "`+domain+`"`) {
 		appendFile(addNamedConfLocal, `zone "`+domain+`" IN { type master; file "`+dnsZones+domain+`.zone"; };`+"\n")
 	}
+	unlock()
 	d.rndc("reconfig")
 	d.rndc("reload", domain)
 	sh.C("podman-compose", "up", "-d", "bind9").Dir("/root").Quiet().Run()

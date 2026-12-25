@@ -41,3 +41,14 @@ func TestIPAllowed(t *testing.T) {
 		}
 	}
 }
+
+func TestIPReplace(t *testing.T) {
+	const zone = "@ IN A 1.2.3.4\nwww IN A 1.2.3.45\nx IN A 11.2.3.4\n@ IN TXT \"v=spf1 ip4:1.2.3.4 -all\"\nm IN A 1x2.3.4"
+	const want = "@ IN A 9.9.9.9\nwww IN A 1.2.3.45\nx IN A 11.2.3.4\n@ IN TXT \"v=spf1 ip4:9.9.9.9 -all\"\nm IN A 1x2.3.4"
+	if got := ipReplace(zone, "1.2.3.4", "9.9.9.9"); got != want {
+		t.Fatalf("got\n%s", got)
+	}
+	if got := ipReplace("@ IN AAAA 2001:db8::1\nb IN AAAA 2001:db8::11\n", "2001:db8::1", "2001:db8::2"); got != "@ IN AAAA 2001:db8::2\nb IN AAAA 2001:db8::11\n" {
+		t.Fatalf("got %q", got)
+	}
+}

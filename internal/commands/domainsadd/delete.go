@@ -346,6 +346,7 @@ func (j *delJob) dnsStuff() {
 		j.log("DNS zone file does not exist: " + zone)
 	}
 	re := regexp.MustCompile(`zone "` + sedRegexLiteral(j.domain) + `"`)
+	unlock := conf.Lock(addNamedConfLocal)
 	if re.MatchString(conf.Read(addNamedConfLocal)) {
 		j.log("Removing zone information from the server.")
 		var keep []string
@@ -356,6 +357,7 @@ func (j *delJob) dnsStuff() {
 		}
 		writeLines(addNamedConfLocal, keep)
 	}
+	unlock()
 	j.slaves()
 }
 

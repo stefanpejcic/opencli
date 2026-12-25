@@ -33,13 +33,14 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
@@ -68,6 +69,8 @@ type ipCtx struct {
 	serverIP  string
 	allowed   string
 	curIPFile string
+	// what the zones have now, read before the config is changed
+	oldIP string
 }
 
 func (c *ipCtx) currentIP() string {
@@ -225,23 +228,56 @@ func ipRemoveBind(file, header string) {
 	})
 }
 
+// ipReplace swaps whole addresses only, 1.2.3.4 isn't a part of 1.2.3.45
+func ipReplace(zone, old, ip string) string {
+	if old == "" || old == ip {
+		return zone
+	}
+	part := func(c byte) bool {
+		return c == '.' || c == ':' || c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+	}
+	var b strings.Builder
+	for {
+		i := strings.Index(zone, old)
+		if i < 0 {
+			return b.String() + zone
+		}
+		end := i + len(old)
+		// ip4:1.2.3.4 of an SPF record is an address too
+		before := i > 0 && part(zone[i-1]) && (strings.Contains(old, ":") || zone[i-1] != ':')
+		after := end < len(zone) && part(zone[end])
+		b.WriteString(zone[:i])
+		if before || after {
+			b.WriteString(old)
+		} else {
+			b.WriteString(ip)
+		}
+		zone = zone[end:]
+	}
+}
+
 func (c *ipCtx) editDomainFiles(ip string) {
 	domains, _ := sh.Opencli("domains-user", c.username).Out()
-	cur := c.currentIP()
 	caddyChanged, bindChanged := false, false
 	for _, d := range strings.Fields(domains) {
+		h1 := "http://" + d + ", http://*." + d + " {"
+		h2 := "https://" + d + ", https://*." + d + " {"
 		cf := caddyVhostDir + "/" + d + ".conf"
-		if conf.IsFile(cf) {
-			h1 := "http://" + d + ", http://*." + d + " {"
-			h2 := "https://" + d + ", https://*." + d + " {"
+		// the real vhost of a suspended domain is kept aside, it needs the new address too
+		for _, f := range []string{cf, suspendedDir + d + ".conf"} {
+			if !conf.IsFile(f) {
+				continue
+			}
 			if ip == c.serverIP {
 				// caddy binding the main ip opens a second listener that takes every connection to it, so other domains get an empty 200
-				ipRemoveBind(cf, h1)
-				ipRemoveBind(cf, h2)
+				ipRemoveBind(f, h1)
+				ipRemoveBind(f, h2)
 			} else {
-				ipUpdateBind(cf, h1, ip)
-				ipUpdateBind(cf, h2, ip)
+				ipUpdateBind(f, h1, ip)
+				ipUpdateBind(f, h2, ip)
 			}
+		}
+		if conf.IsFile(cf) {
 			if c.debug {
 				fmt.Printf("- Updated Caddy configuration for %s to %s\n", d, ip)
 			}
@@ -249,10 +285,9 @@ func (c *ipCtx) editDomainFiles(ip string) {
 		}
 		zf := ipZoneDir + "/" + d + ".zone"
 		if conf.IsFile(zf) {
-			if cur != "" {
-				if re, err := regexp.Compile(strings.ReplaceAll(regexp.QuoteMeta(cur), `\.`, ".")); err == nil {
-					conf.WriteFileKeep(zf, re.ReplaceAllLiteralString(conf.Read(zf), ip), false)
-				}
+			old := conf.Read(zf)
+			if out := ipReplace(old, c.oldIP, ip); out != old {
+				conf.WriteFileKeep(zf, dnszone.BumpSerial(out, time.Now().UTC()), false)
 			}
 			if c.debug {
 				fmt.Printf("- Updated DNS zone file %s with IP %s\n", zf, ip)
@@ -312,6 +347,7 @@ func userIP(args []string) int {
 		return 1
 	}
 	c.curIPFile = ipJSONBase + "/" + c.username + "/ip.json"
+	c.oldIP = c.currentIP()
 
 	var ipToUse, ip string
 	if action == "delete" {

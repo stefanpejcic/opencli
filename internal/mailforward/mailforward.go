@@ -51,6 +51,7 @@ func setLine(l, ip string) string {
 
 // edit changes the lines pick wants and returns how many
 func edit(pick func(address, hash string) bool, ip string) (int, error) {
+	defer conf.Lock(Accounts)()
 	b, err := os.ReadFile(Accounts)
 	if os.IsNotExist(err) {
 		return 0, nil

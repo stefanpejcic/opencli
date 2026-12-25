@@ -1139,9 +1139,11 @@ func (r *restoreJob) restoreDomains() {
 				sedFile(zone, subRe(regexp.MustCompile(regexp.QuoteMeta(srcIP)), r.newIP, true))
 			}
 			named := "/etc/bind/named.conf.local"
+			unlock := conf.Lock(named)
 			if !strings.Contains(conf.Read(named), `"`+domain+`"`) {
 				appendFile(named, `zone "`+domain+`" IN { type master; file "/etc/bind/zones/`+domain+`.zone"; };`+"\n")
 			}
+			unlock()
 		}
 		r.log("Domain restored: " + domain)
 	}
@@ -1499,20 +1501,23 @@ func (r *restoreJob) restoreEmail() {
 		if !nonEmptyFile(src) {
 			return
 		}
+		defer conf.Lock(dst)()
 		appendFile(dst, "")
+		have := mailKeys(readLines(dst))
 		added, skipped := 0, 0
 		for _, l := range readLines(src) {
 			if l == "" {
 				continue
 			}
-			key, _, _ := strings.Cut(l, "|")
+			key := mailKey(l)
 			if !r.mailLineOK(l) {
 				skipped++
 				continue
 			}
-			if strings.Contains(conf.Read(dst), key+"|") {
+			if have[key] {
 				skipped++
 			} else {
+				have[key] = true
 				appendFile(dst, l+"\n")
 				added++
 			}
@@ -1526,6 +1531,8 @@ func (r *restoreJob) restoreEmail() {
 	}
 	adst := cfg + "/postfix-accounts.cf"
 	r.log("Merging email accounts ...")
+	unlock := conf.Lock(adst)
+	have := mailKeys(readLines(adst))
 	for _, l := range readLines(asrc) {
 		addr, hash, _ := strings.Cut(l, "|")
 		if addr == "" {
@@ -1536,24 +1543,18 @@ func (r *restoreJob) restoreEmail() {
 			r.emailsSkipped++
 			continue
 		}
-		re, err := regexp.Compile("^" + addr + `\|`)
-		exists := false
-		for _, x := range conf.Lines(adst) {
-			if err == nil && re.MatchString(x) || err != nil && strings.HasPrefix(x, addr+"|") {
-				exists = true
-				break
-			}
-		}
-		if exists {
+		if have[mailKey(l)] {
 			r.log("[skip] Mailbox '" + addr + "' exists.")
 			r.emailsSkipped++
 			continue
 		}
+		have[mailKey(l)] = true
 		// the domain is suspended again when everything is back
 		appendFile(adst, addr+"|"+domainlock.Hash(hash, false)+"\n")
 		r.emailsAdded++
 		r.log("Mailbox restored: " + addr)
 	}
+	unlock()
 
 	mergeCF(ed+"/postfix-regex.cf", cfg+"/postfix-regex.cf", "aliases (postfix-regex.cf)")
 	mergeCF(ed+"/dovecot-quotas.cf", cfg+"/dovecot-quotas.cf", "quotas (dovecot-quotas.cf)")
@@ -1699,4 +1700,21 @@ func composeServiceImage(composeFile, envFile, name string) string {
 		return expand(image)
 	}
 	return ""
+}
+
+// mailKey is the address or pattern a line of a mailserver file starts with
+func mailKey(l string) string {
+	if i := strings.IndexAny(l, "| \t"); i >= 0 {
+		l = l[:i]
+	}
+	return strings.ToLower(l)
+}
+
+func mailKeys(lines []string) map[string]bool {
+	keys := map[string]bool{}
+	for _, l := range lines {
+		keys[mailKey(l)] = true
+	}
+	delete(keys, "")
+	return keys
 }

@@ -159,6 +159,7 @@ func dnssecSetup(zone, zoneFile string) {
 // points the zone at its .signed file in named.conf.local
 func dnssecPointSigned(zone string) bool {
 	path := addNamedConfLocal
+	defer conf.Lock(path)()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false

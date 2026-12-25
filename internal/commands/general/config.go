@@ -130,6 +130,8 @@ func configRead(param string) {
 }
 
 func configUpdate(param, value string) {
+	unlock := conf.Lock(conf.Panel)
+	defer func() { unlock() }()
 	re := keyRe(param)
 	lines := conf.Lines(conf.Panel)
 	match := func(pattern string) bool {
@@ -175,6 +177,8 @@ func configUpdate(param, value string) {
 		out += "\n"
 	}
 	conf.WriteFileKeep(conf.Panel, out, false)
+	// what follows may edit the file itself
+	unlock()
 	fmt.Printf("Updated %s to %s\n", param, value)
 	if (param == "usage_stats" || param == "usage_stats_share") && value != "on" {
 		forgetUsageID()

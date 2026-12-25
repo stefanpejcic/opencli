@@ -278,6 +278,7 @@ func WriteFileKeep(path, content string, lazy bool) error {
 
 // SedFile edits a file line by line like sed -i, prints sed's error and returns false when it can't be read
 func SedFile(path string, edit func(lines []string) []string) bool {
+	defer Lock(path)()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", path)

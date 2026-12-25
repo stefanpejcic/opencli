@@ -34,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"opencli/internal/cli"
@@ -98,19 +99,9 @@ func secAwkLines(file string) []string {
 	return strings.Split(s, "\n")
 }
 
-// secReplace is `awk ... > $(mktemp); mv`, so the file ends up with mktemp's 0600
+// secReplace keeps the file's owner and mode, OpenPanel reads it too
 func secReplace(file string, lines []string) {
-	tmp, err := os.CreateTemp("", "tmp.")
-	if err != nil {
-		return
-	}
-	for _, l := range lines {
-		tmp.WriteString(l + "\n")
-	}
-	tmp.Close()
-	if os.Rename(tmp.Name(), file) != nil {
-		sh.Quiet("mv", tmp.Name(), file)
-	}
+	conf.WriteFileKeep(file, strings.Join(lines, "\n")+"\n", false)
 }
 
 func secEmpty(file string) {
@@ -266,10 +257,10 @@ func secure(args []string) int {
 			valid = append(valid, r)
 		}
 	}
-	validText := strings.Join(valid, "\n") + "\n"
 	filtered := ""
 	for _, rule := range strings.Fields(rules) {
-		if sh.C("grep", "-qw", "--", rule).Stdin(validText).Quiet().OK() {
+		// the whole name: importing one that doesn't exist stops every Caddy reload on the server
+		if slices.Contains(valid, rule) {
 			filtered += rule + " "
 		} else {
 			fmt.Printf("Removing invalid rule: '%s'\n", rule)

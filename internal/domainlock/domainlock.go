@@ -163,6 +163,8 @@ func SetMail(domains ...string) error {
 	if err := setAliases(off); err != nil {
 		return err
 	}
+	unlock := conf.Lock(mailforward.Accounts)
+	defer unlock()
 	b, err := os.ReadFile(mailforward.Accounts)
 	if os.IsNotExist(err) {
 		return nil
@@ -181,6 +183,7 @@ func SetMail(domains ...string) error {
 	if err := conf.WriteFileKeep(mailforward.Accounts, strings.Join(lines, "\n"), true); err != nil {
 		return err
 	}
+	unlock()
 	apply(domains)
 	return nil
 }
