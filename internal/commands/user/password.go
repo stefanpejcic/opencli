@@ -86,9 +86,10 @@ func password(args []string) int {
 	}
 	username, newPassword := args[0], args[1]
 	db.Require()
+	stored := db.Escape(db.StoredName(username))
 
 	// UPDATE on a missing user matches no rows and would still report success
-	userID, err := db.Cmd("SELECT id FROM users WHERE username='"+db.Escape(username)+"' LIMIT 1;", "-N", "-s").Out()
+	userID, err := db.Cmd("SELECT id FROM users WHERE username='"+stored+"' LIMIT 1;", "-N", "-s").Out()
 	if err != nil {
 		cli.Fail("Error: Could not look up user '%s' in the database.", username)
 	}
@@ -107,7 +108,7 @@ func password(args []string) int {
 	}
 	hashed := passwd.Hash(newPassword, pwPick("0123456789abcdef", 16))
 
-	q := "UPDATE users SET password='" + db.Escape(hashed) + "' WHERE username='" + db.Escape(username) + "';"
+	q := "UPDATE users SET password='" + db.Escape(hashed) + "' WHERE username='" + stored + "';"
 	if hashed == "" || db.Exec(q) != nil {
 		cli.Fail("Error: Data insertion failed.")
 	}

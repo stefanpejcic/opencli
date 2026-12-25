@@ -107,3 +107,13 @@ func Exec(sql string) error { return Cmd(sql).Run() }
 func Plain(sql string, flags ...string) *sh.Cmd {
 	return sh.C("mariadb", append(flags, "-e", sql)...)
 }
+
+// StoredName is an account's name in the users table, suspending renames it to SUSPENDED_<time>_<username>
+func StoredName(username string) string {
+	esc := Escape(username)
+	out, err := Cmd("SELECT username FROM users WHERE username = '"+esc+"' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '"+esc+"') ORDER BY username = '"+esc+"' DESC LIMIT 1;", "-N", "-s").Out()
+	if out = strings.TrimSpace(out); err != nil || out == "" {
+		return username
+	}
+	return out
+}

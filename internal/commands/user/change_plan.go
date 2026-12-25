@@ -232,6 +232,7 @@ func changePlan(args []string) int {
 	c := &cpCtx{username: args[0], newPlanName: args[1], debug: cli.HasFlag(args, "--debug")}
 	db.Require()
 
+	c.username = db.StoredName(c.username)
 	row, _ := db.Cmd("SELECT u.plan_id, p.name, u.server, u.id, p.disk_limit, IFNULL(u.owner, '')\n        FROM users u\n        JOIN plans p ON p.id = u.plan_id\n        WHERE u.username = '"+db.Escape(c.username)+"'\n        LIMIT 1", "-N", "-B").Out()
 	f := strings.FieldsFunc(strings.SplitN(row, "\n", 2)[0], func(r rune) bool { return r == '\t' })
 	get := func(i int) string {
@@ -289,7 +290,7 @@ func changePlan(args []string) int {
 	if c.debug {
 		fmt.Printf("Changing plan for user from '%s' to '%s'\n", c.curPlanName, c.newPlanName)
 	}
-	if db.Cmd("UPDATE users SET plan_id = "+c.newPlanID+" WHERE username = '"+db.Escape(c.username)+"';", "-N", "-B").Run() == nil {
+	if db.Cmd("UPDATE users SET plan_id = "+c.newPlanID+" WHERE username = '"+db.Escape(dbUsername)+"';", "-N", "-B").Run() == nil {
 		if c.failures > 0 {
 			fmt.Printf("Plan changed successfully for user %s from %s to %s — (%d warnings)\n", c.username, c.curPlanName, c.newPlanName, c.failures)
 		} else {
