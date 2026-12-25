@@ -34,6 +34,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,6 +42,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
 	"opencli/internal/dnszone"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
@@ -239,6 +241,17 @@ func (s *suState) reloadEmailsFile() {
 	allEmails, err := sh.Opencli("email-setup", "email", "list").NoErr().Out()
 	if err != nil {
 		return
+	}
+	// a suspended account isn't found by its name
+	if !slices.Contains(strings.Fields(domains), s.domain) {
+		var list []string
+		for _, r := range db.Rows("SELECT d.domain_url FROM domains d JOIN users u ON u.id = d.user_id WHERE u.server = '" + db.Escape(s.owner) + "'") {
+			list = append(list, r[0])
+		}
+		if len(list) == 0 {
+			return
+		}
+		domains = strings.Join(list, "\n")
 	}
 	var b strings.Builder
 	for _, d := range strings.Split(domains, "\n") {

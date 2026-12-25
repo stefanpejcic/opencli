@@ -47,6 +47,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/dnszone"
 	"opencli/internal/ftplock"
+	"opencli/internal/mailforward"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
 	"opencli/internal/text"
@@ -515,6 +516,70 @@ func (t *transferJob) goLive(domains []string) {
 	}
 	// caddy still has open connections through the holder, reload lets running requests finish
 	time.Sleep(5 * time.Second)
+}
+
+// forwardMail opens the moved mailboxes on the destination for mail programs that still come here, unsuspending the account ends it
+func (t *transferJob) forwardMail(domains []string) {
+	if mailforward.Loaded() == "" {
+		return
+	}
+	addresses := grepLines(mailforward.Accounts, regexp.MustCompile("^[^#|]+@("+mailDomainAlt(domains)+`)\|`))
+	if len(domains) == 0 || len(addresses) == 0 {
+		return
+	}
+	stays := func(why string) {
+		t.log("[!] Warning: " + why + " Until DNS updates, mail programs that connect to this server see the old mailbox.")
+	}
+	ip := t.host
+	if net.ParseIP(ip) == nil {
+		if a, err := net.ResolveIPAddr("ip4", ip); err == nil {
+			ip = a.String()
+		}
+	}
+	var ports []string
+	for _, p := range []string{"143", "110"} {
+		if mailforward.Answers("127.0.0.1", p) {
+			ports = append(ports, p)
+		}
+	}
+	if len(ports) == 0 {
+		return
+	}
+	// its mailserver may have been started a moment ago
+	there := ""
+	for end := time.Now().Add(2 * time.Minute); ; time.Sleep(3 * time.Second) {
+		there = t.ssh("podman exec openadmin_mailserver cat /etc/dovecot/userdb").Stdin("").NoErr().Str()
+		ready := !slices.ContainsFunc(ports, func(p string) bool { return !mailforward.Answers(ip, p) })
+		missing := slices.ContainsFunc(addresses, func(l string) bool {
+			name, _, _ := strings.Cut(l, "|")
+			return !strings.Contains("\n"+there, "\n"+name+":")
+		})
+		if ready && !missing {
+			break
+		}
+		if time.Now().After(end) {
+			if !ready {
+				stays("The mailserver on " + t.host + " doesn't take IMAP or POP3 logins from here.")
+				return
+			}
+			break
+		}
+	}
+	on, skipped, err := mailforward.On(domains, ip, there)
+	if err != nil {
+		stays("Mailboxes could not be forwarded, " + err.Error() + ".")
+		return
+	}
+	if skipped > 0 {
+		stays(fmt.Sprintf("%d mailbox(es) are missing on %s or have another password there.", skipped, t.host))
+	}
+	if on == 0 {
+		return
+	}
+	t.log(fmt.Sprintf("%d mailbox(es) opened on this server now show the ones on %s.", on, t.host))
+	// what arrived or was saved here since the last copy
+	src, dst := t.mailRoots()
+	t.syncNewMail(domains, src, dst)
 }
 
 const liveTTL = 300

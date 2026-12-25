@@ -351,6 +351,9 @@ func transfer(args []string) int {
 	}
 	os.Remove("/tmp/" + t.context + "_uid_map.txt")
 	t.restartServicesOnTarget()
+	if t.live && t.keyValue != "" {
+		t.forwardMail(t.domainList())
+	}
 	// the account's quota is set already, this only refreshes the report for everyone there
 	t.log("Recalculating disk and inodes usage on " + t.host + " in the background ...")
 	t.ssh("nohup opencli user-quota >/dev/null 2>&1 </dev/null &").Stdin("").Quiet().Run()

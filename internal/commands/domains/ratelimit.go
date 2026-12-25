@@ -37,6 +37,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,6 +48,7 @@ import (
 	"opencli/internal/extdata"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 )
 
 func init() {
@@ -884,6 +886,10 @@ func ratelimit(args []string) int {
 	}
 
 	domains := rlResolve(targets)
+	if slices.Contains(targets, "--all") {
+		skip := suspended.Domains()
+		domains = slices.DeleteFunc(domains, func(d string) bool { return skip[d] })
+	}
 	if len(domains) == 0 {
 		fmt.Println("ERROR: No domains to change.")
 		return 1

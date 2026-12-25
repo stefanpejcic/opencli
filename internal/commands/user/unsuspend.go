@@ -38,6 +38,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/ftplock"
+	"opencli/internal/mailforward"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
@@ -82,6 +83,13 @@ func unsuspend(args []string) int {
 		cli.Errf("WARNING: FTP accounts of '%s' could not be unlocked: %v", u.username, err)
 	} else if n > 0 && u.debug {
 		fmt.Printf("Unlocked %d FTP account(s)\n", n)
+	}
+	// a live transfer forwards the mailboxes to the other server
+	domains, _ := sh.Opencli("domains-user", u.username).NoErr().Out()
+	if n, err := mailforward.Off(strings.Fields(domains)); err != nil {
+		cli.Errf("WARNING: mailboxes of '%s' could still open on the other server: %v", u.username, err)
+	} else if n > 0 && u.debug {
+		fmt.Printf("%d mailbox(es) open on this server again\n", n)
 	}
 	return 0
 }
