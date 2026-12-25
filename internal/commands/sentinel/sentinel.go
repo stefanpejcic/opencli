@@ -287,6 +287,23 @@ func (r *run) summary() {
 	hr(r.out)
 }
 
+// joinValues turns `--title X` into `--title=X`, OpenPanel up to 2.0.40 sends it that way and the notifications came out empty
+func joinValues(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--action", "--message", "--title", "--severity", "--details", "--merge-key":
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
+				out = append(out, args[i]+"="+args[i+1])
+				i++
+				continue
+			}
+		}
+		out = append(out, args[i])
+	}
+	return out
+}
+
 func sentinel(args []string) int {
 	if !isFile(iniFile) {
 		fmt.Printf("Error: OpenAdmin notifications settings file not found: %s\n", iniFile)
@@ -300,7 +317,7 @@ func sentinel(args []string) int {
 	r := &run{out: os.Stdout}
 
 	var action, message, title, severity, details, mergeKey, noSend string
-	for _, arg := range args {
+	for _, arg := range joinValues(args) {
 		val := func() string { _, v, _ := strings.Cut(arg, "="); return v }
 		switch {
 		case arg == "--startup":
@@ -331,6 +348,10 @@ func sentinel(args []string) int {
 	}
 
 	if action != "" {
+		if strings.TrimSpace(title) == "" {
+			fmt.Println("Error: --title is required with --action.")
+			return 1
+		}
 		if severity != "info" && severity != "warning" && severity != "critical" {
 			severity = "info"
 		}
