@@ -125,8 +125,12 @@ func rlTmp(content string) string {
 	return f.Name()
 }
 
+// rlRows stops on a failed query, going on would leave the accounts without a limit
 func rlRows(q string) [][]string {
-	out, _ := db.Plain(q, "-N", "-s").Out()
+	out, err := db.Plain(q, "-N", "-s").Out()
+	if err != nil {
+		cli.Fail("ERROR: Could not read the limits from the database. Nothing changed.")
+	}
 	return db.Split(out)
 }
 
@@ -172,6 +176,10 @@ func ratelimit(args []string) int {
 			fmt.Printf("ERROR: --%s= value is empty\n", flag)
 			rlUsage()
 		}
+	}
+	switch mode {
+	case "all-users", "username", "domain", "delete-user", "delete-domain":
+		defer conf.Lock(rlOutput)()
 	}
 	switch mode {
 	case "show":
