@@ -31,7 +31,9 @@ package useracct
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -62,7 +64,7 @@ var (
 )
 
 // syncDatabases makes the database folders there the same as here, files gone here have to go there too or the server won't start with them
-func (t *transferJob) syncDatabases(limit time.Duration) bool {
+func (t *transferJob) syncDatabases() bool {
 	ok := true
 	for _, v := range dbVolumes {
 		dir := "/home/" + t.context + "/docker-data/volumes/" + t.context + v
@@ -70,58 +72,119 @@ func (t *transferJob) syncDatabases(limit time.Duration) bool {
 			continue
 		}
 		// two writes in one second look the same without -1, it compares nanoseconds
-		c := t.bulk("--delete", "--modify-window=-1", dir+"/", t.remote(dir+"/"))
-		if limit > 0 {
-			c.Timeout(limit)
-		}
-		if err := c.Quiet().Run(); err != nil && sh.Code(err) != 24 {
+		if err := t.bulk("--delete", "--modify-window=-1", dir+"/", t.remote(dir+"/")).Quiet().Run(); err != nil && sh.Code(err) != 24 {
 			ok = false
 		}
 	}
 	return ok
 }
 
-// copyDatabases is for an account that keeps running, its databases stand still for the last few seconds of their copy
-func (t *transferJob) copyDatabases() {
-	var names []string
+func (t *transferJob) runningDatabases() (names, volumes []string) {
 	for _, l := range text.Lines(podman.User(t.context, "ps", "--format", "{{.Names}} {{.Image}}").NoErr().Timeout(20 * time.Second).Str()) {
 		if f := strings.Fields(l); len(f) == 2 && containerRe.MatchString(f[0]) && dbImageRe.MatchString(f[1]) {
 			names = append(names, f[0])
+			if strings.Contains(f[1], "postgres") {
+				volumes = append(volumes, "_pg_data")
+			} else {
+				volumes = append(volumes, "_mysql_data")
+			}
 		}
 	}
-	if len(names) == 0 {
-		t.syncDatabases(0)
-		return
+	return names, volumes
+}
+
+const (
+	// over tcp, the image's first start also runs a temporary server that only listens on the socket
+	dbReady = `for i in $(seq 60); do if command -v pg_isready >/dev/null; then pg_isready -q -h 127.0.0.1 && exit 0; elif command -v mariadb-admin >/dev/null; then mariadb-admin ping -h 127.0.0.1 --silent && exit 0; else mysqladmin ping -h 127.0.0.1 --silent && exit 0; fi; sleep 1; done; exit 1`
+
+	// a snapshot of everything with its users, taken without locks so the websites don't notice
+	dbDump = `if command -v pg_dumpall >/dev/null; then exec pg_dumpall -U "${POSTGRES_USER:-postgres}"; fi
+O="--all-databases --single-transaction --skip-lock-tables --quick --routines --events --triggers --hex-blob --flush-privileges"
+if command -v mariadb-dump >/dev/null; then exec mariadb-dump $O; fi
+mysqldump --help 2>/dev/null | grep -q set-gtid-purged && O="$O --set-gtid-purged=OFF"
+exec mysqldump $O`
+
+	dbImport = `if command -v pg_dumpall >/dev/null; then exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres >/dev/null; fi
+C=$(command -v mariadb || command -v mysql)
+"$C" -e "SELECT 1" >/dev/null 2>&1 || export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
+exec "$C" -uroot`
+)
+
+var dbDumpEnd = regexp.MustCompile(`-- (Dump completed|PostgreSQL database cluster dump complete)`)
+
+// tail keeps the end of a dump, a cut off one has no last line
+type tail struct {
+	w io.Writer
+	b []byte
+	n int64
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	n, err := t.w.Write(p)
+	t.n += int64(n)
+	t.b = append(t.b, p[:n]...)
+	if len(t.b) > 4096 {
+		t.b = append([]byte{}, t.b[len(t.b)-1024:]...)
 	}
-	t.syncDatabases(0) // the slow part, so the pause below is short
-	sock, err := podman.Socket(t.context)
-	if err != nil {
-		t.log("[!] Warning: the databases were copied while running, start the transfer with --live-transfer for a safe copy.")
-		return
-	}
-	// systemd wakes them up even if this process gets killed in between
-	args := append([]string{"--quiet", "--collect", fmt.Sprintf("--on-active=%d", int(dbPauseMax/time.Second)+30), "--setenv=CONTAINER_HOST=" + sock, "podman", "--remote", "unpause"}, names...)
-	if sh.Quiet("systemd-run", args...) != nil {
-		t.log("[!] Warning: the databases were copied while running, start the transfer with --live-transfer for a safe copy.")
-		return
-	}
-	t.speed.urgent()
-	start := time.Now()
-	ok := false
-	func() {
-		defer func() {
-			podman.User(t.context, append([]string{"unpause"}, names...)...).Quiet().Timeout(20 * time.Second).Run()
-			t.speed.relax()
-		}()
-		if podman.User(t.context, append([]string{"pause"}, names...)...).Quiet().Timeout(20*time.Second).Run() == nil {
-			ok = t.syncDatabases(dbPauseMax/time.Duration(len(dbVolumes)) - 5*time.Second)
-		}
+	return n, err
+}
+
+// pipeDump streams a dump into the import, both have to finish and the dump has to be whole
+func pipeDump(from, to *sh.Cmd) (int64, error) {
+	pr, pw := io.Pipe()
+	res := make(chan error, 1)
+	var msg bytes.Buffer
+	go func() {
+		err := to.StdinReader(pr).NoOut().Stderr(&msg).Run()
+		pr.CloseWithError(io.ErrClosedPipe)
+		res <- err
 	}()
-	if !ok {
-		t.log("[!] Warning: the last copy of the databases didn't finish, check them on the destination or use --live-transfer.")
-		return
+	end := &tail{w: pw}
+	err := from.Stdout(end).NoErr().Run()
+	if err == nil && !dbDumpEnd.Match(end.b) {
+		err = errors.New("the dump is incomplete")
 	}
-	t.log(fmt.Sprintf("Databases copied, they were paused for %.1f seconds.", time.Since(start).Seconds()))
+	if err != nil {
+		// an import that sees the end would look fine
+		pw.CloseWithError(err)
+	} else {
+		pw.Close()
+	}
+	if ierr := <-res; ierr != nil {
+		return end.n, fmt.Errorf("import failed: %v %s", ierr, strings.TrimSpace(text.FirstLine(msg.String())))
+	}
+	return end.n, err
+}
+
+func (t *transferJob) execThere(name, script string) string {
+	return "remote_uid=$(stat -c '%u' /home/" + t.context + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman --remote exec -i " + name + " sh -c " + shellQuote(script)
+}
+
+func (t *transferJob) dbReadyThere(name string) bool {
+	return t.ssh(t.execThere(name, dbReady)).Stdin("").Quiet().OK()
+}
+
+// importDatabases fills fresh databases on the destination from the ones running here, nothing stops or waits on this server
+func (t *transferJob) importDatabases() {
+	for _, n := range t.dumpDBs {
+		t.log("Copying the databases of " + n + " while it keeps running ...")
+		if !t.remoteCompose("podman-compose up -d "+n) || !t.dbReadyThere(n) {
+			t.log("[✘] ERROR: " + n + " didn't start on the destination.")
+			cli.Exit(1)
+		}
+		size, err := pipeDump(podman.User(t.context, "exec", n, "sh", "-c", dbDump),
+			sh.C(t.bulkSSH[0], append(append([]string{}, t.bulkSSH[1:]...), "-C", t.execThere(n, dbImport))...))
+		if err != nil {
+			t.log("[✘] ERROR: Copying the databases of " + n + " failed: " + err.Error())
+			cli.Exit(1)
+		}
+		t.log("Databases of " + n + " copied, " + checkGB(size) + ".")
+	}
+}
+
+// dumped is true for a database folder that isn't copied as files, its server is running and the files would be half written
+func (t *transferJob) dumped(volume string) bool {
+	return !t.live && slices.Contains(t.dumpVolumes, volume)
 }
 
 // mailRoots says where this server and the destination keep the account's email
@@ -192,10 +255,10 @@ func (t *transferJob) saveMailState(files []string) {
 }
 
 // copyMaildirs copies the shared mail folder's domains, mail in the home goes with the home
-func (t *transferJob) copyMaildirs(domains []string) {
+func (t *transferJob) copyMaildirs(domains []string) bool {
 	src, dst := t.mailRoots()
 	if strings.HasPrefix(src, "/home/"+t.context+"/") {
-		return
+		return true
 	}
 	for _, d := range domains {
 		if !conf.IsDir(src + "/" + d) {
@@ -208,11 +271,12 @@ func (t *transferJob) copyMaildirs(domains []string) {
 		}
 		// 24 is mail that was read or deleted meanwhile
 		if err := t.bulk(src+"/"+d, t.remote(dst+"/")).Run(); err != nil && sh.Code(err) != 24 {
-			t.log(fmt.Sprintf("[✘] ERROR: Copying mail of %s failed (rsync exit %d), aborting.", d, sh.Code(err)))
-			cli.Exit(1)
+			t.log(fmt.Sprintf("[✘] ERROR: Copying mail of %s failed (rsync exit %d).", d, sh.Code(err)))
+			return false
 		}
 		t.startMail = true
 	}
+	return true
 }
 
 // newMail leaves out what was copied before and what the destination already has

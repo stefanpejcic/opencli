@@ -68,6 +68,16 @@ func (n *trNode) total() (bytes, files int64) {
 	return
 }
 
+// drop takes a folder out, it isn't copied as files
+func (n *trNode) drop(path ...string) {
+	for n != nil && len(path) > 1 {
+		n, path = n.kids[path[0]], path[1:]
+	}
+	if n != nil {
+		delete(n.kids, path[0])
+	}
+}
+
 func (n *trNode) weight() int64 {
 	b, f := n.total()
 	return b + f*fileCost
@@ -574,12 +584,4 @@ func (t *transferJob) copyUnit(u trUnit, src, dst string) {
 		to += u.dir + "/"
 	}
 	t.bulk(append(args, t.remote(to))...).Dir(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), f.Fd())).Quiet().Run()
-}
-
-// relax goes back to following the load
-func (s *trSpeed) relax() {
-	s.mu.Lock()
-	s.full = s.t.noThrottle
-	s.applyPriority()
-	s.mu.Unlock()
 }

@@ -49,7 +49,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "user-suspend",
 		Desc:  "Suspend user: stop all containers and suspend domains.",
-		Usage: "opencli user-suspend <USERNAME> [-y] [--debug]",
+		Usage: "opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]",
 		Run:   suspend,
 	})
 }
@@ -65,8 +65,10 @@ var suspendMarked = rx.New(`^# suspended_by:|suspended_domain\.html`)
 type suspendCtx struct {
 	username string
 	debug    bool
-	userID   string
-	context  string
+	// user-transfer points the domains at the other server itself
+	keepVhosts bool
+	userID     string
+	context    string
 }
 
 func suspend(args []string) int {
@@ -82,6 +84,8 @@ func suspend(args []string) int {
 			s.debug = true
 		case "-y":
 			skip = true
+		case "--keep-vhosts":
+			s.keepVhosts = true
 		default:
 			fmt.Println("Unknown option: " + a)
 			return 1
@@ -99,7 +103,9 @@ func suspend(args []string) int {
 	db.Require()
 
 	s.getContext()
-	s.suspendDomains()
+	if !s.keepVhosts {
+		s.suspendDomains()
+	}
 	s.stopContainers()
 	s.renameInDB()
 	return 0
