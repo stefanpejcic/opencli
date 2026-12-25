@@ -510,11 +510,15 @@ func admin(args []string) int {
 			fmt.Println("Error: File " + dbFile + " does not exist, password not changed for user.")
 		} else if a(2) != "" {
 			validatePassword(a(2))
-			updatePassword(a(1), a(2))
+			if !updatePassword(a(1), a(2)) {
+				return 1
+			}
 		}
 	case "rename":
 		validateName(a(2), "New Username")
-		rename(a(1), a(2))
+		if !rename(a(1), a(2)) {
+			return 1
+		}
 	case "list":
 		for _, l := range strings.Split(sq("SELECT username, role, is_active FROM user;"), "\n") {
 			if strings.HasSuffix(l, "|0") {
@@ -527,7 +531,9 @@ func admin(args []string) int {
 			return 1
 		}
 	case "suspend", "unsuspend":
-		manageUser(a(0), a(1))
+		if !manageUser(a(0), a(1)) {
+			return 1
+		}
 	case "port":
 		if a(1) != "" {
 			setPort(a(1), a(2))
@@ -535,7 +541,9 @@ func admin(args []string) int {
 			fmt.Println(adminPort())
 		}
 	case "new":
-		newUser(a(1), a(2), a(3), a(4))
+		if !newUser(a(1), a(2), a(3), a(4)) {
+			return 1
+		}
 	case "notifications":
 		cmd, param := a(1), a(2)
 		if cmd != "check" && (cmd == "" || param == "") {

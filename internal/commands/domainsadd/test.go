@@ -31,7 +31,6 @@ package domainsadd
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"runtime"
 	"sort"
@@ -52,6 +51,7 @@ import (
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -472,24 +472,22 @@ func (s *speed) timings() int {
 	txtFile, phpFile, dbFile := "op-speed-"+tok+".txt", "op-speed-"+tok+".php", "op-speed-db-"+tok+".php"
 	defer func() {
 		for _, f := range []string{txtFile, phpFile, dbFile} {
-			os.Remove(s.hostDocroot + "/" + f)
+			if r, err := tenantfs.OpenDir(tenantfs.Volume(s.ctx, "html_data"), s.hostDocroot); err == nil {
+				r.Remove(f)
+				r.Close()
+			}
 		}
 	}()
 
 	if conf.IsDir(s.hostDocroot) {
-		var uid, gid int
-		if st, err := os.Stat(s.hostDocroot); err == nil {
-			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-				uid, gid = int(sys.Uid), int(sys.Gid)
-			}
+		// a new file gets the folder's owner
+		write := func(name, content string) {
+			tenantfs.Write(tenantfs.Volume(s.ctx, "html_data"), s.hostDocroot+"/"+name, 0o644, []byte(content))
 		}
-		os.WriteFile(s.hostDocroot+"/"+txtFile, []byte("OpenPanel speed test\n"), 0o644)
-		os.WriteFile(s.hostDocroot+"/"+phpFile, []byte("<?php echo \"ok\";\n"), 0o644)
+		write(txtFile, "OpenPanel speed test\n")
+		write(phpFile, "<?php echo \"ok\";\n")
 		// reads the db settings from wp-config.php without loading wordpress, answers only with the right token
-		os.WriteFile(s.hostDocroot+"/"+dbFile, []byte(strings.Replace(speedDBProbe, "__TOKEN__", tok, 1)), 0o644)
-		for _, f := range []string{txtFile, phpFile, dbFile} {
-			os.Chown(s.hostDocroot+"/"+f, uid, gid)
-		}
+		write(dbFile, strings.Replace(speedDBProbe, "__TOKEN__", tok, 1))
 	} else {
 		fmt.Printf("%sDocroot %s not found on the host, skipping the .txt/.php/database tests.%s\n", Y, s.hostDocroot, N)
 	}

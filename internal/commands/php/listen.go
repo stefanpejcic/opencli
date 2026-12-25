@@ -44,6 +44,7 @@ import (
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
+	"strconv"
 )
 
 func init() {
@@ -231,10 +232,16 @@ parse:
 	}
 	fmt.Println("- docker-compose.yml: " + result)
 	sockets := "/home/" + context + "/sockets"
-	os.MkdirAll(sockets+"/php", 0o755)
-	os.Chown(sockets, uid, uid)
-	os.Chown(sockets+"/php", uid, uid)
-	os.Chmod(sockets+"/php", 0o755)
+	// the account owns its home, a link there must not lead root elsewhere
+	home := "/home/" + context
+	owner := strconv.Itoa(uid) + ":" + strconv.Itoa(uid)
+	tenantfs.Mkdir(home, sockets+"/php")
+	tenantfs.Chown(home, sockets, owner)
+	tenantfs.Chown(home, sockets+"/php", owner)
+	if r, err := tenantfs.OpenDir(home, sockets+"/php"); err == nil {
+		r.Chmod(".", 0o755)
+		r.Close()
+	}
 
 	listenValue := "socket"
 	if target == "port" {

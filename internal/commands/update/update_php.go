@@ -35,7 +35,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"opencli/internal/conf"
@@ -43,6 +42,7 @@ import (
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 // ---------------------- PHP: SYNC FILES AND ADD NEW PHP VERSIONS ---------------------- #
@@ -447,10 +447,8 @@ func (u *updater) updatePHP() bool {
 			for _, v := range versions {
 				ini := dir + "/php.ini/" + v + ".ini"
 				if !isFile(ini) && isFile("/etc/openpanel/php/ini/"+v+".ini") {
-					copyFile("/etc/openpanel/php/ini/"+v+".ini", ini, false)
-					if st, err := os.Stat(dir + "/php.ini"); err == nil {
-						s := st.Sys().(*syscall.Stat_t)
-						os.Chown(ini, int(s.Uid), int(s.Gid))
+					if b, err := os.ReadFile("/etc/openpanel/php/ini/" + v + ".ini"); err == nil {
+						tenantfs.Write(dir, ini, 0o644, b)
 					}
 					added = append(added, "php.ini/"+v+".ini")
 				}

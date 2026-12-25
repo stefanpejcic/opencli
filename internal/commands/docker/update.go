@@ -49,6 +49,7 @@ import (
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 	"opencli/internal/text"
 )
 
@@ -934,10 +935,7 @@ func (u *updState) apply() int {
 			}
 		}
 		if !has {
-			if f, err := os.OpenFile(envFile, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666); err == nil {
-				f.WriteString("PHP_FPM_LISTEN=\"port\"\n")
-				f.Close()
-			}
+			tenantfs.Append(filepath.Dir(composeFile), envFile, 0o640, []byte("PHP_FPM_LISTEN=\"port\"\n"))
 			u.log("  PHP_FPM_LISTEN=\"port\" added to .env for " + label + ", its vhosts use port 9000")
 		}
 		dir := filepath.Dir(composeFile)
@@ -945,8 +943,8 @@ func (u *updState) apply() int {
 		if st, err := os.Stat(dir); err == nil {
 			uid = int(st.Sys().(*syscall.Stat_t).Uid)
 		}
-		os.MkdirAll(dir+"/sockets/php", 0o755)
-		os.Chown(dir+"/sockets/php", uid, uid)
+		tenantfs.Mkdir(dir, dir+"/sockets/php")
+		tenantfs.Chown(dir, dir+"/sockets/php", strconv.Itoa(uid)+":"+strconv.Itoa(uid))
 		u.log(fmt.Sprintf("moved %s to openpanel/php-fpm for %s", strings.TrimSuffix(u.phpSwapSvcs[ctx], " "), label))
 	}
 

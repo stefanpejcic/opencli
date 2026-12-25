@@ -51,7 +51,7 @@ var errOutside = errors.New("path is outside of the tenant root")
 
 // Resolve returns the physical path of dir when it's still under root, like tenant_cd
 func Resolve(root, dir string) (string, error) {
-	realRoot, err := filepath.EvalSymlinks(root)
+	realRoot, err := realRootOf(root)
 	if err != nil {
 		return "", err
 	}
@@ -72,17 +72,76 @@ func Resolve(root, dir string) (string, error) {
 	return real, nil
 }
 
+var homes = "/home" // a var for tests
+
+// realRootOf is root without symlinks. The account owns everything in its home, so there a folder on the way to root may only lead outside
+// through a link root made, like a docker-data the administrator moved to another disk
+func realRootOf(root string) (string, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	home, rest := homeOf(root)
+	if home == "" {
+		return real, nil
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", err
+	}
+	if strings.HasPrefix(real+"/", realHome+"/") {
+		return real, nil
+	}
+	p := home
+	for _, part := range strings.Split(rest, "/") {
+		p = filepath.Join(p, part)
+		st, err := os.Lstat(p)
+		if err != nil {
+			return "", err
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); st.Mode()&fs.ModeSymlink != 0 && (!ok || sys.Uid != 0) {
+			return "", errOutside
+		}
+	}
+	return real, nil
+}
+
+// homeOf splits a path in an account's home into the home and the rest, "" when it isn't in one
+func homeOf(path string) (home, rest string) {
+	r, ok := strings.CutPrefix(filepath.Clean(path), homes+"/")
+	if !ok {
+		return "", ""
+	}
+	name, rest, _ := strings.Cut(r, "/")
+	return homes + "/" + name, rest
+}
+
+// openReal opens a folder realRootOf returned, through the home when it's in one so it can't be swapped in between
+func openReal(root, real string) (*os.Root, error) {
+	if home, _ := homeOf(root); home != "" {
+		if realHome, err := filepath.EvalSymlinks(home); err == nil && strings.HasPrefix(real, realHome+"/") {
+			h, err := os.OpenRoot(realHome)
+			if err != nil {
+				return nil, err
+			}
+			defer h.Close()
+			return h.OpenRoot(strings.TrimPrefix(real, realHome+"/"))
+		}
+	}
+	return os.OpenRoot(real)
+}
+
 // open pins root and walks to dir through it, a folder swapped for a symlink after the check still can't lead outside root
 func open(root, dir string) (*os.Root, string, error) {
 	real, err := Resolve(root, dir)
 	if err != nil {
 		return nil, "", err
 	}
-	realRoot, err := filepath.EvalSymlinks(root)
+	realRoot, err := realRootOf(root)
 	if err != nil {
 		return nil, "", err
 	}
-	top, err := os.OpenRoot(realRoot)
+	top, err := openReal(root, realRoot)
 	if err != nil {
 		return nil, "", err
 	}

@@ -34,7 +34,6 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -137,8 +136,9 @@ func (j *addJob) vhostTask(t addTask) {
 	content = phplisten.VhostTransport(j.phpListen, content)
 	tenantfs.Write(tenantfs.Volume(j.ctx, "webserver_data"), vhostFile, 0o644, []byte(content))
 	if uid, ok := statUID("/home/" + j.ctx); ok && j.ctxUID != "" {
-		os.Chown(whDir, uid, uid)
-		os.Chown(whDir+"_data/", uid, uid)
+		spec := strconv.Itoa(uid) + ":" + strconv.Itoa(uid)
+		tenantfs.Chown("/home/"+j.ctx+"/docker-data/volumes", whDir, spec)
+		tenantfs.Chown("/home/"+j.ctx+"/docker-data/volumes", whDir+"_data", spec)
 	}
 	if j.skipContainers {
 		return
@@ -557,28 +557,31 @@ func (j *addJob) mailTask(t addTask) {
 	storeIn := text.Xargs(strings.Join(vals, "\n"))
 
 	mailData := "/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_mail_data"
-	os.MkdirAll(mailData+"/_data/", 0o755)
+	// the account owns these folders, a link planted there must not lead root out of them
+	volumes := "/home/" + j.ctx + "/docker-data/volumes"
+	tenantfs.Mkdir(volumes, mailData+"/_data")
+	link := func(target string) {
+		if r, err := tenantfs.OpenDir(volumes, mailData+"/_data"); err == nil {
+			r.Symlink(target, j.domain)
+			r.Close()
+		}
+	}
 	var volume string
 	if strings.HasPrefix(storeIn, "/") {
 		t.log("Using " + storeIn + " for email storage")
 		os.MkdirAll(storeIn, 0o755)
-		os.Symlink(storeIn+"/"+j.domain, mailData+"/_data/"+j.domain)
+		link(storeIn + "/" + j.domain)
 		volume = "      - " + storeIn + ":/var/mail/"
 	} else {
 		dir := "/home/" + j.ctx + "/mail/" + j.domain + "/"
 		t.log("Creating " + dir + " for emails")
 		os.MkdirAll(dir, 0o755)
-		os.Symlink(dir, mailData+"/_data/"+j.domain)
+		link(dir)
 		volume = "      - " + dir + ":/var/mail/" + j.domain + "/"
 	}
 	// rootless podman can't create mail_data unless the volume dir is the user's, chown the symlinks only, never the mail store they point to
 	if uid, ok := statUID("/home/" + j.ctx); ok {
-		filepath.WalkDir(mailData, func(p string, _ fs.DirEntry, err error) error {
-			if err == nil {
-				os.Lchown(p, uid, uid)
-			}
-			return nil
-		})
+		tenantfs.ChownR(volumes, mailData, strconv.Itoa(uid)+":"+strconv.Itoa(uid))
 	}
 	// the backup container can't follow the mail_data symlink, so it gets the real mail dir mounted, made here since a missing mount source keeps it from starting
 	ensureMailDir(backups.MailDir(j.ctx, j.domain))

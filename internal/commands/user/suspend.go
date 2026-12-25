@@ -45,6 +45,7 @@ import (
 	"opencli/internal/redis"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
@@ -214,6 +215,7 @@ func domainsOf(context string) []string {
 }
 
 func (s *suspendCtx) stopContainers() {
+	// the home is the account's, a link there must not send root elsewhere
 	namesFile := "/home/" + s.context + "/stopped_containers_on_suspend.txt"
 	jobs := runtime.NumCPU() * 2
 	if s.debug {
@@ -224,10 +226,10 @@ func (s *suspendCtx) stopContainers() {
 		if s.debug {
 			fmt.Println("No running containers for " + s.username)
 		}
-		os.WriteFile(namesFile, nil, 0o644)
+		tenantfs.Write("/home/"+s.context, namesFile, 0o644, nil)
 		return
 	}
-	os.WriteFile(namesFile, []byte(running+"\n"), 0o644)
+	tenantfs.Write("/home/"+s.context, namesFile, 0o644, []byte(running+"\n"))
 	if s.debug {
 		fmt.Println("Saved stopped containers to " + namesFile)
 	}
