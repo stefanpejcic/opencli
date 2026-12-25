@@ -235,25 +235,6 @@ func averageStats(raw string) (float64, int64) {
 	return cpu / float64(n), int64(ram / float64(n))
 }
 
-// duTotal is du's grand total, du also fails when a file disappears while it counts so only the number matters
-func (t *transferJob) duTotal(unit string, args ...string) (int64, bool) {
-	all := append([]string{"-sc", unit}, args...)
-	c := sh.LowPrio("du", all...)
-	if t.noThrottle {
-		c = sh.C("du", all...)
-	}
-	lines := text.Lines(c.NoErr().Str())
-	if len(lines) == 0 {
-		return 0, false
-	}
-	f := strings.Fields(lines[len(lines)-1])
-	if len(f) == 0 {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(f[0], 10, 64)
-	return n, err == nil
-}
-
 func (t *transferJob) needs() trNeeds {
 	home := "/home/" + t.context
 	n := trNeeds{context: t.context, username: t.username, live: t.live, force: t.force, arch: sh.Str("uname", "-m")}
@@ -271,32 +252,25 @@ func (t *transferJob) needs() trNeeds {
 	}
 	n.domains = len(domains)
 
-	// the same files rsyncFiles copies
-	args := []string{"--exclude=" + home + "/docker-data", home}
-	if conf.IsDir(home + "/docker-data/volumes") {
-		args = append(args, home+"/docker-data/volumes")
+	// counted once, prewarm splits the copy by it later
+	t.homeTree = t.scanHome()
+	n.sizeUnknown = t.homeTree == nil
+	if !n.sizeUnknown {
+		n.home, n.homeFiles = t.homeTree.total()
 	}
-	var mailDirs []string
 	for _, d := range domains {
 		if conf.IsFile("/etc/bind/zones/" + d + ".zone") {
 			n.zones++
 		}
 		if dir := strings.TrimSuffix(n.store, "/") + "/" + d; strings.HasPrefix(n.store, "/") && conf.IsDir(dir) {
-			mailDirs = append(mailDirs, dir)
+			if tree := t.scan(dir); tree != nil {
+				b, f := tree.total()
+				n.mail, n.mailFiles = n.mail+b, n.mailFiles+f
+			} else {
+				n.sizeUnknown = true
+			}
 		}
 	}
-	ok := true
-	count := func(dst *int64, unit string, args []string) {
-		v, good := t.duTotal(unit, args...)
-		*dst, ok = v, ok && good
-	}
-	count(&n.home, "-B1", args)
-	count(&n.homeFiles, "--inodes", args)
-	if len(mailDirs) > 0 {
-		count(&n.mail, "-B1", mailDirs)
-		count(&n.mailFiles, "--inodes", mailDirs)
-	}
-	n.sizeUnknown = !ok
 
 	if len(domains) > 0 {
 		re := regexp.MustCompile("(?i)^[^|: ]+@(" + mailDomainAlt(domains) + ")[|: ]")

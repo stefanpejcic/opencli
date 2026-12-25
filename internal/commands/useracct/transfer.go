@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/useracct/transfer.go
 // Description: Transfers a single user account from this server to another.
-// Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [-y]
+// Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [--mail-only] [-y]
 // Author: Stefan Pejcic
 // Created: 28.06.2025
 // Last Modified: 25.12.2026
@@ -58,7 +58,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "user-transfer",
 		Desc:  "Transfers a single user account from this server to another.",
-		Usage: "opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [-y]",
+		Usage: "opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [--mail-only] [-y]",
 		Run:   transfer,
 	})
 }
@@ -66,10 +66,15 @@ func init() {
 type transferJob struct {
 	skippedDomains                                         []string
 	username, host, user, port, pass, identity, knownHosts string
-	force, live, noThrottle, yes                           bool
+	force, live, noThrottle, yes, mailOnly                 bool
 	start                                                  time.Time
 	logFile                                                string
-	rsyncCmd, sshCmd                                       []string
+	rsyncCmd, sshCmd, bulkCmd, bulkSSH                     []string
+	ctlDir                                                 string
+	speed                                                  *trSpeed
+	homeTree                                               *trNode
+	homeCopied                                             bool
+	mailBefore                                             []string
 	currentIP, remoteKey, keyValue                         string
 	context, planID                                        string
 	finalSync, startMail                                   bool
@@ -208,6 +213,10 @@ func transfer(args []string) int {
 			t.live = true
 			i++
 			continue
+		case "--mail-only":
+			t.mailOnly = true
+			i++
+			continue
 		case "-y", "--yes":
 			t.yes = true
 			i++
@@ -248,10 +257,14 @@ func transfer(args []string) int {
 	// MAIN
 	db.Require()
 	sh.C("ssh-keygen", "-f", "/root/.ssh/known_hosts", "-R", t.host).NoOut().Run()
+	defer t.closeConnection()
 	t.formatCommands() // creates rsync and sshpass commands, installs sshpass if missing
 	t.log("Log file: " + t.logFile)
 	t.log("PID: " + strconv.Itoa(os.Getpid()))
 
+	if t.mailOnly {
+		return t.mailOnlyRun()
+	}
 	t.serverIPv4()
 	t.usersCountOnDestination()
 
@@ -264,7 +277,10 @@ func transfer(args []string) int {
 	}
 	t.domainsLimitOnDestination()
 	t.resolveContext()
+	t.speed = t.newSpeed()
+	defer t.speed.close()
 	t.checkDestination()
+	t.speed.start()
 
 	t.exportMySQL()
 	t.runLogged(t.ssh("bash", "-s").Stdin(t.importMySQLScript()))
@@ -275,6 +291,8 @@ func transfer(args []string) int {
 	t.copyFeatureSet()
 	t.copyUserAccount()
 	t.remoteNameservers()
+	// listed before the copy, what comes in after this is new email for --mail-only
+	t.mailBefore = t.mailSnapshot(t.domainList())
 	t.rsyncFiles()
 	t.log("Importing sites ...")
 	t.runLogged(t.ssh("bash", "-s").Stdin(bashHeredoc(trImportSites, map[string]string{"mysql_database": db.Database, "USERNAME": t.username})))
@@ -293,6 +311,11 @@ func transfer(args []string) int {
 		t.syncMail()
 	}
 
+	if !t.live {
+		t.copyDatabases()
+		t.fixOwners()
+	}
+
 	// logs and stuff
 	core := conf.UsersDir + "/" + t.username
 	t.rsync(core+"/", t.remote(core)).Run()
@@ -305,6 +328,11 @@ func transfer(args []string) int {
 			if f := text.Field(l, 1); f != "" {
 				liveDomains = append(liveDomains, f)
 			}
+		}
+		// after a long copy one more pass here keeps the one with the account stopped short
+		if time.Since(t.start) > 5*time.Minute {
+			t.log("Copying what changed so far ...")
+			t.rsyncHome().Quiet().Run()
 		}
 		// containers have to be stopped first, otherwise the copy misses late writes and live database files are inconsistent
 		t.log("Stopping the account on this server for the final sync ...")
@@ -321,7 +349,13 @@ func transfer(args []string) int {
 			}
 			t.log("Final sync ...")
 			t.finalSync = true
+			t.speed.urgent()
+			mail := t.mailSnapshot(liveDomains)
 			t.rsyncFiles()
+			if t.keyValue != "" {
+				t.copyMaildirs(liveDomains)
+				t.saveMailState(mail)
+			}
 		}()
 		// suspend replaced the vhosts with its page, visitors still arriving go to the new server until DNS catches up (OpenPanel#897)
 		rp := regexp.MustCompile(`reverse_proxy (https?://)[^ ]+`)
@@ -346,8 +380,9 @@ func transfer(args []string) int {
 	os.Remove("/tmp/" + t.context + "_uid_map.txt")
 	t.restoreContainers()
 	t.restartServicesOnTarget()
-	t.log("Recalculating disk and inodes usage for all users on " + t.host + " ...")
-	t.ssh("opencli user-quota >/dev/null 2>&1").Run()
+	// the account's quota is set already, this only refreshes the report for everyone there
+	t.log("Recalculating disk and inodes usage on " + t.host + " in the background ...")
+	t.ssh("nohup opencli user-quota >/dev/null 2>&1 </dev/null &").Stdin("").Quiet().Run()
 	t.notifyDestination()
 
 	elapsed := int64(time.Since(t.start) / time.Second)
@@ -362,25 +397,43 @@ func transfer(args []string) int {
 
 func (t *transferJob) formatCommands() {
 	requirement.Command("rsync")
-	opts := []string{"-azHAX", "--numeric-ids"}
-	port := t.port
+	ssh := []string{"ssh", "-p", t.port}
+	known := "/dev/null"
 	switch {
 	case t.pass != "":
 		// a password goes through sshpass for rsync and ssh
 		requirement.Command("sshpass")
-		t.rsyncCmd = append(append([]string{"sshpass", "-e", "rsync"}, opts...), "-e", "ssh -p "+port+" -o StrictHostKeyChecking=no")
-		t.sshCmd = []string{"sshpass", "-e", "ssh", "-p", port, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", t.user + "@" + t.host}
-	case t.identity != "" && t.knownHosts != "":
-		// the host key came from the destination itself over the cluster's pinned connection
-		t.rsyncCmd = append(append([]string{"rsync"}, opts...), "-e", "ssh -p "+port+" -i "+t.identity+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="+t.knownHosts+" -o LogLevel=ERROR")
-		t.sshCmd = []string{"ssh", "-p", port, "-i", t.identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=" + t.knownHosts, "-o", "LogLevel=ERROR", t.user + "@" + t.host}
 	case t.identity != "":
-		t.rsyncCmd = append(append([]string{"rsync"}, opts...), "-e", "ssh -p "+port+" -i "+t.identity+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR")
-		t.sshCmd = []string{"ssh", "-p", port, "-i", t.identity, "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", t.user + "@" + t.host}
-	default:
-		t.rsyncCmd = append(append([]string{"rsync"}, opts...), "-e", "ssh -p "+port+" -o StrictHostKeyChecking=no")
-		t.sshCmd = []string{"ssh", "-p", port, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", t.user + "@" + t.host} // for ssh keys!
+		ssh = append(ssh, "-i", t.identity, "-o", "IdentitiesOnly=yes")
+		if t.knownHosts != "" {
+			known = t.knownHosts
+		}
 	}
+	strict := "no"
+	if known != "/dev/null" {
+		// the host key came from the destination itself over the cluster's pinned connection
+		strict = "yes"
+	}
+	ssh = append(ssh, "-o", "StrictHostKeyChecking="+strict, "-o", "UserKnownHostsFile="+known, "-o", "LogLevel=ERROR")
+	pass := func(cmd ...string) []string {
+		if t.pass != "" {
+			return append([]string{"sshpass", "-e"}, cmd...)
+		}
+		return cmd
+	}
+	dest := t.user + "@" + t.host
+	t.bulkSSH = append(pass(ssh...), dest)
+	t.bulkCmd = pass("rsync", "-aHAX", "--numeric-ids", "-e", strings.Join(ssh, " "))
+	// commands and small files share one connection, without it they just open their own
+	if dir, err := os.MkdirTemp("/run", "op-transfer-"); err == nil {
+		t.ctlDir = dir
+		shared := append(append([]string{}, ssh...), "-o", "ControlPath="+dir+"/s")
+		master := append(pass(append(append([]string{}, shared...), "-o", "ControlMaster=yes", "-o", "ControlPersist=120")...), dest, "true")
+		sh.C(master[0], master[1:]...).Quiet().StdinReader(nil).Timeout(60 * time.Second).Run()
+		ssh = shared
+	}
+	t.sshCmd = append(pass(ssh...), dest)
+	t.rsyncCmd = pass("rsync", "-azHAX", "--numeric-ids", "-e", strings.Join(ssh, " "))
 
 	// csf
 	sh.C("csf", "-ta", t.host).Quiet().Run()
@@ -676,45 +729,26 @@ func subIDLine(user string) string {
 func (t *transferJob) rsyncFiles() {
 	ctx := t.context
 	t.log("Syncing files for user " + t.username + " (context: " + ctx + ") ...")
-	args := []string{}
-	if t.finalSync {
-		// its ports may have been changed there after the first pass
-		args = append(args, "--exclude=/"+ctx+"/.env")
-	} else {
+	if !t.finalSync {
 		t.ssh("cp /home/" + ctx + "/.env /run/openpanel_ports_" + ctx + " || rm -f /run/openpanel_ports_" + ctx).Quiet().Run()
 	}
-	out, err := t.rsync(append(args, "--include=/"+ctx+"/docker-data/volumes/", "--exclude=/"+ctx+"/docker-data/*", "--exclude=/"+ctx+"/sockets/*/*.sock", "--exclude=/"+ctx+"/sockets/*/*.pid", "/home/"+ctx, t.remote("/home/"))...).Combined()
+	if !t.finalSync {
+		t.prewarm(t.homeTree, "/home/"+ctx, "/home/"+ctx, map[string]bool{"sockets": true}, []string{"--include=/docker-data/volumes/", "--exclude=/docker-data/*", "--exclude=/sockets"})
+		t.homeTree = nil
+	}
+	out, err := t.rsyncHome().Combined()
 	t.log(out)
 	if err != nil {
 		t.log("[ERROR] Rsync failed! Output:")
 		t.log(out)
 		cli.Exit(1)
 	}
-	mapping := "/tmp/" + ctx + "_uid_map.txt"
-	if conf.IsFile(mapping) {
-		var ml []string
-		for _, l := range conf.Lines(mapping) {
-			if strings.HasPrefix(l, ctx+":") {
-				ml = append(ml, l)
-			}
-		}
-		if line := strings.Join(ml, "\n"); line != "" {
-			f := strings.SplitN(text.FirstLine(line), ":", 6)
-			for len(f) < 5 {
-				f = append(f, "")
-			}
-			oldUID, newUID, gid, oldGID := f[1], f[2], f[3], f[4]
-			if oldUID != newUID || gid != oldGID {
-				t.log("UID changed for " + ctx + " (from " + oldUID + " to " + newUID + "), performing chown on remote host ...")
-				// files of services inside the containers belong to the subuid range, with the same range there they are already right
-				all := "chown -R " + newUID + ":" + gid + " /home/" + ctx + "; [ -f /home/" + ctx + "/backup.env ] && chown -h root:root /home/" + ctx + "/backup.env; [ -f /home/" + ctx + "/.env ] && chgrp -h 33 /home/" + ctx + "/.env && chmod 640 /home/" + ctx + "/.env"
-				own := "chown -R --from=" + oldUID + " " + newUID + " /home/" + ctx + "; chown -R --from=:" + oldGID + " :" + gid + " /home/" + ctx
-				t.ssh(`if [ "$(grep '^` + ctx + `:' /etc/subuid)" = '` + subIDLine(ctx) + `' ]; then ` + own + "; else " + all + "; fi").Run()
-			}
-		}
-	} else {
-		t.log("[WARNING] UID mapping file not found for " + ctx)
+	if t.finalSync && !t.syncDatabases(0) {
+		t.log("[ERROR] The final copy of the databases failed.")
+		cli.Exit(1)
 	}
+	t.homeCopied = true
+	t.fixOwners()
 
 	// accounts made before 2.1.0 bring a sockets folder every local user can write to
 	t.ssh("find /home/" + t.context + "/sockets -maxdepth 0 -type d -exec chmod go-w {} +").Quiet().Run()
@@ -820,6 +854,77 @@ func (t *transferJob) rsyncFiles() {
 	}
 }
 
+// rsyncHome is the whole home folder, after the first pass without .env since its ports may have been changed there
+func (t *transferJob) rsyncHome() *sh.Cmd {
+	ctx := t.context
+	args := []string{}
+	if t.homeCopied {
+		args = append(args, "--exclude=/"+ctx+"/.env")
+	}
+	return t.bulk(append(args, "--include=/"+ctx+"/docker-data/volumes/", "--exclude=/"+ctx+"/docker-data/*", "--exclude=/"+ctx+"/sockets/*/*.sock", "--exclude=/"+ctx+"/sockets/*/*.pid", "/home/"+ctx, t.remote("/home/"))...)
+}
+
+// fixOwners is needed after every copy when the account got another uid there
+func (t *transferJob) fixOwners() {
+	ctx := t.context
+	mapping := "/tmp/" + ctx + "_uid_map.txt"
+	if conf.IsFile(mapping) {
+		var ml []string
+		for _, l := range conf.Lines(mapping) {
+			if strings.HasPrefix(l, ctx+":") {
+				ml = append(ml, l)
+			}
+		}
+		if line := strings.Join(ml, "\n"); line != "" {
+			f := strings.SplitN(text.FirstLine(line), ":", 6)
+			for len(f) < 5 {
+				f = append(f, "")
+			}
+			oldUID, newUID, gid, oldGID := f[1], f[2], f[3], f[4]
+			if oldUID != newUID || gid != oldGID {
+				t.log("UID changed for " + ctx + " (from " + oldUID + " to " + newUID + "), performing chown on remote host ...")
+				// files of services inside the containers belong to the subuid range, with the same range there they are already right
+				all := "chown -R " + newUID + ":" + gid + " /home/" + ctx + "; [ -f /home/" + ctx + "/backup.env ] && chown -h root:root /home/" + ctx + "/backup.env; [ -f /home/" + ctx + "/.env ] && chgrp -h 33 /home/" + ctx + "/.env && chmod 640 /home/" + ctx + "/.env"
+				own := "chown -R --from=" + oldUID + " " + newUID + " /home/" + ctx + "; chown -R --from=:" + oldGID + " :" + gid + " /home/" + ctx
+				t.ssh(`if [ "$(grep '^` + ctx + `:' /etc/subuid)" = '` + subIDLine(ctx) + `' ]; then ` + own + "; else " + all + "; fi").Run()
+			}
+		}
+	} else {
+		t.log("[WARNING] UID mapping file not found for " + ctx)
+	}
+}
+
+func (t *transferJob) closeConnection() {
+	if t.ctlDir == "" {
+		return
+	}
+	args := append(append([]string{}, t.sshCmd[1:len(t.sshCmd)-1]...), "-O", "exit", t.sshCmd[len(t.sshCmd)-1])
+	sh.C(t.sshCmd[0], args...).Quiet().StdinReader(nil).Timeout(10 * time.Second).Run()
+	os.RemoveAll(t.ctlDir)
+}
+
+// mailOnlyRun is for an account that's already on the destination, the cluster runs it until the source copy is deleted
+func (t *transferJob) mailOnlyRun() int {
+	t.context = text.FirstLine(t.q("SELECT server FROM users WHERE username = '" + t.username + "' OR username LIKE 'SUSPENDED\\_%\\_" + strings.ReplaceAll(t.username, "_", `\_`) + "' LIMIT 1;"))
+	if t.context == "" {
+		t.log("[✘] ERROR: No account '" + t.username + "' on this server.")
+		return 1
+	}
+	if text.Atoi(t.usernameExists()) < 1 {
+		t.log("[✘] ERROR: Account '" + t.username + "' isn't on the destination, transfer it first.")
+		return 1
+	}
+	t.speed = t.quietSpeed()
+	src, dst := t.mailRoots()
+	return t.syncNewMail(t.domainList(), src, dst)
+}
+
+func (t *transferJob) mailSnapshot(domains []string) []string {
+	src, _ := t.mailRoots()
+	files, _ := t.listMail(src, domains)
+	return files
+}
+
 func (t *transferJob) setupRemotePodman() {
 	ctx := t.context
 	// context resolution is dynamic per user uid under podman, nothing to register, ~/.config/containers rides along with the home dir
@@ -904,34 +1009,9 @@ func (t *transferJob) syncMail() {
 		os.RemoveAll(tmp)
 	}
 
-	// Physical maildir sync
-	store, _ := conf.Raw(conf.AdminINI, "email_storage_location")
-	store = text.Xargs(store)
-	remoteStore := t.ssh("grep -E '^email_storage_location=' /etc/openpanel/openadmin/config/admin.ini 2>/dev/null | cut -d'=' -f2- | xargs").NoErr().Str()
-	switch {
-	case strings.HasPrefix(store, "/") && conf.IsDir(store):
-		// shared store keeps one dir per domain, only copy this user's domains
-		if !strings.HasPrefix(remoteStore, "/") {
-			remoteStore = store
-		}
-		ls, rs := strings.TrimSuffix(store, "/"), strings.TrimSuffix(remoteStore, "/")
-		for _, d := range domains {
-			if conf.IsDir(ls + "/" + d) {
-				t.log("Syncing maildir " + ls + "/" + d + " → " + rs + "/" + d + " ...")
-				t.ssh("mkdir -p " + rs).Run()
-				// 24 is mail that was read or deleted meanwhile
-				if err := t.rsync(ls+"/"+d, t.remote(rs+"/")).Run(); err != nil && sh.Code(err) != 24 {
-					t.log(fmt.Sprintf("[✘] ERROR: Copying mail of %s failed (rsync exit %d), aborting.", d, sh.Code(err)))
-					cli.Exit(1)
-				}
-				t.startMail = true
-			}
-		}
-	case conf.IsDir("/home/" + t.context + "/mail/"):
-		t.log("Maildir is inside /home/" + t.context + "/mail/, already synced with the home directory.")
-	default:
-		t.log("[!] No maildir found for " + t.username + ", skipping.")
-	}
+	// mail inside the home was copied with it
+	t.copyMaildirs(domains)
+	t.saveMailState(t.mailBefore)
 }
 
 func (t *transferJob) containersFile() string {
