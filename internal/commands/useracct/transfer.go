@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/useracct/transfer.go
 // Description: Transfers a single user account from this server to another.
-// Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle]
+// Usage: opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [-y]
 // Author: Stefan Pejcic
 // Created: 28.06.2025
-// Last Modified: 16.12.2026
+// Last Modified: 25.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -58,7 +58,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "user-transfer",
 		Desc:  "Transfers a single user account from this server to another.",
-		Usage: "opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle]",
+		Usage: "opencli user-transfer --account <OPENPANEL_USER> --host <DESTINATION_IP> --username <DESTINATION_SSH_USERNAME> --password <DESTINATION_SSH_PASSWORD> [--port <SSH_PORT>] [--force] [--live-transfer] [--no-throttle] [-y]",
 		Run:   transfer,
 	})
 }
@@ -66,7 +66,7 @@ func init() {
 type transferJob struct {
 	skippedDomains                                         []string
 	username, host, user, port, pass, identity, knownHosts string
-	force, live, noThrottle                                bool
+	force, live, noThrottle, yes                           bool
 	start                                                  time.Time
 	logFile                                                string
 	rsyncCmd, sshCmd                                       []string
@@ -208,6 +208,10 @@ func transfer(args []string) int {
 			t.live = true
 			i++
 			continue
+		case "-y", "--yes":
+			t.yes = true
+			i++
+			continue
 		case "--no-throttle":
 			t.noThrottle = true
 			i++
@@ -260,6 +264,7 @@ func transfer(args []string) int {
 	}
 	t.domainsLimitOnDestination()
 	t.resolveContext()
+	t.checkDestination()
 
 	t.exportMySQL()
 	t.runLogged(t.ssh("bash", "-s").Stdin(t.importMySQLScript()))
@@ -894,8 +899,9 @@ func (t *transferJob) syncMail() {
 		t.ssh("mkdir -p " + dms + " /usr/local/mail/openmail/postfwd/ /tmp/mail_import_" + t.username + "/").Run()
 		t.rsync(tmp+"/", t.remote("/tmp/mail_import_"+t.username+"/")).Run()
 		t.ssh("bash", "-s").Stdin(bashHeredoc(trMail, map[string]string{"USERNAME": t.username, "DMS_CONFIG": dms})).Run()
+		// a web only destination keeps its mail server off when the account has no email
+		t.startMail = nonEmptyFile(tmp+"/postfix-accounts.cf") || nonEmptyFile(tmp+"/postfix-virtual.cf") || nonEmptyFile(tmp+"/postfix-regex.cf")
 		os.RemoveAll(tmp)
-		t.startMail = true
 	}
 
 	// Physical maildir sync
@@ -913,7 +919,11 @@ func (t *transferJob) syncMail() {
 			if conf.IsDir(ls + "/" + d) {
 				t.log("Syncing maildir " + ls + "/" + d + " → " + rs + "/" + d + " ...")
 				t.ssh("mkdir -p " + rs).Run()
-				t.rsync(ls+"/"+d, t.remote(rs+"/")).Run()
+				// 24 is mail that was read or deleted meanwhile
+				if err := t.rsync(ls+"/"+d, t.remote(rs+"/")).Run(); err != nil && sh.Code(err) != 24 {
+					t.log(fmt.Sprintf("[✘] ERROR: Copying mail of %s failed (rsync exit %d), aborting.", d, sh.Code(err)))
+					cli.Exit(1)
+				}
 				t.startMail = true
 			}
 		}
