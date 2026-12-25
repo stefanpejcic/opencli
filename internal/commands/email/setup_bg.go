@@ -67,7 +67,7 @@ func setupBg(args []string) int {
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
 	case "domain-lock":
-		suDomainLock(cli.Arg(args, 1))
+		suDomainLock(args[1:])
 	case "send-access":
 		// the 2.1.0 update runs it where addresses were suspended before
 		if !podman.CanExec(container) || !suEnforceSendList() {
@@ -98,28 +98,31 @@ func suWaitOwner(address, uid string) {
 	}
 }
 
-// suDomainLock makes the mailserver use what domains-suspend changed, sessions that are open would go on without this
-func suDomainLock(domain string) {
+// suDomainLock makes the mailserver use what a suspension changed, sessions that are open would go on without this
+func suDomainLock(domains []string) {
 	sh.Opencli("email-default_sync").NoOut().Run()
 	if !podman.CanExec(container) {
 		return
 	}
-	locked := domainlock.Load(domain).Has(domainlock.Mail)
-	if locked {
+	locked := map[string]bool{}
+	for _, d := range domains {
+		if domainlock.Load(d).MailOff() {
+			locked[strings.ToLower(d)] = true
+		}
+	}
+	if len(locked) > 0 {
 		suEnforceSendList()
 	}
 	sh.C("podman", "exec", container, "postfix", "reload").Quiet().Run()
-	if !locked {
+	if len(locked) == 0 {
 		return
 	}
-	at := "@" + strings.ToLower(domain)
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		var names []string
 		open := false
 		for _, l := range strings.Split(mailforward.Loaded(), "\n") {
-			// aliases have the mailbox's hash
 			f := strings.SplitN(l, ":", 3)
-			if len(f) < 3 || !strings.HasSuffix(strings.ToLower(f[0]), at) && !strings.Contains(f[2], "/"+at[1:]+"/") {
+			if len(f) < 3 || !suOfDomains(f[0], f[2], locked) {
 				continue
 			}
 			names = append(names, f[0])
@@ -130,6 +133,19 @@ func suDomainLock(domain string) {
 			return
 		}
 	}
+}
+
+// suOfDomains tells if a dovecot user is a mailbox of the domains, or an alias of one, which has the mailbox's hash and folder
+func suOfDomains(name, rest string, domains map[string]bool) bool {
+	if domains[strings.ToLower(name[strings.LastIndex(name, "@")+1:])] {
+		return true
+	}
+	for _, part := range strings.Split(rest, "/") {
+		if domains[part] {
+			return true
+		}
+	}
+	return false
 }
 
 // drops a setup guide straight into the new mailbox with doveadm, nothing goes out over smtp

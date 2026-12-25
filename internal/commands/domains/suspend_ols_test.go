@@ -58,9 +58,31 @@ func TestOLSHold(t *testing.T) {
 	if on, _ := olsHold(one, "b.com", false); on != olsConf {
 		t.Errorf("not the same after unsuspend:\n%s", on)
 	}
-	gone := olsDrop(both, "a.com")
-	if strings.Contains(strings.ReplaceAll(gone, "sub.a.com", ""), "a.com") || strings.Count(gone, olsHeld) != 4 {
-		t.Errorf("a.com is still there:\n%s", gone)
+	const want = `serverName x
+virtualhost sub.a.com {
+  vhRoot            /var/www/html/
+}
+
+virtualhost b.com {
+}
+
+listener HTTP {
+  address                 *:80
+  map                     sub.a.com sub.a.com
+  map                     b.com b.com
+}
+#suspended by hand
+vhTemplate docker {
+}
+`
+	// deleted while it works and while it's suspended
+	for _, text := range []string{olsConf, off} {
+		if gone, err := olsDrop(text, "a.com"); err != nil || gone != want {
+			t.Errorf("%v\n%s", err, gone)
+		}
+	}
+	if same, _ := olsDrop(want, "a.com"); same != want {
+		t.Error("nothing of a.com is there")
 	}
 	if _, err := olsHold("virtualhost a.com {\n x 1\n", "a.com", true); err == nil {
 		t.Error("a block without an end has to be refused")

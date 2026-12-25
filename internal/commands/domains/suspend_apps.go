@@ -238,11 +238,7 @@ func startApps(context, domain string) {
 		fmt.Printf("WARNING: the vhost of %s could not be turned on: %v\n", domain, err)
 	}
 	if ws := conf.Env("/home/"+context+"/.env", "WEB_SERVER"); ws != "" && ws != "caddy" && vhost != "" && podman.CtxIsRunning(context, ws) {
-		switch {
-		case ws == "openlitespeed" && podman.RegisterOLSVhosts(context):
-		case ws == "litespeed": // reads the vhosts only when it starts, same as for a new domain
-			podman.RestartWebserver(context, ws)
-		default:
+		if ws != "openlitespeed" || !podman.RegisterOLSVhosts(context) {
 			podman.ReloadWebserver(context, ws)
 		}
 	}

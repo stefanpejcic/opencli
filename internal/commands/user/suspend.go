@@ -38,6 +38,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/ftplock"
 	"opencli/internal/grant"
 	"opencli/internal/podman"
@@ -108,6 +109,10 @@ func suspend(args []string) int {
 		s.suspendDomains()
 	}
 	s.lockFTP()
+	// after a live transfer mail programs still come here
+	if !s.keepVhosts {
+		s.lockMail()
+	}
 	s.stopContainers()
 	s.renameInDB()
 	return 0
@@ -190,6 +195,22 @@ func (s *suspendCtx) lockFTP() {
 	} else if n > 0 && s.debug {
 		fmt.Printf("Locked %d FTP account(s)\n", n)
 	}
+}
+
+// lockMail is needed since the mailserver is shared too, new email still arrives
+func (s *suspendCtx) lockMail() {
+	if err := domainlock.SetAccountMail(domainsOf(s.context), true); err != nil {
+		cli.Errf("WARNING: email of '%s' could not be locked: %v", s.username, err)
+	}
+}
+
+// domainsOf are the domains of an account, whatever it's called while it's suspended
+func domainsOf(context string) []string {
+	var out []string
+	for _, r := range db.Rows("SELECT d.domain_url FROM domains d JOIN users u ON u.id = d.user_id WHERE u.server = '" + db.Escape(context) + "'") {
+		out = append(out, r[0])
+	}
+	return out
 }
 
 func (s *suspendCtx) stopContainers() {

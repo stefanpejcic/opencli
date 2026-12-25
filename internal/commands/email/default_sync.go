@@ -169,7 +169,7 @@ func defaultSync(args []string) int {
 		}
 		seen[d] = true
 		// a suspended domain's email doesn't leave the server
-		if _, ok := names[t[strings.Index(t, "@")+1:]]; !ok && domainlock.Load(d).Has(domainlock.Mail) {
+		if _, ok := names[t[strings.Index(t, "@")+1:]]; !ok && domainlock.Load(d).MailOff() {
 			continue
 		}
 		// docker-mailserver takes mail only for a domain with a mailbox or alias here, postfix applies the rules to every recipient

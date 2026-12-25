@@ -53,20 +53,33 @@ func olsHold(text, domain string, off bool) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
-// olsDrop deletes what's commented out for a domain, the container's start script would take it for an existing one when the domain is added again
-func olsDrop(text, domain string) string {
+// olsDrop deletes a domain's block and maps, commented out ones too. The container's start script would take a leftover for an existing website
+func olsDrop(text, domain string) (string, error) {
 	var out []string
-	in := false
+	depth := 0
+	gone := false
 	for _, l := range strings.Split(text, "\n") {
-		rest, held := strings.CutPrefix(l, olsHeld)
-		in = held && (in || olsStarts(rest, domain))
-		if in || held && olsMaps(rest, domain) {
-			in = in && !strings.HasPrefix(rest, "}")
+		l2 := strings.TrimPrefix(l, olsHeld)
+		if depth > 0 || olsStarts(l2, domain) {
+			depth += olsBraces(l2)
+			gone = depth == 0
 			continue
 		}
+		if olsMaps(l2, domain) {
+			continue
+		}
+		// the empty line that was after the block
+		if gone && strings.TrimSpace(l) == "" {
+			gone = false
+			continue
+		}
+		gone = false
 		out = append(out, l)
 	}
-	return strings.Join(out, "\n")
+	if depth != 0 {
+		return text, errors.New("the virtualhost block of " + domain + " in openlitespeed.conf has no end")
+	}
+	return strings.Join(out, "\n"), nil
 }
 
 func olsStarts(l, domain string) bool {
@@ -109,6 +122,6 @@ func olsEdit(context string, change func(string) (string, error)) error {
 }
 
 // ForgetOLS is for a deleted domain
-func ForgetOLS(context, domain string) {
-	olsEdit(context, func(s string) (string, error) { return olsDrop(s, domain), nil })
+func ForgetOLS(context, domain string) error {
+	return olsEdit(context, func(s string) (string, error) { return olsDrop(s, domain) })
 }

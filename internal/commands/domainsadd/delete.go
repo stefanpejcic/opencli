@@ -166,7 +166,9 @@ func (j *delJob) vhostDelete() {
 	j.log("Deleting /etc/" + j.webServer + "/sites-available/" + j.domain + ".conf")
 	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf")
 	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf.suspended")
-	domains.ForgetOLS(j.ctx, j.domain)
+	if err := domains.ForgetOLS(j.ctx, j.domain); err != nil {
+		j.log("WARNING: " + j.domain + " could not be removed from openlitespeed.conf: " + err.Error())
+	}
 	j.log("Reloading " + j.webServer + " to apply changes")
 	silence(func() { podman.ReloadWebserver(j.ctx, j.webServer) })
 }

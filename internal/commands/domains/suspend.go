@@ -252,7 +252,7 @@ func lockServices(domain string, only []string, st domainlock.State) error {
 		return errors.New("no account has the domain " + domain)
 	}
 	old := domainlock.Load(domain)
-	st.Services, st.Stopped, st.Context = old.Services, old.Stopped, old.Context
+	st.Services, st.Stopped, st.Context, st.Account = old.Services, old.Stopped, old.Context, old.Account
 	for _, s := range only {
 		if s != domainlock.Web && !st.Has(s) {
 			st.Services = append(st.Services, s)
@@ -266,7 +266,7 @@ func lockServices(domain string, only []string, st domainlock.State) error {
 		return err
 	}
 	if slices.Contains(only, domainlock.Mail) {
-		if err := domainlock.SetMail(domain, true); err != nil {
+		if err := domainlock.SetMail(domain); err != nil {
 			return fmt.Errorf("email could not be suspended: %w", err)
 		}
 	}
@@ -280,14 +280,15 @@ func lockServices(domain string, only []string, st domainlock.State) error {
 
 func unlockServices(domain string) error {
 	st := domainlock.Load(domain)
-	if err := domainlock.Save(domain, domainlock.State{Stopped: st.Stopped, Context: st.Context}); err != nil {
+	if err := domainlock.Save(domain, domainlock.State{Stopped: st.Stopped, Context: st.Context, Account: st.Account}); err != nil {
 		return err
 	}
 	var err error
 	if st.Has(domainlock.Mail) {
-		err = domainlock.SetMail(domain, false)
+		err = domainlock.SetMail(domain)
 	}
-	if st.Has(domainlock.FTP) {
+	// those of a suspended account open with the account
+	if st.Has(domainlock.FTP) && !st.Account {
 		_, ftpErr := ftplock.SetDomain(domainContext(domain), domain, false)
 		err = errors.Join(err, ftpErr)
 	}

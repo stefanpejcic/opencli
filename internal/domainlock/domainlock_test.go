@@ -12,7 +12,7 @@ func TestMail(t *testing.T) {
 	d := t.TempDir() + "/"
 	Dir, vhosts, sendList, mailforward.Accounts, virtual = d+"s/", d+"v/", d+"send.cf", d+"acc.cf", d+"virtual.cf"
 	applied := ""
-	apply = func(domain string) { applied += domain + " " }
+	apply = func(domains []string) { applied += strings.Join(domains, ",") + " " }
 	os.MkdirAll(vhosts, 0o755)
 	os.WriteFile(vhosts+"shop.a.com.conf", nil, 0o644)
 	os.WriteFile(vhosts+"aa.com.conf", nil, 0o644)
@@ -28,7 +28,7 @@ func TestMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := SetMail("a.com", true); err != nil {
+		if err := SetMail("a.com"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -50,7 +50,7 @@ func TestMail(t *testing.T) {
 	if err := Save("a.com", State{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SetMail("a.com", false); err != nil || read(mailforward.Accounts) != accounts || read(sendList) != send || read(virtual) != aliases {
+	if err := SetMail("a.com"); err != nil || read(mailforward.Accounts) != accounts || read(sendList) != send || read(virtual) != aliases {
 		t.Fatalf("%v %q %q", err, read(mailforward.Accounts), read(sendList))
 	}
 }
@@ -74,5 +74,49 @@ func TestStopped(t *testing.T) {
 	DropStopped("bob", "app")
 	if got := strings.Join(append(Stopped("bob"), Stopped("ana")...), " "); got != "x app" || !Load("b.com").Has(Mail) {
 		t.Fatal(got)
+	}
+}
+
+func TestAccountMail(t *testing.T) {
+	d := t.TempDir() + "/"
+	Dir, vhosts, sendList, mailforward.Accounts, virtual = d+"s/", d+"v/", d+"send.cf", d+"acc.cf", d+"virtual.cf"
+	applied := ""
+	apply = func(domains []string) { applied += strings.Join(domains, ",") + " " }
+	const accounts = "x@a.com|$6$a|1001\nx@b.com|$6$b|1001\nx@other.com|$6$o|1002\n"
+	const aliases = "i@a.com me@gmail.com\ni@b.com me@gmail.com\ni@other.com me@gmail.com\n"
+	os.WriteFile(mailforward.Accounts, []byte(accounts), 0o644)
+	os.WriteFile(virtual, []byte(aliases), 0o644)
+	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+
+	// b.com has its own suspension, unsuspending the account keeps it
+	Save("b.com", State{Services: []string{Mail}, By: "admin"})
+	SetMail("b.com")
+	before, beforeAliases, beforeSend := read(mailforward.Accounts), read(virtual), read(sendList)
+	if err := SetAccountMail([]string{"a.com", "b.com"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(mailforward.Accounts); strings.Count(got, "!|") != 2 || !strings.Contains(got, "x@other.com|$6$o|1002") {
+		t.Fatalf("got %q", got)
+	}
+	if got := read(sendList); !strings.Contains(got, "a.com REJECT\nb.com REJECT\n") {
+		t.Fatalf("got %q", got)
+	}
+	if got := read(virtual); strings.Count(got, aliasMark) != 2 || !strings.Contains(got, "\ni@other.com me@") {
+		t.Fatalf("got %q", got)
+	}
+	if ByAdmin("a.com") {
+		t.Fatal("the domain itself isn't suspended")
+	}
+	if err := SetAccountMail([]string{"a.com", "b.com"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if read(mailforward.Accounts) != before || read(virtual) != beforeAliases || read(sendList) != beforeSend || !Load("b.com").Has(Mail) {
+		t.Fatalf("got %q %q", read(mailforward.Accounts), read(virtual))
+	}
+	if _, err := os.Stat(Dir + "a.com.json"); !os.IsNotExist(err) {
+		t.Fatal("a.com has nothing suspended anymore")
+	}
+	if applied != "b.com a.com,b.com a.com,b.com " {
+		t.Fatal(applied)
 	}
 }

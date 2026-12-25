@@ -26,7 +26,9 @@ var (
 	Dir      = "/etc/openpanel/caddy/suspended_domains/"
 	vhosts   = "/etc/openpanel/caddy/domains/"
 	sendList = "/usr/local/mail/openmail/docker-data/dms/config/postfix-send-access.cf"
-	apply    = func(domain string) { sh.Opencli("email-setup-bg", "domain-lock", domain).Quiet().Background() }
+	apply    = func(domains []string) {
+		sh.Opencli(append([]string{"email-setup-bg", "domain-lock"}, domains...)...).Quiet().Background()
+	}
 )
 
 // State is what's suspended besides the website
@@ -38,7 +40,14 @@ type State struct {
 	// app containers stopped with the website, and the account they're in
 	Stopped []string `json:"stopped,omitempty"`
 	Context string   `json:"context,omitempty"`
+	// the whole account is suspended, email is locked without the domain itself being suspended
+	Account bool `json:"account,omitempty"`
 }
+
+// MailOff tells if email of the domain is locked, by its own or by the account's suspension
+func (s State) MailOff() bool { return s.Has(Mail) || s.Account }
+
+func (s State) empty() bool { return len(s.Services)+len(s.Stopped) == 0 && !s.Account }
 
 func (s State) Has(service string) bool { return slices.Contains(s.Services, service) }
 
@@ -86,7 +95,7 @@ func DropStopped(context, name string) {
 func Load(domain string) State { return Read(file(domain)) }
 
 func Save(domain string, s State) error {
-	if len(s.Services) == 0 && len(s.Stopped) == 0 {
+	if s.empty() {
 		err := os.Remove(file(domain))
 		if os.IsNotExist(err) {
 			return nil
@@ -113,12 +122,45 @@ func Hash(hash string, lock bool) string {
 	return hash
 }
 
-// SetMail stops or allows logging in to the domain's mailboxes and sending from it, email still arrives
-func SetMail(domain string, lock bool) error {
+// SetAccountMail locks email of all domains of an account, or opens what isn't suspended for the domain itself
+func SetAccountMail(domains []string, lock bool) error {
+	var changed []string
+	for _, d := range domains {
+		s := Load(d)
+		if s.Account == lock {
+			continue
+		}
+		s.Account = lock
+		if err := Save(d, s); err != nil {
+			return err
+		}
+		changed = append(changed, d)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	err := SetMail(changed...)
+	if err != nil && !lock {
+		// still marked, the next unsuspend tries again
+		for _, d := range changed {
+			s := Load(d)
+			s.Account = true
+			Save(d, s)
+		}
+	}
+	return err
+}
+
+// SetMail stops or allows logging in to the domains' mailboxes and sending from them as their saved state says, email still arrives
+func SetMail(domains ...string) error {
+	off := map[string]bool{}
+	for _, d := range domains {
+		off[strings.ToLower(d)] = Load(d).MailOff()
+	}
 	if err := writeSendList(); err != nil {
 		return err
 	}
-	if err := setAliases(domain, lock); err != nil {
+	if err := setAliases(off); err != nil {
 		return err
 	}
 	b, err := os.ReadFile(mailforward.Accounts)
@@ -131,7 +173,7 @@ func SetMail(domain string, lock bool) error {
 	lines := strings.Split(string(b), "\n")
 	for i, l := range lines {
 		f := strings.Split(l, "|")
-		if len(f) > 1 && strings.HasSuffix(strings.ToLower(f[0]), "@"+strings.ToLower(domain)) {
+		if lock, ok := off[domainOf(f[0])]; ok && len(f) > 1 {
 			f[1] = Hash(f[1], lock)
 			lines[i] = setRedirects(strings.Join(f, "|"), lock)
 		}
@@ -139,7 +181,7 @@ func SetMail(domain string, lock bool) error {
 	if err := conf.WriteFileKeep(mailforward.Accounts, strings.Join(lines, "\n"), true); err != nil {
 		return err
 	}
-	apply(domain)
+	apply(domains)
 	return nil
 }
 
@@ -154,13 +196,13 @@ func writeSendList() error {
 	var block []string
 	for _, f := range files {
 		d := strings.TrimSuffix(filepath.Base(f), ".json")
-		if !Read(f).Has(Mail) {
+		if !Read(f).MailOff() {
 			continue
 		}
 		block = append(block, d+" REJECT")
 		subs, _ := filepath.Glob(vhosts + "*." + d + ".conf")
 		for _, s := range subs {
-			if sub := strings.TrimSuffix(filepath.Base(s), ".conf"); !Load(sub).Has(Mail) {
+			if sub := strings.TrimSuffix(filepath.Base(s), ".conf"); !Load(sub).MailOff() {
 				block = append(block, sub+" DUNNO")
 			}
 		}
@@ -213,8 +255,8 @@ func ByAdmin(domain string) bool {
 
 // Forget is for a deleted domain
 func Forget(domain string) {
-	if s := Load(domain); len(s.Services)+len(s.Stopped) > 0 {
-		setAliases(domain, false) // deleting looks for the whole lines
+	if s := Load(domain); !s.empty() {
+		setAliases(map[string]bool{strings.ToLower(domain): false}) // deleting looks for the whole lines
 		os.Remove(file(domain))
 		writeSendList()
 	}

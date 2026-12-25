@@ -73,8 +73,8 @@ func WholeAliases(text, domain string) string {
 	return strings.Join(out, "\n")
 }
 
-// setAliases stops or allows forwarding from the domain's aliases to other servers
-func setAliases(domain string, lock bool) error {
+// setAliases stops or allows forwarding from the domains' aliases to other servers
+func setAliases(off map[string]bool) error {
 	b, err := os.ReadFile(virtual)
 	if os.IsNotExist(err) {
 		return nil
@@ -82,16 +82,19 @@ func setAliases(domain string, lock bool) error {
 	if err != nil {
 		return err
 	}
-	text := WholeAliases(string(b), domain)
-	if lock {
-		boxes := map[string]bool{}
-		for _, l := range conf.Lines(mailforward.Accounts) {
-			address, _, _ := strings.Cut(l, "|")
-			boxes[domainOf(address)] = true
+	boxes := map[string]bool{}
+	for _, l := range conf.Lines(mailforward.Accounts) {
+		address, _, _ := strings.Cut(l, "|")
+		boxes[domainOf(address)] = true
+	}
+	text := string(b)
+	for domain, lock := range off {
+		text = WholeAliases(text, domain)
+		if lock {
+			text = holdAliases(text, domain, func(d string) bool {
+				return boxes[d] || !strings.Contains(d, "/") && conf.IsFile(vhosts+d+".conf")
+			})
 		}
-		text = holdAliases(text, domain, func(d string) bool {
-			return boxes[d] || !strings.Contains(d, "/") && conf.IsFile(vhosts+d+".conf")
-		})
 	}
 	return conf.WriteFileKeep(virtual, text, true)
 }
