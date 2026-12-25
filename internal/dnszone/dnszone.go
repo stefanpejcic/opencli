@@ -263,3 +263,36 @@ func ttlSeconds(s string) int {
 	n, _ := strconv.Atoi(s[:len(s)-1])
 	return n * unit
 }
+
+// SetNS replaces the nameservers of the apex, those of delegated subdomains stay
+func SetNS(zone, apex string, nameservers []string) string {
+	lines := strings.Split(strings.TrimSuffix(zone, "\n"), "\n")
+	apex = strings.ToLower(strings.TrimSuffix(apex, "."))
+	drop := map[int]bool{}
+	first := -1
+	for _, r := range parse(lines, apex) {
+		if r.typ == "NS" && r.name == apex {
+			drop[r.line] = true
+			if first < 0 {
+				first = r.line
+			}
+		}
+	}
+	var ns []string
+	for _, n := range nameservers {
+		ns = append(ns, apex+". IN NS "+strings.TrimSuffix(n, ".")+".")
+	}
+	var out []string
+	for i, l := range lines {
+		if i == first {
+			out = append(out, ns...)
+		}
+		if !drop[i] {
+			out = append(out, l)
+		}
+	}
+	if first < 0 {
+		out = append(out, ns...)
+	}
+	return strings.Join(out, "\n") + "\n"
+}

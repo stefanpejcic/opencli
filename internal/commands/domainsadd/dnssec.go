@@ -34,6 +34,7 @@ import (
 	"crypto/sha1"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -91,7 +92,7 @@ func dnssec(args []string) int {
 		dnssecReload(zone)
 		fmt.Println("Zone " + zone + " has been re-signed and DNS service reloaded.")
 	case "--check":
-		b, err := os.ReadFile("dsset-" + zone + ".")
+		b, err := os.ReadFile(filepath.Join(dnssecZoneDir, "dsset-"+zone+"."))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cat: dsset-%s.: No such file or directory\n", zone)
 			dnssecFail("Domain " + zone + " has no DNSSEC enabled.")
