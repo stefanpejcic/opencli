@@ -376,14 +376,26 @@ func transfer(args []string) int {
 func (t *transferJob) suspendServicesThere() {
 	for _, d := range t.domainList() {
 		st := domainlock.Load(d)
-		if len(st.Services) == 0 || slices.Contains(t.skippedDomains, d) {
+		if len(st.Services)+len(st.Stopped) == 0 || slices.Contains(t.skippedDomains, d) {
+			continue
+		}
+		if len(st.Services) == 0 {
+			t.copyState(d)
 			continue
 		}
 		cmd := "opencli domains-suspend " + bashQuote(d) + " --only=" + strings.Join(st.Services, ",") + " --by=" + st.By + " --comment=" + bashQuote(st.Comment)
 		if !t.ssh(cmd).Stdin("").Quiet().OK() {
 			t.log("[!] Warning: email or FTP of " + d + " is suspended here and could not be marked as suspended on " + t.host + ".")
+		} else if len(st.Stopped) > 0 {
+			t.copyState(d)
 		}
 	}
+}
+
+// copyState keeps the list of stopped app containers, unsuspending the website there starts them
+func (t *transferJob) copyState(domain string) {
+	f := domainlock.Dir + domain + ".json"
+	t.rsync(f, t.remote(f)).Quiet().Run()
 }
 
 func (t *transferJob) formatCommands() {
@@ -985,6 +997,7 @@ func (t *transferJob) syncMail() {
 			grepFile(dms+"/"+cf, tmp+"/"+cf, dp)
 		}
 		grepFile(dms+"/postfix-regex.cf", tmp+"/postfix-regex.cf", rp)
+		wholeAliases(tmp + "/postfix-virtual.cf")
 		os.WriteFile(tmp+"/postfwd.cf", nil, 0o666)
 		if conf.IsFile(postfwd) {
 			os.WriteFile(tmp+"/postfwd.cf", []byte(postfwdFor(postfwd, domains)), 0o666)

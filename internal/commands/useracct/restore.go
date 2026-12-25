@@ -328,6 +328,7 @@ func restore(args []string) int {
 	r.restoreEmail()
 	r.suspendServices()
 	r.restoreDocker()
+	r.stopSuspendedApps()
 
 	// 9) Reload services + quotas
 	if d := r.work + "/caddy/stats/" + r.origUsername; conf.IsDir(d) {
@@ -1412,6 +1413,24 @@ func (r *restoreJob) restoreFTP() {
 }
 
 // 7) Email, existing mailboxes are skipped
+// stopSuspendedApps runs after the containers are back, the websites are suspended already
+func (r *restoreJob) stopSuspendedApps() {
+	files, _ := filepath.Glob(r.work + "/caddy/suspended/*.conf")
+	for _, f := range files {
+		domain := strings.TrimSuffix(filepath.Base(f), ".conf")
+		if !r.domains[domain] {
+			continue
+		}
+		// not running in the archive, but it was only off with the website
+		if old := domainlock.Read(strings.TrimSuffix(f, ".conf") + ".json"); len(old.Stopped) > 0 {
+			st := domainlock.Load(domain)
+			st.Stopped, st.Context = old.Stopped, r.context
+			domainlock.Save(domain, st)
+		}
+		sh.Opencli("domains-suspend", domain).Quiet().Run()
+	}
+}
+
 // suspendServices needs the restored FTP accounts and mailboxes
 func (r *restoreJob) suspendServices() {
 	files, _ := filepath.Glob(r.work + "/caddy/suspended/*.json")

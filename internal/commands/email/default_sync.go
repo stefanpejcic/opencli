@@ -36,6 +36,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/rx"
 )
 
@@ -167,6 +168,10 @@ func defaultSync(args []string) int {
 			continue
 		}
 		seen[d] = true
+		// a suspended domain's email doesn't leave the server
+		if _, ok := names[t[strings.Index(t, "@")+1:]]; !ok && domainlock.Load(d).Has(domainlock.Mail) {
+			continue
+		}
 		// docker-mailserver takes mail only for a domain with a mailbox or alias here, postfix applies the rules to every recipient
 		if _, ok := names[d]; !ok {
 			continue

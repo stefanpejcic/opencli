@@ -119,6 +119,8 @@ func unsuspend(args []string) int {
 		return 1
 	}
 
+	// before visitors are let in
+	startApps(domain)
 	// moved so the next suspend doesn't think it's still suspended
 	os.Rename(suspendedVhost, vhost)
 

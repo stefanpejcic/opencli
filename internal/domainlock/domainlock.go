@@ -35,6 +35,9 @@ type State struct {
 	By       string   `json:"by"`
 	Reason   string   `json:"reason,omitempty"`
 	Comment  string   `json:"comment,omitempty"`
+	// app containers stopped with the website, and the account they're in
+	Stopped []string `json:"stopped,omitempty"`
+	Context string   `json:"context,omitempty"`
 }
 
 func (s State) Has(service string) bool { return slices.Contains(s.Services, service) }
@@ -48,16 +51,42 @@ func Read(path string) State {
 		return State{}
 	}
 	s.Services = slices.DeleteFunc(s.Services, func(n string) bool { return n != Mail && n != FTP })
+	s.Stopped = slices.DeleteFunc(s.Stopped, func(n string) bool { return !nameRe.MatchString(n) })
 	if s.By != "admin" {
 		s.By = "user"
 	}
 	return s
 }
 
+var nameRe = rx.New(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+// Stopped are the app containers of an account that stay off while their websites are suspended
+func Stopped(context string) []string {
+	var out []string
+	files, _ := filepath.Glob(Dir + "*.json")
+	for _, f := range files {
+		if s := Read(f); s.Context == context {
+			out = append(out, s.Stopped...)
+		}
+	}
+	return out
+}
+
+// DropStopped forgets a container for all domains of the account, it's started again
+func DropStopped(context, name string) {
+	files, _ := filepath.Glob(Dir + "*.json")
+	for _, f := range files {
+		if s := Read(f); s.Context == context && slices.Contains(s.Stopped, name) {
+			s.Stopped = slices.DeleteFunc(s.Stopped, func(n string) bool { return n == name })
+			Save(strings.TrimSuffix(filepath.Base(f), ".json"), s)
+		}
+	}
+}
+
 func Load(domain string) State { return Read(file(domain)) }
 
 func Save(domain string, s State) error {
-	if len(s.Services) == 0 {
+	if len(s.Services) == 0 && len(s.Stopped) == 0 {
 		err := os.Remove(file(domain))
 		if os.IsNotExist(err) {
 			return nil
@@ -89,6 +118,9 @@ func SetMail(domain string, lock bool) error {
 	if err := writeSendList(); err != nil {
 		return err
 	}
+	if err := setAliases(domain, lock); err != nil {
+		return err
+	}
 	b, err := os.ReadFile(mailforward.Accounts)
 	if os.IsNotExist(err) {
 		return nil
@@ -101,7 +133,7 @@ func SetMail(domain string, lock bool) error {
 		f := strings.Split(l, "|")
 		if len(f) > 1 && strings.HasSuffix(strings.ToLower(f[0]), "@"+strings.ToLower(domain)) {
 			f[1] = Hash(f[1], lock)
-			lines[i] = strings.Join(f, "|")
+			lines[i] = setRedirects(strings.Join(f, "|"), lock)
 		}
 	}
 	if err := conf.WriteFileKeep(mailforward.Accounts, strings.Join(lines, "\n"), true); err != nil {
@@ -174,7 +206,8 @@ func ByAdmin(domain string) bool {
 
 // Forget is for a deleted domain
 func Forget(domain string) {
-	if len(Load(domain).Services) > 0 {
+	if s := Load(domain); len(s.Services)+len(s.Stopped) > 0 {
+		setAliases(domain, false) // deleting looks for the whole lines
 		os.Remove(file(domain))
 		writeSendList()
 	}

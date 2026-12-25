@@ -530,6 +530,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		grepFile(dms+"/postfix-receive-access.cf", stage+"/emails/postfix-receive-access.cf", dp)
 		grepFile(dms+"/postfix-send-access.cf", stage+"/emails/postfix-send-access.cf", dp)
 		grepFile(dms+"/postfix-virtual.cf", stage+"/emails/postfix-virtual.cf", dp)
+		wholeAliases(stage + "/emails/postfix-virtual.cf")
 		os.WriteFile(stage+"/emails/postfwd.cf", nil, 0o666)
 		if src := "/usr/local/mail/openmail/postfwd/postfwd.cf"; conf.IsFile(src) {
 			os.WriteFile(stage+"/emails/postfwd.cf", []byte(postfwdFor(src, strings.Fields(domainListStr))), 0o666)

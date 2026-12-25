@@ -33,10 +33,12 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/ftplock"
 	"opencli/internal/mailforward"
 	"opencli/internal/podman"
@@ -153,8 +155,9 @@ func (u *unsuspendCtx) startContainers() {
 		return
 	}
 	lines := strings.Split(string(data), "\n")
+	off := domainlock.Stopped(u.context) // of websites that stay suspended
 	for _, c := range lines {
-		if c == "" {
+		if c == "" || slices.Contains(off, c) {
 			continue
 		}
 		if podman.User(u.context, "inspect", c).Quiet().OK() {

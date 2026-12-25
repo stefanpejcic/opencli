@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/ojson"
 )
 
@@ -552,6 +553,13 @@ func grepFile(src, dst string, re *regexp.Regexp) {
 	os.WriteFile(dst, nil, 0o666)
 	if conf.IsFile(src) {
 		os.WriteFile(dst, []byte(linesText(grepLines(src, re))), 0o666)
+	}
+}
+
+// wholeAliases takes the marks of suspended domains out of a copied alias file, domains-suspend puts them back where it's restored
+func wholeAliases(path string) {
+	if text := conf.Read(path); text != "" {
+		os.WriteFile(path, []byte(domainlock.WholeAliases(strings.TrimRight(text, "\n"), "")+"\n"), 0o666)
 	}
 }
 

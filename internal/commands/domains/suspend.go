@@ -174,6 +174,7 @@ func suspend(args []string) int {
 		}
 		// admin can take over or update a suspension, users can't touch an admin one
 		if by != "admin" || (currentBy == "admin" && template == "" && comment == "") {
+			stopApps(domain, by)
 			if len(only) > 1 {
 				notifySuspended(domain, what, by, reason, comment)
 				fmt.Println("Domain suspended successfully.")
@@ -204,6 +205,7 @@ func suspend(args []string) int {
 		fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", confTemplate)
 	}
 	conf.WriteInPlace(vhost, b.String())
+	stopApps(domain, by)
 
 	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
 
@@ -250,7 +252,7 @@ func lockServices(domain string, only []string, st domainlock.State) error {
 		return errors.New("no account has the domain " + domain)
 	}
 	old := domainlock.Load(domain)
-	st.Services = old.Services
+	st.Services, st.Stopped, st.Context = old.Services, old.Stopped, old.Context
 	for _, s := range only {
 		if s != domainlock.Web && !st.Has(s) {
 			st.Services = append(st.Services, s)
@@ -278,7 +280,7 @@ func lockServices(domain string, only []string, st domainlock.State) error {
 
 func unlockServices(domain string) error {
 	st := domainlock.Load(domain)
-	if err := domainlock.Save(domain, domainlock.State{}); err != nil {
+	if err := domainlock.Save(domain, domainlock.State{Stopped: st.Stopped, Context: st.Context}); err != nil {
 		return err
 	}
 	var err error

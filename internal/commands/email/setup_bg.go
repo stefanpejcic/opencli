@@ -100,6 +100,7 @@ func suWaitOwner(address, uid string) {
 
 // suDomainLock makes the mailserver use what domains-suspend changed, sessions that are open would go on without this
 func suDomainLock(domain string) {
+	sh.Opencli("email-default_sync").NoOut().Run()
 	if !podman.CanExec(container) {
 		return
 	}
