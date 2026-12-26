@@ -201,13 +201,46 @@ func suEmailUpdate(args []string) int {
 	return 0
 }
 
+// looser than suEmailRe, a mailbox on a domain like example.xn--90a3ac has to be deletable
+var suDomainDirRe = rx.New(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
 // suMailDir is the folder of a mailbox, "" when the address could lead to a folder above it. ".." is a name postfix would take
 func suMailDir(email string) string {
 	user, domain, ok := strings.Cut(email, "@")
-	if !ok || !suEmailRe.MatchString(email) || strings.Trim(user, ".") == "" || strings.Contains(domain, "..") || strings.HasPrefix(domain, ".") {
+	if !ok || strings.Trim(user, ".") == "" || strings.ContainsAny(user, "/\x00\r\n") || !suDomainDirRe.MatchString(domain) || strings.Contains(domain, "..") {
 		return ""
 	}
 	return "/var/mail/" + domain + "/" + user
+}
+
+// suBadAddress is the first address of an email add or del whose mailbox folder would be somewhere else. With -n the folder stays, so such an account can still be removed
+func suBadAddress(args []string) string {
+	if sa(args, 0) != "email" || len(args) < 3 {
+		return ""
+	}
+	list := args[2:]
+	switch args[1] {
+	case "add":
+		list = list[:1]
+	case "del":
+		if strings.EqualFold(list[0], "-n") {
+			return ""
+		}
+		if strings.EqualFold(list[0], "-y") {
+			list = list[1:]
+		}
+	default:
+		return ""
+	}
+	for _, a := range list {
+		if suMailDir(a) == "" {
+			if a == "" {
+				return "(empty)"
+			}
+			return a
+		}
+	}
+	return ""
 }
 
 func suEmailDel(args []string) int {

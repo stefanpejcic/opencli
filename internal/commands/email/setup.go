@@ -154,6 +154,11 @@ func suFill(in string) string {
 
 // runSetupCommand runs the setup command in the container, or straight against the config files if it's not up
 func runSetupCommand(args []string, w io.Writer) int {
+	// setup in the container makes the folder to delete from the address too, so this comes before both
+	if bad := suBadAddress(args); bad != "" {
+		suEprintf("Error: '%s' is not a valid email address, nothing was changed.\n", bad)
+		return 1
+	}
 	if podman.CanExec(container) {
 		rc := sh.Code(sh.C("podman", append([]string{"exec", container, "setup"}, args...)...).Stdout(w).Run())
 		// 125 and up is podman failing to run it (container died mid exec), not setup saying no
