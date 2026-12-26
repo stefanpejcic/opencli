@@ -36,6 +36,7 @@ import (
 	"strings"
 	"syscall"
 
+	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -70,6 +71,24 @@ func Load(file string) (*ojson.Object, error) {
 	}
 	return ojson.ParseObject(string(b))
 }
+
+// Update changes the reseller's file while no other command can, two at once would lose a plan or a limit
+func Update(file string, change func(o *ojson.Object)) error {
+	defer conf.Lock(file)()
+	o, err := Load(file)
+	if err != nil {
+		return err
+	}
+	change(o)
+	if err := os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644); err != nil {
+		os.Remove(file + ".tmp")
+		return err
+	}
+	return os.Rename(file+".tmp", file)
+}
+
+// AccountsLock is held from the check of a reseller's limits until the new account is saved, see conf.Lock
+func AccountsLock(name string) string { return "reseller-accounts/" + name }
 
 // toNumber is jq's `tonumber? // empty`
 func toNumber(v any) (json.Number, bool) {

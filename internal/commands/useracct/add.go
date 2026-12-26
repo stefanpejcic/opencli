@@ -96,6 +96,7 @@ type addJob struct {
 	sharedStore            string
 	bg                     sync.WaitGroup
 	openpanelDone          chan struct{}
+	unlockReseller         func()
 }
 
 func addUsage() {
@@ -131,9 +132,6 @@ func add(args []string) int {
 		sentinel: true,
 	}
 
-	// the lock file goes away on every exit after this point
-	defer os.Remove(addLockFile)
-
 	j.readConfig()
 	for _, a := range args[4:] {
 		switch {
@@ -162,6 +160,7 @@ func add(args []string) int {
 	j.sharedStore = podman.SharedImageStore()
 	os.Setenv("SHARED_STORE", j.sharedStore)
 
+	// the file stays, removing it would let the next command lock a new one while this one still works
 	lock, err := os.OpenFile(addLockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err == nil {
 		defer lock.Close()
@@ -241,6 +240,9 @@ func add(args []string) int {
 	// 8. save and notify
 	j.waitForPanelDB()
 	j.saveToDatabase()
+	if j.unlockReseller != nil {
+		j.unlockReseller()
+	}
 
 	// needs to run AFTER saving user to database
 	sh.Opencli("plan-apply", j.planID, j.username).Quiet().Run()
@@ -387,6 +389,11 @@ func (j *addJob) checkResellerLimits() {
 	if text.Atoi(exists) < 1 {
 		addDie("User '" + j.reseller + "' is not a reseller or is not allowed to create users.")
 	}
+	unlock, ok := conf.TryLock(reseller.AccountsLock(j.reseller))
+	if !ok {
+		addDie("Another account of reseller '" + j.reseller + "' is being restored, try again when it's done.")
+	}
+	j.unlockReseller = unlock
 	limits := reseller.LimitsFile(j.reseller)
 	current, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(j.reseller) + "'")
 	if current == "" {

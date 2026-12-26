@@ -243,6 +243,8 @@ func updateReseller(args []string) bool {
 		return false
 	}
 	file := reseller.LimitsFile(username)
+	unlock := conf.Lock(file)
+	defer unlock()
 
 	own := ""
 	if allowed != "" {
@@ -353,6 +355,7 @@ func updateReseller(args []string) bool {
 	}
 	os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644)
 	os.Rename(file+".tmp", file)
+	unlock()
 	fmt.Printf("Reseller %s updated successfully.\n", username)
 	if logoSet {
 		// pushes RESELLER_LOGO_URL into each owned user's .env since their containers can't reach the resellers dir directly
@@ -373,6 +376,9 @@ func updateReseller(args []string) bool {
 	}
 	return true
 }
+
+// featuresDir has a folder with the feature sets of each reseller
+const featuresDir = "/etc/openpanel/openpanel/features/"
 
 func rename(oldName, newName string) bool {
 	eo, en := esc(oldName), esc(newName)
@@ -400,6 +406,7 @@ func rename(oldName, newName string) bool {
 	}
 	if role == "reseller" {
 		os.Rename("/etc/openpanel/features/"+oldName, "/etc/openpanel/features/"+newName)
+		os.Rename(featuresDir+oldName, featuresDir+newName)
 		os.Rename(reseller.Dir+"/"+oldName+".json", reseller.Dir+"/"+newName+".json")
 		db.Require()
 		db.Cmd("UPDATE users SET owner='" + db.Escape(newName) + "' WHERE owner='" + db.Escape(oldName) + "';").Quiet().Run()
@@ -460,21 +467,17 @@ func manageUser(action, username string) bool {
 }
 
 func setList(file, key string, vals []string, dropEmpty bool) {
-	o, err := reseller.Load(file)
-	if err != nil {
-		return
-	}
 	arr := []any{}
 	for _, v := range vals {
 		arr = append(arr, v)
 	}
-	if dropEmpty && len(arr) == 0 {
-		o.Delete(key)
-	} else {
-		o.Set(key, arr)
-	}
-	os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644)
-	os.Rename(file+".tmp", file)
+	reseller.Update(file, func(o *ojson.Object) {
+		if dropEmpty && len(arr) == 0 {
+			o.Delete(key)
+		} else {
+			o.Set(key, arr)
+		}
+	})
 }
 
 func listOf(file, key string) []string {
@@ -600,6 +603,7 @@ func deleteUser(username, withUsers string) bool {
 	// todo: also delete plans assigned only to this user
 	if nameRe.MatchString(username) {
 		os.RemoveAll("/etc/openpanel/features/" + username)
+		os.RemoveAll(featuresDir + username)
 	}
 	// sqlite gives this id to the next admin, who must not get these passkeys or settings
 	sq("DELETE FROM webauthn_credential WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")

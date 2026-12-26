@@ -198,33 +198,17 @@ func createGrant(escName, file string) {
 		fmt.Println("Warning: failed to retrieve plan ID from the database and assign it to the reseller user.")
 		return
 	}
-	o, err := reseller.Load(file)
-	if err != nil {
-		return
-	}
-	// own_plans is what keeps the plan allowed when a reseller plan gets reapplied
-	own := reseller.OwnPlans(file)
-	cur, _ := o.Get("allowed_plans")
-	if cur == nil || cur == false {
-		cur = []any{}
-	}
-	allowed := parseNums(reseller.PlansJSON(ojson.Compact(cur)))
-	o.Set("allowed_plans", withID(allowed, id))
-	o.Set("own_plans", withID(parseNums(own), id))
-	tmp, err := os.CreateTemp("", "tmp.*")
-	if err != nil {
-		return
-	}
-	tmp.WriteString(ojson.Pretty(o) + "\n")
-	tmp.Close()
-	if os.Rename(tmp.Name(), file) != nil {
-		// mv across filesystems copies into a new file with the temp file's 0600 mode
-		b, _ := os.ReadFile(tmp.Name())
-		os.Remove(file)
-		if os.WriteFile(file, b, 0o600) == nil {
-			os.Remove(tmp.Name())
+	reseller.Update(file, func(o *ojson.Object) {
+		// own_plans is what keeps the plan allowed when a reseller plan gets reapplied
+		own := reseller.OwnPlans(file)
+		cur, _ := o.Get("allowed_plans")
+		if cur == nil || cur == false {
+			cur = []any{}
 		}
-	}
+		allowed := parseNums(reseller.PlansJSON(ojson.Compact(cur)))
+		o.Set("allowed_plans", withID(allowed, id))
+		o.Set("own_plans", withID(parseNums(own), id))
+	})
 }
 
 func isDigits(s string) bool {

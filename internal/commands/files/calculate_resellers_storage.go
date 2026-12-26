@@ -74,7 +74,11 @@ func calcResellersStorage(args []string) int {
 	for _, rs := range strings.Fields(resellers) {
 		users, _ := db.Cmd("SELECT server FROM users WHERE owner='"+db.Escape(rs)+"';", "-N").Out()
 		if users == "" {
-			fmt.Println(rs + " has no user accounts - skipping..")
+			fmt.Println(rs + " has no user accounts.")
+			// usage from before the last account was deleted would keep the reseller over the limit
+			if file := reseller.Dir + "/" + rs + ".json"; conf.IsFile(file) {
+				calcSave(file, 0)
+			}
 			continue
 		}
 		fmt.Printf("%s has (%d) accounts - total disk blocks usage:\n", rs, len(strings.Fields(users)))
@@ -99,21 +103,11 @@ func calcResellersStorage(args []string) int {
 			totalUsed += used[u]
 		}
 
-		tmp := "/tmp/" + rs + "_config.json"
-		conf.WriteTmp(tmp, nil, 0o666&^calcUmask())
-		switch {
-		case obj == nil && loadErr == nil:
-			fmt.Fprintf(os.Stderr, "jq: error: Could not open %s: No such file or directory\n", file)
-		case loadErr != nil:
-			fmt.Fprintf(os.Stderr, "jq: error (at %s:0): %s\n", file, loadErr)
-		default:
-			obj.Set("current_disk_blocks", json.Number(strconv.FormatInt(totalUsed, 10)))
-			obj.Set("max_disk_blocks", hard)
-			if conf.WriteTmp(tmp, []byte(ojson.Pretty(obj)+"\n"), 0o666&^calcUmask()) == nil {
-				if os.Rename(tmp, file) != nil {
-					sh.Quiet("mv", tmp, file)
-				}
-			}
+		if loadErr == nil && obj != nil {
+			loadErr = calcSave(file, totalUsed)
+		}
+		if loadErr != nil {
+			fmt.Fprintf(os.Stderr, "Error: could not save usage in %s: %s\n", file, loadErr)
 		}
 
 		fmt.Printf("%d / %s (blocks)\n", totalUsed, ojson.Text(hard))
@@ -121,6 +115,15 @@ func calcResellersStorage(args []string) int {
 		fmt.Println("------------------------------------------------")
 	}
 	return 0
+}
+
+func calcSave(file string, used int64) error {
+	return reseller.Update(file, func(o *ojson.Object) {
+		o.Set("current_disk_blocks", json.Number(strconv.FormatInt(used, 10)))
+		if v, ok := o.Get("max_disk_blocks"); !ok || v == nil || v == false {
+			o.Set("max_disk_blocks", json.Number("0"))
+		}
+	})
 }
 
 func calcUmask() os.FileMode {

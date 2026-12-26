@@ -88,6 +88,7 @@ type restoreJob struct {
 	origUsername, origContext string
 	usernameExists            string
 	resellerFile              string
+	unlockReseller            func()
 	srcSubUID, dstSubUID      string
 	srcSubGID, dstSubGID      string
 }
@@ -298,6 +299,8 @@ func restore(args []string) int {
 		if r.force {
 			r.die("Resellers can't overwrite existing accounts with --force.")
 		}
+		// the next restore or new account of the reseller waits until this one counts
+		r.unlockReseller = conf.Lock(reseller.AccountsLock(r.resellerName))
 		r.resellerFile = reseller.LimitsFile(r.resellerName)
 		accounts := restoreQ("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(r.resellerName) + "';")
 		max, _ := jqRaw(r.resellerFile, "max_accounts", "0")
@@ -327,6 +330,9 @@ func restore(args []string) int {
 	r.restoreSystemUser()
 	r.restoreHome()
 	r.restoreDatabase()
+	if r.unlockReseller != nil {
+		r.unlockReseller()
+	}
 	r.restoreStaticConfig()
 	r.restoreDomains()
 	r.restoreExternalMail()

@@ -325,6 +325,7 @@ func sedExpand(re *regexp.Regexp, m, repl string) string {
 
 // jqSetNumber sets a top level key in a json file
 func jqSetNumber(file, key, n string) error {
+	defer conf.Lock(file)()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "jq: error: Could not open %s: No such file or directory\n", file)
