@@ -30,8 +30,6 @@
 package domainsadd
 
 import (
-	"crypto/rand"
-	"crypto/sha1"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -41,6 +39,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	signer "opencli/internal/dnssec"
 	"opencli/internal/sh"
 )
 
@@ -60,17 +59,9 @@ func dnssecFail(msg string) {
 	cli.Exit(1)
 }
 
-// the salt is the first 16 hex chars of sha1 over 1000 random bytes
-func dnssecSalt() string {
-	b := make([]byte, 1000)
-	rand.Read(b)
-	return fmt.Sprintf("%x", sha1.Sum(b))[:16]
-}
-
-func dnssecSign(zone, zoneFile string) {
-	script := "cd " + dnssecZoneDir + " && dnssec-signzone -A -3 " + dnssecSalt() + " -N INCREMENT -P -o " + zone + " -t " + zoneFile + " >/dev/null 2>&1"
-	if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", script).Run() != nil {
-		dnssecFail("Failed to sign the zone file")
+func dnssecSign(zone string) {
+	if err := signer.Sign(zone); err != nil {
+		dnssecFail("Failed to sign the zone file: " + err.Error())
 	}
 }
 
@@ -88,7 +79,7 @@ func dnssec(args []string) int {
 	}
 	switch cli.Arg(args, 1) {
 	case "--update":
-		dnssecSign(zone, zoneFile)
+		dnssecSign(zone)
 		dnssecReload(zone)
 		fmt.Println("Zone " + zone + " has been re-signed and DNS service reloaded.")
 	case "--check":
@@ -141,7 +132,7 @@ func dnssecSetup(zone, zoneFile string) {
 		appendFile(zoneFile, "$INCLUDE "+k+"\n")
 	}
 
-	dnssecSign(zone, zoneFile)
+	dnssecSign(zone)
 
 	// point named.conf at the signed zone file instead
 	if !dnssecPointSigned(zone) {

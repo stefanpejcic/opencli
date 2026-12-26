@@ -114,9 +114,12 @@ func suDomainLock(domains []string) {
 		suEnforceSendList()
 	}
 	sh.C("podman", "exec", container, "postfix", "reload").Quiet().Run()
+	suHoldQueue()
 	if len(locked) == 0 {
 		return
 	}
+	// once more after open connections are closed
+	defer suHoldQueue()
 	for end := time.Now().Add(time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
 		var names []string
 		open := false

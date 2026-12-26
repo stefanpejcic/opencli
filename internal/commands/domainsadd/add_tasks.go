@@ -143,14 +143,12 @@ func (j *addJob) vhostTask(t addTask) {
 	if j.skipContainers {
 		return
 	}
-	// litespeed only registers new vhosts in its start.sh: openlitespeed runs that part in the running container, litespeed still needs a restart
+	// litespeed only registers new vhosts in its start.sh: openlitespeed runs that part in the running container, litespeed takes them from the Apache config on a graceful one
 	if j.webServer == "openlitespeed" {
 		sh.Opencli("domains-add-bg", "register", j.ctx, j.webServer).Quiet().Background()
-	} else if strings.Contains(j.webServer, "litespeed") {
-		sh.Opencli("domains-add-bg", "restart", j.ctx, j.webServer).Quiet().Background()
 	} else {
 		args := []string{"domains-add-bg", "reload", j.ctx, j.webServer}
-		if j.isModule("php") {
+		if j.isModule("php") && j.webServer != "litespeed" {
 			args = append(args, "php-fpm-"+j.php)
 		}
 		sh.Opencli(args...).Quiet().Background()

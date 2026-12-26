@@ -43,6 +43,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	signer "opencli/internal/dnssec"
 	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
@@ -181,6 +182,11 @@ func dns(args []string) int {
 			dom := cli.Arg(args, 1)
 			if dom != "" {
 				fmt.Println("Reloading DNS zone for domain: " + dom)
+				if signer.Enabled(dom) {
+					if _, err := signer.Refresh(dom); err != nil {
+						fmt.Fprintln(os.Stderr, "Warning: the zone could not be signed again: "+err.Error())
+					}
+				}
 				sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", dom).Run()
 			} else {
 				fmt.Println("Reloading all DNS zones..")

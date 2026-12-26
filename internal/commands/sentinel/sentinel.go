@@ -417,6 +417,7 @@ func sentinel(args []string) int {
 		{"check_cpu_usage", (*run).checkCPUUsage},
 		{"check_swap_usage", (*run).checkSwapUsage},
 		{"check_if_panel_domain_and_ns_resolve_to_server", (*run).checkDNS},
+		{"check_dnssec", (*run).checkDNSSEC},
 		{"check_user_containers", (*run).checkUserContainers},
 		{"check_podman_sockets", (*run).checkPodmanSockets},
 		{"guard_root_dns", (*run).guardRootDNS},
