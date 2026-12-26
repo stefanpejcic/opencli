@@ -53,6 +53,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 	"opencli/internal/text"
 	"opencli/internal/updatelog"
 	"opencli/internal/webmail"
@@ -593,6 +594,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 		out, errw := u.out, u.errw
 		u.out, u.errw = lf, lf
 		u.webmailCaddyTLS()
+		u.suspendedWildcards()
 		u.out, u.errw = out, errw
 		lf.Close()
 	}
@@ -1445,6 +1447,18 @@ func (u *updater) webmailCaddyTLS() {
 	}
 	u.info("Webmail on " + domain + " gets its own certificate even when its domain is suspended")
 	// CaddyReload would start a caddy the admin stopped
+	if podman.IsRunning("caddy") {
+		podman.CaddyReload()
+	}
+}
+
+// suspendedWildcards takes *.domain off the domains suspended before suspended.Render did it
+func (u *updater) suspendedWildcards() {
+	changed := suspended.DropWildcards()
+	if len(changed) == 0 {
+		return
+	}
+	u.info("Suspended domains no longer keep the panel, webmail and mail names under them from getting a certificate: " + strings.Join(changed, ", "))
 	if podman.IsRunning("caddy") {
 		podman.CaddyReload()
 	}

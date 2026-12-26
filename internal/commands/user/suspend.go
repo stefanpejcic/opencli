@@ -4,7 +4,7 @@
 // Usage: opencli user-suspend <USERNAME> [-y] [--debug]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 20.11.2026
+// Last Modified: 27.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,6 +43,7 @@ import (
 	"opencli/internal/redis"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 )
 
 func init() {
@@ -149,7 +150,8 @@ func (s *suspendCtx) suspendDomains() {
 		}
 		out := ""
 		if err == nil {
-			out = strings.ReplaceAll(string(tpl), "<DOMAIN_NAME>", d)
+			original, _ := os.ReadFile(dest)
+			out = suspended.Render(string(tpl), d, string(original))
 		}
 		os.WriteFile(src, []byte(out), 0o644)
 	}

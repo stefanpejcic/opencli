@@ -4,7 +4,7 @@
 // Usage: opencli domains-suspend <DOMAIN-NAME> [--comment="<COMMENT>"] [--by=admin|user] [--template=<NAME>]
 // Author: Stefan Pejcic
 // Created: 04.11.2024
-// Last Modified: 20.11.2026
+// Last Modified: 27.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -38,6 +38,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 )
 
 func init() {
@@ -166,7 +167,11 @@ func suspend(args []string) int {
 		fmt.Fprintf(&b, "# reason: %s\n", reason)
 	}
 	if tpl, err := os.ReadFile(confTemplate); err == nil {
-		s := strings.ReplaceAll(string(tpl), "<DOMAIN_NAME>", domain)
+		original := current
+		if suspendedRe.MatchString(current) {
+			original = conf.Read(suspendedDir + domain + ".conf")
+		}
+		s := suspended.Render(string(tpl), domain, original)
 		b.WriteString(strings.ReplaceAll(s, "/suspended_domain.html", page))
 	} else {
 		fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", confTemplate)
