@@ -65,7 +65,7 @@ func shellContext(input string) string {
 	if i := strings.LastIndex(input, "_"); i >= 0 {
 		username = input[i+1:]
 	}
-	esc := strings.ReplaceAll(username, "'", "''")
+	esc := db.Escape(username)
 	ctx, err := db.Plain("SELECT server FROM users WHERE username = '"+esc+"' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '"+esc+"') ORDER BY username = '"+esc+"' DESC LIMIT 1;", "-N", "-s").NoErr().Out()
 	if err != nil {
 		// a failed query ends it here

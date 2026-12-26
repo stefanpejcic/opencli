@@ -80,6 +80,8 @@ const (
 	addAutostartFile = "/etc/openpanel/docker/compose/2.0/autostart.services"
 )
 
+var addContactRe = rx.New(`^[^-[:space:][:cntrl:]'"\\<>` + "`" + `][^[:space:][:cntrl:]'"\\<>` + "`" + `]*$`)
+
 var addEmailRe = rx.New(`^[a-zA-Z0-9._%+\\\-]+@[a-zA-Z0-9.\\\-]+\.[a-zA-Z]{2,}$`)
 
 type addJob struct {
@@ -173,8 +175,9 @@ func add(args []string) int {
 	defer j.bg.Wait()
 
 	// 1. validate data and fetch plan info
-	j.validateCreation()
 	j.validateUsername()
+	j.validateEmail()
+	j.validateCreation()
 	j.validatePasswordInLists()
 	// checked again before useradd, later would leave a half made system user behind
 	if j.password != "generate" {
@@ -275,11 +278,8 @@ func addDie(msg string) {
 	cli.Exit(1)
 }
 
-// addEscape doubles single quotes
+// addEscape is for sqlite, a backslash means nothing there; MariaDB values need db.Escape
 func addEscape(s string) string { return strings.ReplaceAll(s, "'", "''") }
-
-// addBackslashQuotes is the ${var//\'/\\\'} that ran on top of escape()
-func addBackslashQuotes(s string) string { return strings.ReplaceAll(s, "'", `\'`) }
 
 func addQuery(q string) (string, error) { return db.Cmd(q, "-sN").Out() }
 
@@ -315,7 +315,7 @@ func (j *addJob) validateCreation() {
 	} else if j.reseller == "" {
 		j.log("Enterprise edition: unlimited users")
 	}
-	esc := addEscape(j.username)
+	esc := db.Escape(j.username)
 	result, _ := addQuery("SELECT COUNT(*), SUM(username='" + esc + "' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '" + esc + "')) FROM users")
 	f := strings.Fields(text.FirstLine(result))
 	count, taken := 0, 0
@@ -355,6 +355,13 @@ func (j *addJob) validateUsername() {
 	}
 }
 
+// the page sends the username when no email was entered
+func (j *addJob) validateEmail() {
+	if !addContactRe.MatchString(j.email) {
+		addDie("Invalid email address.")
+	}
+}
+
 func (j *addJob) validatePasswordInLists() {
 	// generated passwords are random, no point checking the literal word
 	if j.password == "generate" {
@@ -366,7 +373,7 @@ func (j *addJob) validatePasswordInLists() {
 
 func (j *addJob) loadPlan() {
 	j.log("Looking up plan '%s'", j.planName)
-	j.planID, _ = addQuery("SELECT id FROM plans WHERE name = '" + addBackslashQuotes(addEscape(j.planName)) + "'")
+	j.planID, _ = addQuery("SELECT id FROM plans WHERE name = '" + db.Escape(j.planName) + "'")
 	if j.planID == "" {
 		addDie("Plan '" + j.planName + "' not found.")
 	}
@@ -381,7 +388,7 @@ func (j *addJob) checkResellerLimits() {
 		addDie("User '" + j.reseller + "' is not a reseller or is not allowed to create users.")
 	}
 	limits := reseller.LimitsFile(j.reseller)
-	current, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + addBackslashQuotes(addEscape(j.reseller)) + "'")
+	current, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(j.reseller) + "'")
 	if current == "" {
 		current = "0"
 	}
@@ -908,15 +915,20 @@ func (j *addJob) copySkeleton() {
 	cpR("/etc/openpanel/skeleton/", conf.UsersDir+"/"+j.username+"/")
 }
 
+func (j *addJob) insertSQL() string {
+	cols, vals := "username, password, email, plan_id, server", []string{j.username, j.hashed, j.email, j.planID, j.username}
+	if j.reseller != "" {
+		cols, vals = cols+", owner", append(vals, j.reseller)
+	}
+	for i, v := range vals {
+		vals[i] = "'" + db.Escape(v) + "'"
+	}
+	return "INSERT INTO users (" + cols + ") VALUES (" + strings.Join(vals, ", ") + ");"
+}
+
 func (j *addJob) saveToDatabase() {
 	j.log("Saving user '%s' to database", j.username)
-	hash := addEscape(j.hashed)
-	var q string
-	if j.reseller != "" {
-		q = "INSERT INTO users (username, password, owner, email, plan_id, server) VALUES ('" + j.username + "', '" + hash + "', '" + addEscape(j.reseller) + "', '" + addEscape(j.email) + "', '" + j.planID + "', '" + j.username + "');"
-	} else {
-		q = "INSERT INTO users (username, password, email, plan_id, server) VALUES ('" + j.username + "', '" + hash + "', '" + addEscape(j.email) + "', '" + j.planID + "', '" + j.username + "');"
-	}
+	q := j.insertSQL()
 	if _, err := addQuery(q); err != nil {
 		j.hardCleanup()
 		addDie("Database insert failed.")
@@ -1043,7 +1055,7 @@ func (j *addJob) updateResellerCount() {
 	if !conf.IsFile(file) {
 		return
 	}
-	count, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + addBackslashQuotes(j.reseller) + "'")
+	count, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(j.reseller) + "'")
 	n := count
 	if n == "" {
 		n = "0"
