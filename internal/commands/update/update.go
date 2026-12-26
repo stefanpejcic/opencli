@@ -55,6 +55,7 @@ import (
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/updatelog"
+	"opencli/internal/webmail"
 )
 
 var (
@@ -585,6 +586,15 @@ func (u *updater) runUpdateImmediately(version string) int {
 		if err != nil {
 			u.updateError("Failed to regenerate logrotate configs, run: opencli server-logrotate")
 		}
+	}
+
+	// the caddy image below only changes on major versions, the servers that already have 2.10+ need this too
+	if lf := u.logWriter(); lf != nil {
+		out, errw := u.out, u.errw
+		u.out, u.errw = lf, lf
+		u.webmailCaddyTLS()
+		u.out, u.errw = out, errw
+		lf.Close()
 	}
 
 	// ---------------------- 10. IF MAJOR VERSION, ALSO UPDATE SYSTEM, DOCKER AND KERNEL
@@ -1414,6 +1424,29 @@ func caddyAdminPending(compose, env string) bool {
 	return strings.Contains(compose, "CADDY_ADMIN=") && !strings.Contains(env, "CADDY_ADMIN=")
 }
 
+// webmailCaddyTLS updates the webmail block written by older versions, does nothing once it's there
+func (u *updater) webmailCaddyTLS() {
+	const caddyfile = "/etc/openpanel/caddy/Caddyfile"
+	out, domain := webmail.AddCaddyTLS(conf.Read(caddyfile))
+	if domain == "" {
+		return
+	}
+	// caddy only asks for certificates of names that have a file here
+	f, err := os.OpenFile("/etc/openpanel/caddy/domains/"+domain+".conf", os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		u.err("Could not update the webmail site in " + caddyfile + ": " + err.Error())
+		return
+	}
+	f.Close()
+	// in place, caddy has the file itself bind-mounted
+	if err := conf.WriteInPlace(caddyfile, out); err != nil {
+		u.err("Could not update the webmail site in " + caddyfile + ": " + err.Error())
+		return
+	}
+	u.info("Webmail on " + domain + " gets its own certificate even when its domain is suspended")
+	podman.CaddyReload()
+}
+
 // pulls the same caddy tag, validates the Caddyfile with it and only then recreates, so a failed pull or rejected config keeps the old caddy running
 func (u *updater) updateCaddy() bool {
 	running := strings.Split(sh.C("podman", "ps", "--format", "{{.Names}}").Stderr(u.errw).Str(), "\n")
@@ -1421,6 +1454,8 @@ func (u *updater) updateCaddy() bool {
 		u.info("caddy container is not running, skipping caddy image update")
 		return true
 	}
+	// loaded right away, the image update below can be skipped or fail
+	u.webmailCaddyTLS()
 	image := sh.C("podman", "inspect", "--format", "{{.ImageName}}", "caddy").NoErr().Str()
 	oldID := sh.C("podman", "inspect", "--format", "{{.Image}}", "caddy").NoErr().Str()
 	if image == "" {

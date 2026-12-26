@@ -4,7 +4,7 @@
 // Usage: opencli email-webmail [--debug] [domain <domain>] [client [roundcube|golub]]
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 27.11.2026
+// Last Modified: 27.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -42,6 +42,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	wm "opencli/internal/webmail"
 )
 
 func init() {
@@ -224,7 +225,7 @@ func wmUpdate(newDomain string, debug bool) {
 
 // wmCaddyBlock replaces what's between the WEBMAIL DOMAIN markers, markers included
 func wmCaddyBlock(cf, domain string) string {
-	repl := "# START WEBMAIL DOMAIN #\n" + domain + " {\n    reverse_proxy localhost:8080\n}\n# END WEBMAIL DOMAIN #\n"
+	repl := wm.CaddyBlock(domain)
 	var out strings.Builder
 	in := false
 	for _, l := range strings.SplitAfter(cf, "\n") {
