@@ -1444,7 +1444,10 @@ func (u *updater) webmailCaddyTLS() {
 		return
 	}
 	u.info("Webmail on " + domain + " gets its own certificate even when its domain is suspended")
-	podman.CaddyReload()
+	// CaddyReload would start a caddy the admin stopped
+	if podman.IsRunning("caddy") {
+		podman.CaddyReload()
+	}
 }
 
 // pulls the same caddy tag, validates the Caddyfile with it and only then recreates, so a failed pull or rejected config keeps the old caddy running
