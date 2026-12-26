@@ -91,3 +91,39 @@ func TestRefresh(t *testing.T) {
 		t.Fatalf("a broken zone: %v", err)
 	}
 }
+
+func TestNewKeys(t *testing.T) {
+	if _, err := exec.LookPath("dnssec-keygen"); err != nil {
+		t.Skip("no BIND tools")
+	}
+	oldDir, oldRun := dir, run
+	defer func() { dir, run = oldDir, oldRun }()
+	dir = t.TempDir() + "/"
+	run = func(script string) (string, error) {
+		out, err := exec.Command("bash", "-c", script).CombinedOutput()
+		return string(out), err
+	}
+	// a key left from a deleted domain isn't used
+	if out, err := run("cd " + dir + " && dnssec-keygen -a NSEC3RSASHA1 -b 2048 -n ZONE t.com"); err != nil {
+		t.Fatal(out)
+	}
+	keys, err := NewKeys("t.com")
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("got %v %v", keys, err)
+	}
+	os.WriteFile(dir+"t.com.zone", []byte(testZone+"$INCLUDE "+keys[0]+".key\n$INCLUDE "+keys[1]+".key\n"), 0o644)
+	if err := Sign("t.com"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run("cd " + dir + " && dnssec-verify -o t.com t.com.zone.signed"); err != nil {
+		t.Fatal(out)
+	}
+	// one DS record for the registrar: algorithm 13, SHA-256
+	ds, _ := os.ReadFile(dir + "dsset-t.com.")
+	if strings.Count(string(ds), " DS ") != 1 || !strings.Contains(string(ds), " 13 2 ") {
+		t.Fatalf("DS records: %s", ds)
+	}
+	if _, err := NewKeys("bad..name"); err == nil {
+		t.Fatal("no error for a bad name")
+	}
+}

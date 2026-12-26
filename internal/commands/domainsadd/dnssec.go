@@ -34,7 +34,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"opencli/internal/cli"
@@ -103,33 +102,28 @@ func dnssecSetup(zone, zoneFile string) {
 		dnssecFail("Failed to change directory to " + dnssecZoneDir)
 	}
 	exec := func(script, errMsg string) {
-		if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", script).Run() != nil {
+		if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", "cd "+dnssecZoneDir+" && "+script).Run() != nil {
 			dnssecFail(errMsg)
 		}
 	}
-	// generate key pairs
-	exec("dnssec-keygen -a NSEC3RSASHA1 -b 2048 -n ZONE "+zone+" >/dev/null 2>&1", "Failed to generate 2048-bit key")
-	exec("dnssec-keygen -a NSEC3RSASHA1 -b 4096 -n ZONE "+zone+" >/dev/null 2>&1", "Failed to generate 4096-bit key")
+	// new keys would need a new DS record at the registrar, an enabled zone keeps the ones it has
+	if signer.Enabled(zone) {
+		dnssecSign(zone)
+		dnssecReload(zone)
+		dnssecShowDS(zone)
+		return
+	}
+	keys, err := signer.NewKeys(zone)
+	if err != nil {
+		dnssecFail("Failed to generate keys: " + err.Error())
+	}
 	// allow bind group to read the keys
 	exec("chgrp bind K"+zone+".* >/dev/null 2>&1", "Failed to change group of key files")
 	exec("chmod g=r,o= K"+zone+".* >/dev/null 2>&1", "Failed to set permissions on key files")
 
 	// include keys to the zone file
-	pre := "K" + zone + "."
-	var keys []string
-	ents, _ := os.ReadDir(".")
-	for _, e := range ents {
-		n := e.Name()
-		if strings.HasPrefix(n, pre) && strings.HasSuffix(n, ".key") && len(n) >= len(pre)+len(".key") {
-			keys = append(keys, n)
-		}
-	}
-	sort.Strings(keys)
-	if len(keys) == 0 {
-		keys = []string{"K" + zone + ".*.key"}
-	}
 	for _, k := range keys {
-		appendFile(zoneFile, "$INCLUDE "+k+"\n")
+		appendFile(zoneFile, "$INCLUDE "+k+".key\n")
 	}
 
 	dnssecSign(zone)
@@ -139,6 +133,10 @@ func dnssecSetup(zone, zoneFile string) {
 		dnssecFail("Failed to update the config file")
 	}
 	dnssecReload(zone)
+	dnssecShowDS(zone)
+}
+
+func dnssecShowDS(zone string) {
 	b, err := os.ReadFile("dsset-" + zone + ".")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cat: dsset-%s.: No such file or directory\n", zone)

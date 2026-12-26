@@ -41,6 +41,21 @@ func Zones() []string {
 
 func Enabled(zone string) bool { return slices.Contains(Zones(), zone) }
 
+// NewKeys makes a key for the records and one the DS record points at, and returns their file names without .key
+func NewKeys(zone string) ([]string, error) {
+	var keys []string
+	for _, flag := range []string{"", "-f KSK "} {
+		out, err := run("cd " + dir + " && dnssec-keygen -q -a ECDSAP256SHA256 " + flag + "-n ZONE " + zone)
+		out = strings.TrimSpace(out)
+		key := out[strings.LastIndexByte(out, '\n')+1:]
+		if err != nil || !strings.HasPrefix(key, "K"+zone+".+") {
+			return nil, errors.New(key)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 // Sign writes the .signed file, the old one stays when it fails
 func Sign(zone string) error {
 	salt := make([]byte, 8)
