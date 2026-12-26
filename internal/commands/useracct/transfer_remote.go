@@ -288,12 +288,21 @@ fi
 USERS_LIST="/etc/openpanel/ftp/users/\${context}/users.list"
 [[ -f "\$USERS_LIST" ]] || { echo "[FTP] no users.list on remote"; exit 0; }
 
-while IFS='|' read -r username hashed_pass directory uid gid; do
+# the ids are from the source, the FTP server gives them to its users on every start and they can be another account's here
+fixed=\$(awk -F'|' -v OFS='|' -v g="\$GID" 'NF>=5 {\$4=g; \$5=g} {print}' "\$USERS_LIST")
+[[ -n "\$fixed" ]] && printf '%s\n' "\$fixed" > "\$USERS_LIST"
+
+while IFS='|' read -r username hashed_pass directory uid gid _; do
     [[ -z "\$username" ]] && continue
 
     real_path="/home/\${context}/docker-data/volumes/\${context}_html_data/_data/"
     relative_path="\${directory##/var/www/html/}"
     new_directory="\${real_path}\${relative_path}"
+    # a link in the copied home must not lead root out of it
+    if [[ "\$(realpath -m "\$new_directory")/" != "\$(realpath /home/)/\${real_path#/home/}"* ]]; then
+        echo "[FTP] \$directory of \$username is not a real folder inside /var/www/html/, skipping."
+        continue
+    fi
 
     # Skip if the user already exists in the container
     if podman exec openadmin_ftp id "\$username" >/dev/null 2>&1; then

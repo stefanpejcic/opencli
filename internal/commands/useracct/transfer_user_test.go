@@ -33,3 +33,34 @@ func TestMovedAccountGetsItsOwnGroup(t *testing.T) {
 		t.Fatalf("made %q, map %q\n%s", made, m, out)
 	}
 }
+
+// FTP accounts keep working with the account's new id, and a folder that's a link isn't followed
+func TestTransferFTP(t *testing.T) {
+	d := t.TempDir()
+	data := d + "/home/ana/docker-data/volumes/ana_html_data/_data"
+	for _, p := range []string{data + "/a.com", d + "/etc/ftp/users/ana", d + "/other", d + "/bin"} {
+		os.MkdirAll(p, 0o755)
+	}
+	os.Symlink(d+"/other", data+"/link")
+	list := d + "/etc/ftp/users/ana/users.list"
+	os.WriteFile(list, []byte("a@a.com|$6$x$y|/var/www/html/a.com|1003|1003|500\nb@a.com|$6$x$y|/var/www/html/new|1003|1003\nc@a.com|$6$x$y|/var/www/html/link/x|1003|1003\n"), 0o644)
+	os.WriteFile(d+"/bin/podman", []byte("#!/bin/bash\necho \"$*\" >> "+d+"/ran\n[ \"$1\" = inspect ] && echo running\n[ \"$3\" = id ] && exit 1\nexit 0\n"), 0o755)
+	os.WriteFile(d+"/bin/stat", []byte("#!/bin/bash\necho 1004\n"), 0o755)
+	script := bashHeredoc(trFTP, map[string]string{"CONTEXT": "ana"})
+	script = strings.ReplaceAll(strings.ReplaceAll(script, "/etc/openpanel/", d+"/etc/"), "/home/", d+"/home/")
+	c := exec.Command("bash", "-s")
+	c.Stdin = strings.NewReader(script)
+	c.Env = append(os.Environ(), "PATH="+d+"/bin:"+os.Getenv("PATH"))
+	out, err := c.CombinedOutput()
+	got, _ := os.ReadFile(list)
+	if err != nil || string(got) != "a@a.com|$6$x$y|/var/www/html/a.com|1004|1004|500\nb@a.com|$6$x$y|/var/www/html/new|1004|1004\nc@a.com|$6$x$y|/var/www/html/link/x|1004|1004\n" {
+		t.Errorf("list %q %v\n%s", got, err, out)
+	}
+	ran, _ := os.ReadFile(d + "/ran")
+	if _, err := os.Stat(d + "/other/x"); err == nil || strings.Contains(string(ran), "c@a.com --badname") {
+		t.Errorf("the link was followed: %s", ran)
+	}
+	if !strings.Contains(string(ran), "a@a.com --badname") || !strings.Contains(string(ran), "b@a.com --badname") {
+		t.Errorf("accounts are missing: %s", ran)
+	}
+}

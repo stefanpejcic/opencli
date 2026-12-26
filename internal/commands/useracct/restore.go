@@ -37,7 +37,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -202,11 +202,14 @@ func restore(args []string) int {
 
 	r.log("Extracting archive ...")
 	lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-	if sh.C("tar", "-C", r.work, "--acls", "--xattrs", "--xattrs-exclude=security.*", "--xattrs-exclude=trusted.*", "-xzf", r.archive).Stderr(lf).Run() != nil {
-		lf.Close()
+	full, err := r.extract(lf)
+	lf.Close()
+	if full {
+		r.die("The archive is much bigger than it says and was filling the disk, extraction stopped.")
+	}
+	if err != nil {
 		r.die("Failed to extract archive.")
 	}
-	lf.Close()
 
 	r.sanitizeWork()
 	if !conf.IsFile(r.work + "/manifest.env") {
@@ -246,6 +249,8 @@ func restore(args []string) int {
 
 	r.newIP = pubip.Get()
 	r.log("Restoring '" + r.username + "' (context: " + r.context + ")  format v" + m["BACKUP_FORMAT_VERSION"])
+
+	r.checkContextFree()
 
 	// Pre-flight
 	r.usernameExists = restoreQ("SELECT COUNT(*) FROM users WHERE username='" + r.username + "';")
@@ -324,6 +329,7 @@ func restore(args []string) int {
 	r.restoreDatabase()
 	r.restoreStaticConfig()
 	r.restoreDomains()
+	r.restoreExternalMail()
 	r.restoreFTP()
 	r.restoreEmail()
 	r.suspendServices()
@@ -333,7 +339,7 @@ func restore(args []string) int {
 	// 9) Reload services + quotas
 	if d := r.work + "/caddy/stats/" + r.origUsername; conf.IsDir(d) {
 		os.MkdirAll("/var/log/caddy/stats/", 0o755)
-		cpA(d, "/var/log/caddy/stats/")
+		cpAContents(d, "/var/log/caddy/stats/"+r.username)
 	}
 	r.log("Reloading services ...")
 	// only what isn't running, podman-compose up recreates running ones when the compose file was edited since and drops every site
@@ -442,10 +448,18 @@ func (r *restoreJob) sanitizeWork() {
 			return nil
 		}
 		t := d.Type()
-		inHome := p == r.work+"/homedir" || strings.HasPrefix(p, r.work+"/homedir/")
+		inHome := strings.HasPrefix(p, r.work+"/homedir/")
 		if t&(fs.ModeDevice|fs.ModeCharDevice|fs.ModeNamedPipe|fs.ModeSocket) != 0 || (t&fs.ModeSymlink != 0 && !inHome) {
 			if os.Remove(p) == nil {
 				removed++
+			}
+			return nil
+		}
+		// the files that go into /etc and /var are root's, not of an id from the other server
+		if !inHome && p != r.work && p != r.work+"/homedir" {
+			os.Lchown(p, 0, 0)
+			if i, err := d.Info(); err == nil {
+				os.Chmod(p, i.Mode().Perm()&^0o022)
 			}
 		}
 		return nil
@@ -533,7 +547,7 @@ func (r *restoreJob) restoreSystemUser() {
 		for len(f) < 7 {
 			f = append(f, "")
 		}
-		user, uid, gid, comment, shell := f[0], f[2], f[3], f[4], f[6]
+		user, uid, comment, shell := f[0], f[2], f[4], f[6]
 		if user != r.origContext {
 			continue
 		}
@@ -543,21 +557,21 @@ func (r *restoreJob) restoreSystemUser() {
 			r.systemUserStatus = "already existed"
 			continue
 		}
-		// uid/gid/shell/comment come from the archive: no system ids, only a normal login shell, plain comment
+		// uid/shell/comment come from the archive: no system ids, only a normal login shell, plain comment
 		if !text.IsInt(uid) || text.Atoi(uid) < 1000 {
 			uid = "1000"
-		}
-		if !text.IsInt(gid) || text.Atoi(gid) < 1000 {
-			gid = ""
 		}
 		if !shells.MatchString(shell) {
 			shell = "/bin/bash"
 		}
 		comment = regexp.MustCompile(`[^a-zA-Z0-9 ._-]`).ReplaceAllString(comment, "")
 		free := freeUID(uid)
-		if gid == "" || !sh.C("useradd", "-u", free, "-g", gid, "-c", comment, "-d", home, "-s", shell, r.context).NoErr().OK() {
-			sh.C("useradd", "-u", free, "-c", comment, "-d", home, "-s", shell, r.context).Run()
+		// only the account's own group, another account can have the archive's gid here
+		group := []string{}
+		if sh.C("getent", "group", r.context).Quiet().OK() {
+			group = []string{"-g", r.context}
 		}
+		sh.C("useradd", append(group, "-u", free, "-c", comment, "-d", home, "-s", shell, r.context)...).Run()
 		if free != uid {
 			r.warn("UID remapped for " + r.context + ": " + uid + " → " + free)
 		}
@@ -804,58 +818,10 @@ func (r *restoreJob) restoreHome() {
 		})
 	}
 
-	// so containers can later start without permission issues
-	for _, pat := range []string{home + "/sockets/*/*.sock", home + "/sockets/*/*.pid"} {
-		ms, _ := filepath.Glob(pat)
-		for _, f := range ms {
-			if st, err := os.Lstat(f); err == nil && !st.IsDir() {
-				os.Remove(f)
-			}
-		}
-	}
-	// MARIADB ERROR: Bad magic header in tc log
-	os.Remove(home + "/docker-data/volumes/" + r.context + "_mysql_data/_data/tc.log")
-
-	// older backups carry podman state that points at the source server's image layers, containers get recreated from the volumes instead
-	if ents, err := os.ReadDir(home + "/docker-data"); err == nil {
-		for _, e := range ents {
-			if e.Name() != "volumes" {
-				os.RemoveAll(home + "/docker-data/" + e.Name())
-			}
-		}
-	}
+	cleanRestoredHome(home, r.context)
 	r.remapIDs(home)
 	tenantfs.LockDockerData(r.context)
 	tenantfs.LockSockets(r.context)
-
-	if conf.IsFile(r.work+"/mail_external/path.txt") && conf.IsFile(r.work+"/mail_external/mail.tar") {
-		mp := strings.TrimRight(conf.Read(r.work+"/mail_external/path.txt"), "\n")
-		r.log("Restoring external mail → " + mp + " ...")
-		os.MkdirAll(mp, 0o755)
-		list := r.work + "/mail_external/.extracted.list"
-		lst, _ := os.Create(list)
-		lf, _ := os.OpenFile(r.logFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o666)
-		if sh.C("tar", "-C", mp, "--numeric-owner", "--acls", "--xattrs", "--xattrs-exclude=security.*", "--xattrs-exclude=trusted.*", "--strip-components=1", "-xvf", r.work+"/mail_external/mail.tar").Stdout(lst).Stderr(lf).Run() != nil {
-			r.warn("External mail restore failed.")
-		}
-		lst.Close()
-		lf.Close()
-		seen := map[string]bool{}
-		var ds []string
-		for _, l := range conf.Lines(list) {
-			f := strings.Split(l, "/")
-			if len(f) > 1 && !seen[f[1]] {
-				seen[f[1]] = true
-				ds = append(ds, f[1])
-			}
-		}
-		sort.Strings(ds)
-		for _, d := range ds {
-			if d != "" && conf.Exists(mp+"/"+d) {
-				r.remapIDs(mp + "/" + d)
-			}
-		}
-	}
 }
 
 // 3) Panel DB: the archive's rows are parsed as values and written again, its SQL never runs as written
@@ -1020,7 +986,8 @@ var featureTxtRe = rx.New(`^[A-Za-z0-9_.-]+\.txt$`)
 // 4) Feature set + core config
 func (r *restoreJob) restoreStaticConfig() {
 	fdir := "/etc/openpanel/openpanel/features"
-	if fs, _ := filepath.Glob(r.work + "/features/*.txt"); len(fs) > 0 {
+	// a feature set is for all accounts on the plan, only an administrator can bring one
+	if fs, _ := filepath.Glob(r.work + "/features/*.txt"); len(fs) > 0 && r.resellerName == "" {
 		os.MkdirAll(fdir, 0o755)
 		for _, f := range fs {
 			bn := filepath.Base(f)
@@ -1039,6 +1006,10 @@ func (r *restoreJob) restoreStaticConfig() {
 		// the admin's autologin token and custom message are set on this server, never taken from an archive
 		for _, n := range []string{"logintoken.txt", "custom_message.html"} {
 			os.RemoveAll(r.work + "/core/" + n)
+		}
+		if f := r.work + "/core/ip.json"; conf.Exists(f) && !r.dedicatedIPOK(f) {
+			os.Remove(f)
+			r.warn("The dedicated IP address from the archive is not free on this server, the account uses the shared one.")
 		}
 		os.MkdirAll(conf.UsersDir+"/"+r.username, 0o755)
 		cpAContents(r.work+"/core", conf.UsersDir+"/"+r.username)
@@ -1190,6 +1161,10 @@ func (r *restoreJob) restoreDomains() {
 			}
 			return sqlQuote(x.s)
 		}
+		if n := col(0).s; !restoreSiteOK(n, domainURL, col(7), col(8), col(5)) {
+			r.warn("Site '" + n + "' from the archive is not valid for this account, skipped.")
+			continue
+		}
 		ports := "NULL"
 		if p := col(6); !p.null && text.IsInt(p.s) {
 			ports = p.s
@@ -1225,6 +1200,9 @@ func (r *restoreJob) mailLineOK(l string) bool {
 	k := key[0]
 	if strings.HasPrefix(k, "/") {
 		for d := range r.domains {
+			if k == "/*@"+d+"/" { // default address
+				return true
+			}
 			tail := "@" + strings.ReplaceAll(d, ".", `\.`) + "/"
 			if strings.HasSuffix(k, tail) && restoreMailRegexRe.MatchString(strings.TrimSuffix(strings.TrimPrefix(k, "/"), tail)) {
 				return true
@@ -1354,7 +1332,6 @@ func (r *restoreJob) restoreFTP() {
 	htmlRoot := tenantfs.Volume(r.context, "html_data")
 	var kept []string
 
-	// todo: check if UID already taken and not our username, in which case assign new UID and update in $LDIR/users.list
 	for _, l := range readLines(src) {
 		f := strings.SplitN(l, "|", 6)
 		for len(f) < 6 {
@@ -1395,13 +1372,11 @@ func (r *restoreJob) restoreFTP() {
 			continue
 		}
 		sh.C("podman", "exec", "openadmin_ftp", "useradd", "-d", nd, "-s", "/sbin/nologin", "-g", r.context, "-M", fu, "--badname").NoErr().Run()
-		if ftplock.Locked(f[1]) && !strings.HasPrefix(r.username, "SUSPENDED_") {
-			l = strings.Replace(l, "|"+f[1]+"|", "|"+hp+"|", 1)
-		} else {
+		if !ftplock.Locked(f[1]) || strings.HasPrefix(r.username, "SUSPENDED_") {
 			hp = f[1]
 		}
 		sh.C("podman", "exec", "openadmin_ftp", "usermod", "-p", hp, fu).Run()
-		kept = append(kept, l)
+		kept = append(kept, restoreFTPLine(fu, hp, dir, gid, f[5]))
 		r.log("FTP user restored: " + fu)
 		r.ftpCreated++
 	}
@@ -1497,7 +1472,7 @@ func (r *restoreJob) restoreEmail() {
 	mnt := sh.C("podman", "inspect", restoreMailContainer, "--format", `{{ range .Mounts }}{{ if eq .Destination "/tmp/docker-mailserver" }}{{ .Source }}{{ end }}{{ end }}`).NoErr().Str()
 
 	// merge a simple line-based config file, skipping lines whose key (up to first |/space) already exists
-	mergeCF := func(src, dst, label string) {
+	mergeCF := func(src, dst, label string, val *rx.Regexp) {
 		if !nonEmptyFile(src) {
 			return
 		}
@@ -1510,7 +1485,7 @@ func (r *restoreJob) restoreEmail() {
 				continue
 			}
 			key := mailKey(l)
-			if !r.mailLineOK(l) {
+			if !r.mailLineOK(l) || !val.MatchString(l) {
 				skipped++
 				continue
 			}
@@ -1538,7 +1513,9 @@ func (r *restoreJob) restoreEmail() {
 		if addr == "" {
 			continue
 		}
-		if !r.mailKeyOK(addr) || strings.ContainsAny(hash, "\r\n|") {
+		// email|hash|uid, the uid is the account's here. A : in the hash would start the next field of dovecot's file
+		hash, _, _ = strings.Cut(hash, "|")
+		if !r.mailKeyOK(addr) || !restoreMailHashRe.MatchString(hash) {
 			r.warn("Mailbox '" + addr + "' from the archive is not on a restored domain, skipped.")
 			r.emailsSkipped++
 			continue
@@ -1550,17 +1527,17 @@ func (r *restoreJob) restoreEmail() {
 		}
 		have[mailKey(l)] = true
 		// the domain is suspended again when everything is back
-		appendFile(adst, addr+"|"+domainlock.Hash(hash, false)+"\n")
+		appendFile(adst, addr+"|"+domainlock.Hash(hash, false)+"|"+sysUID(r.context)+"\n")
 		r.emailsAdded++
 		r.log("Mailbox restored: " + addr)
 	}
 	unlock()
 
-	mergeCF(ed+"/postfix-regex.cf", cfg+"/postfix-regex.cf", "aliases (postfix-regex.cf)")
-	mergeCF(ed+"/dovecot-quotas.cf", cfg+"/dovecot-quotas.cf", "quotas (dovecot-quotas.cf)")
-	mergeCF(ed+"/postfix-receive-access.cf", cfg+"/postfix-receive-access.cf", "receive-access (postfix-receive-access.cf)")
-	mergeCF(ed+"/postfix-send-access.cf", cfg+"/postfix-send-access.cf", "send-access (postfix-send-access.cf)")
-	mergeCF(ed+"/postfix-virtual.cf", cfg+"/postfix-virtual.cf", "catch-all (postfix-virtual.cf)")
+	mergeCF(ed+"/postfix-regex.cf", cfg+"/postfix-regex.cf", "aliases (postfix-regex.cf)", restoreMailVals["postfix-regex"])
+	mergeCF(ed+"/dovecot-quotas.cf", cfg+"/dovecot-quotas.cf", "quotas (dovecot-quotas.cf)", restoreMailVals["dovecot-quotas"])
+	mergeCF(ed+"/postfix-receive-access.cf", cfg+"/postfix-receive-access.cf", "receive-access (postfix-receive-access.cf)", restoreMailVals["postfix-receive-access"])
+	mergeCF(ed+"/postfix-send-access.cf", cfg+"/postfix-send-access.cf", "send-access (postfix-send-access.cf)", restoreMailVals["postfix-send-access"])
+	mergeCF(ed+"/postfix-virtual.cf", cfg+"/postfix-virtual.cf", "catch-all (postfix-virtual.cf)", restoreMailVals["postfix-virtual"])
 	sh.Opencli("email-default_sync").Run()
 
 	// postfwd rules are made again from the plan, the archive's rules could exempt anyone from the limits
@@ -1577,11 +1554,6 @@ func (r *restoreJob) restoreEmail() {
 
 // 8) Podman
 func (r *restoreJob) restoreDocker() {
-	// only relevant when restoring a backup taken before the podman migration, since podman doesn't use rootlesskit
-	if f := r.work + "/docker/apparmor.profile"; conf.IsFile(f) {
-		cpA(f, "/etc/apparmor.d/home."+r.context+".bin.rootlesskit")
-		sh.C("systemctl", "restart", "apparmor.service").Quiet().Run()
-	}
 	if conf.IsDir("/home/" + r.context + "/.config/containers") {
 		if uid := statUID("/home/" + r.context); uid != "" {
 			// context resolution is dynamic based on /home/$CONTEXT's owner uid, nothing to register anymore, just make sure the user's rootless podman.socket is enabled and running (mirrors user-add)
@@ -1614,12 +1586,16 @@ func (r *restoreJob) restoreDocker() {
 		return
 	}
 	first := text.FirstLine(conf.Read(f))
-	ctx, containers, _ := strings.Cut(first, ":")
-	ctx, containers = text.Xargs(ctx), text.Xargs(containers)
-	if ctx == "" || containers == "no containers" || containers == "" {
+	// the account name in there is from the other server, it can be someone else's here
+	_, containers, _ := strings.Cut(first, ":")
+	ctx := r.context
+	if text.Xargs(containers) == "no containers" {
 		return
 	}
-	names := strings.Fields(containers)
+	names := slices.DeleteFunc(strings.Fields(containers), func(n string) bool { return !restoreContainerRe.MatchString(n) })
+	if len(names) == 0 {
+		return
+	}
 	cf := podman.ComposeFile(ctx)
 	r.log(fmt.Sprintf("Starting %d container(s) for %s ...", len(names), ctx))
 	podman.ComposeUser(ctx, "-f", cf, "down").Quiet().Run()
