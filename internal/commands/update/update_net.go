@@ -43,6 +43,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"opencli/internal/conf"
 )
 
 // http helpers that stand in for the curl and wget calls of update.sh
@@ -195,26 +197,32 @@ func jsonStream(path string) bool {
 	}
 }
 
-// copyFile is cp -f, an existing target keeps its mode, preserve is cp -p
+// copyFile is cp -f, an existing target keeps its mode and inode, and its old content when the disk is full. preserve is cp -p
 func copyFile(src, dst string, preserve bool) error {
-	in, err := os.Open(src)
+	st, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
-	defer in.Close()
-	st, err := in.Stat()
+	b, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, st.Mode().Perm())
-	if err != nil {
-		os.Remove(dst)
-		if out, err = os.OpenFile(dst, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, st.Mode().Perm()); err != nil {
-			return err
+	if isFile(dst) {
+		err = conf.WriteInPlace(dst, string(b))
+	}
+	// a new file, or one that is running and can't be written to
+	if !isFile(dst) || errors.Is(err, syscall.ETXTBSY) {
+		tmp := dst + ".opencli-new"
+		if err = os.WriteFile(tmp, b, st.Mode().Perm()); err == nil {
+			err = os.Rename(tmp, dst)
+		}
+		if err != nil {
+			os.Remove(tmp)
 		}
 	}
-	_, err = io.Copy(out, in)
-	out.Close()
+	if err != nil {
+		return err
+	}
 	if preserve {
 		os.Chmod(dst, st.Mode().Perm())
 		if s, ok := st.Sys().(*syscall.Stat_t); ok {
@@ -222,7 +230,7 @@ func copyFile(src, dst string, preserve bool) error {
 		}
 		os.Chtimes(dst, st.ModTime(), st.ModTime())
 	}
-	return err
+	return nil
 }
 
 // copyTree is cp -rf src/. dst/, symlinks are copied as links

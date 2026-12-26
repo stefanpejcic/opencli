@@ -152,3 +152,56 @@ func TestFetchUpdateScript(t *testing.T) {
 		t.Error("a rate limit was taken for a version without a script")
 	}
 }
+
+func TestStoppedUpdateIsRemembered(t *testing.T) {
+	old := startedFile
+	startedFile = filepath.Join(t.TempDir(), "upgrade", "started")
+	t.Cleanup(func() { startedFile = old })
+	if v, n := startedVersion(); v != "" || n != 0 {
+		t.Errorf("nothing was started: %q %d", v, n)
+	}
+	markStarted("2.1.1")
+	markStarted("2.1.1")
+	if v, n := startedVersion(); v != "2.1.1" || n != 2 {
+		t.Errorf("got %q %d", v, n)
+	}
+	markStarted("2.1.2")
+	if v, n := startedVersion(); v != "2.1.2" || n != 1 {
+		t.Errorf("another version starts from one: %q %d", v, n)
+	}
+	markEnded()
+	if v, _ := startedVersion(); v != "" {
+		t.Errorf("still there: %q", v)
+	}
+	os.WriteFile(startedFile, []byte("../x 1"), 0o600)
+	if v, _ := startedVersion(); v != "" {
+		t.Errorf("a broken file gives %q", v)
+	}
+}
+
+func TestCopyFileKeepsTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := dir+"/src", dir+"/dst"
+	os.WriteFile(src, []byte("new"), 0o755)
+	os.WriteFile(dst, []byte("older text"), 0o600)
+	before, _ := os.Stat(dst)
+	if err := copyFile(src, dst, false); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(dst)
+	if b, _ := os.ReadFile(dst); string(b) != "new" || !os.SameFile(before, after) || after.Mode().Perm() != 0o600 {
+		t.Errorf("%q %v", b, after.Mode())
+	}
+	if err := copyFile(src, dir+"/fresh", false); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(dir + "/fresh"); err != nil || st.Mode().Perm() != 0o755 {
+		t.Errorf("a new file: %v %v", st, err)
+	}
+	if copyFile(dir+"/missing", dst, false) == nil {
+		t.Error("no error")
+	}
+	if b, _ := os.ReadFile(dst); string(b) != "new" {
+		t.Error("a missing source changed the target")
+	}
+}

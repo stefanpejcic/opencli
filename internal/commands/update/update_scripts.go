@@ -54,6 +54,7 @@ var scriptsURL = "https://raw.githubusercontent.com/stefanpejcic/OpenPanel/refs/
 var (
 	// one "version failed-tries" per line, written before the new version is, so an update that's stopped halfway goes on from here
 	pendingFile  = "/etc/openpanel/upgrade/pending_scripts"
+	startedFile  = "/etc/openpanel/upgrade/started"
 	fetchScript  = fetchUpdateScript
 	touchLock    = func() { touch(updateLock) }
 	releaseRe    = rx.New(`^[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -164,6 +165,27 @@ func pendingFor(version string) (now, later []pendingScript) {
 	}
 	return now, later
 }
+
+// startedVersion is the version an update was installing when it was stopped, "" when the last one got to its end
+func startedVersion() (version string, tries int) {
+	f := strings.Fields(conf.Read(startedFile))
+	if len(f) < 2 || !releaseRe.MatchString(f[0]) {
+		return "", 0
+	}
+	return f[0], text.Atoi(f[1])
+}
+
+// markStarted remembers what is being installed until markEnded, version says nothing about the steps after it
+func markStarted(version string) {
+	was, tries := startedVersion()
+	if was != version {
+		tries = 0
+	}
+	os.MkdirAll(filepath.Dir(startedFile), 0o755)
+	os.WriteFile(startedFile, []byte(fmt.Sprintf("%s %d\n", version, tries+1)), 0o600)
+}
+
+func markEnded() { os.Remove(startedFile) }
 
 // scriptsTime is how much longer an update may take for n scripts
 func scriptsTime(n int) int { return n * updateTimeout }

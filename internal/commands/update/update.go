@@ -488,6 +488,9 @@ func (u *updater) runUpdateImmediately(version string) int {
 		return 1
 	}
 
+	markStarted(version)
+	// not deferred: a killed or crashed update has to leave it
+
 	// ---------------------- 3. DOWNLOAD THE OPENCLI BINARY FROM GITHUB, CHECKED AGAINST SHA256SUMS (must be before the openpanel image update)
 	u.updateOpencli(false)
 
@@ -496,6 +499,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	img := u.imageName() + ":" + version
 	// a failed pull stops the update here, before /root/.env points at the new version and the previous images are removed
 	if err := u.pullImage(img); err != nil {
+		markEnded()
 		u.err("Failed to pull image (" + err.Error() + "): podman image pull " + img)
 		notify.DeleteTitle("OpenPanel update started")
 		u.writeNotification("critical", "OpenPanel update failed!", "OpenPanel failed to download the image for version "+version+", the server still runs the previous version.", u.logFile)
@@ -532,6 +536,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 		u.log("[!] A backup restore or WordPress update is running, OpenPanel switches to version " + version + " when it's done")
 	} else if strings.HasPrefix(why, podman.PanelFailed) {
 		// same as a failed pull, nothing else may move to the new version
+		markEnded()
 		conf.WriteFileKeep(conf.RootEnv, strings.ReplaceAll(conf.Read(conf.RootEnv), `VERSION="`+version+`"`, `VERSION="`+previous+`"`), false)
 		u.err("OpenPanel could not switch to version " + version + " (" + strings.TrimPrefix(why, podman.PanelFailed) + "), the previous version keeps running")
 		notify.DeleteTitle("OpenPanel update started")
@@ -611,6 +616,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 	u.runCustomPostupdateScript()
 
 	// ---------------------- 12. CHECK, CLEANUP AND REPORT
+	markEnded()
 	u.verifyOpenadminRunning()
 
 	notify.DeleteTitle("OpenPanel update started")
@@ -828,8 +834,13 @@ func moveFile(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
-	os.Remove(dst)
-	if err := copyFile(src, dst, true); err != nil {
+	// next to dst first, so a stopped or failed copy never leaves half a file under the real name
+	if err := copyFile(src, dst+".opencli-move", true); err != nil {
+		os.Remove(dst + ".opencli-move")
+		return err
+	}
+	if err := os.Rename(dst+".opencli-move", dst); err != nil {
+		os.Remove(dst + ".opencli-move")
 		return err
 	}
 	return os.Remove(src)
@@ -1240,6 +1251,12 @@ func (u *updater) checkUpdate(force bool) int {
 	// an earlier update was stopped or some of its scripts failed, that's finished even when automatic updates are off
 	local := strings.TrimSuffix(getLocalVersion(), "-beta")
 	finish := func(rc int) int {
+		// stopped after the new version was written: OpenAdmin and the rest would stay on the old one until the next release
+		if v, tries := startedVersion(); v == local && tries < scriptMaxTries {
+			u.info("The update to version " + local + " was stopped before the end, running it again")
+			u.force = true
+			return u.runUpdateLocked(local, local)
+		}
 		if todo, _ := pendingFor(local); len(todo) == 0 {
 			return rc
 		}
