@@ -40,6 +40,7 @@ import (
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/text"
 )
 
@@ -58,6 +59,10 @@ func config(args []string) int {
 		return 1
 	}
 	command, param := args[0], args[1]
+	if !configParamRe.MatchString(param) {
+		fmt.Printf("ERROR: '%s' is not a valid parameter name.\n", param)
+		return 1
+	}
 	switch command {
 	case "get":
 		configRead(param)
@@ -69,6 +74,11 @@ func config(args []string) int {
 			return 1
 		}
 		value := args[2]
+		// a second line would be read as another setting
+		if strings.ContainsAny(value, "\r\n\x00") {
+			fmt.Println("ERROR: The value can't have line breaks.")
+			return 1
+		}
 		if param == "public_ip_url" && strings.EqualFold(value, pubip.Off) {
 			// the panel runs in a container and can't see the interfaces, so the address itself is saved
 			ip := pubip.Get()
@@ -98,6 +108,8 @@ func config(args []string) int {
 	}
 	return 0
 }
+
+var configParamRe = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 // keyRe treats the name as a regex anchored at line start
 func keyRe(param string) *regexp.Regexp {

@@ -308,6 +308,10 @@ func keyRe(param string) *regexp.Regexp {
 var paramRe = rx.New(`^[a-z_]+$`)
 
 func updateConfig(param, value string) {
+	if !paramRe.MatchString(param) || strings.ContainsAny(value, "\r\n\x00") {
+		fmt.Println("ERROR: The parameter is only lowercase letters and _, and the value can't have line breaks.")
+		return
+	}
 	re := keyRe(param)
 	lines := conf.Lines(notifFile)
 	found := false
@@ -331,10 +335,6 @@ func updateConfig(param, value string) {
 		return
 	}
 	// newer alerts aren't in older files, add them under the section OpenAdmin reads them from
-	if !paramRe.MatchString(param) {
-		fmt.Println("Invalid parameter name: " + param)
-		return
-	}
 	section := "ACTIONS"
 	switch param {
 	case "reboot", "attack", "ratelimit", "limit", "backup", "update", "dns", "login", "ssh", "services", "load", "cpu", "ram", "du", "swap", "mail", "mail_bounce", "mail_defer", "mail_queue", "mail_hold", "rbl", "webhook_url":

@@ -598,7 +598,9 @@ func deleteUser(username, withUsers string) bool {
 	}
 	os.Remove(reseller.Dir + "/" + username + ".json")
 	// todo: also delete plans assigned only to this user
-	os.RemoveAll("/etc/openpanel/features/" + username)
+	if nameRe.MatchString(username) {
+		os.RemoveAll("/etc/openpanel/features/" + username)
+	}
 	// sqlite gives this id to the next admin, who must not get these passkeys or settings
 	sq("DELETE FROM webauthn_credential WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")
 	sq("DELETE FROM user_pref WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")

@@ -201,6 +201,15 @@ func suEmailUpdate(args []string) int {
 	return 0
 }
 
+// suMailDir is the folder of a mailbox, "" when the address could lead to a folder above it. ".." is a name postfix would take
+func suMailDir(email string) string {
+	user, domain, ok := strings.Cut(email, "@")
+	if !ok || !suEmailRe.MatchString(email) || strings.Trim(user, ".") == "" || strings.Contains(domain, "..") || strings.HasPrefix(domain, ".") {
+		return ""
+	}
+	return "/var/mail/" + domain + "/" + user
+}
+
 func suEmailDel(args []string) int {
 	maildel := false
 	if len(args) > 0 {
@@ -222,14 +231,9 @@ func suEmailDel(args []string) int {
 			suEdit(suQuotas, func(l string) (string, bool) { return l, !strings.HasPrefix(strings.ToLower(l), q) })
 		}
 		if maildel {
-			user, domain := email, email
-			if i := strings.LastIndex(email, "@"); i >= 0 {
-				user = email[:i]
+			if dir := suMailDir(email); dir != "" {
+				os.RemoveAll(dir)
 			}
-			if i := strings.Index(email, "@"); i >= 0 {
-				domain = email[i+1:]
-			}
-			os.RemoveAll("/var/mail/" + domain + "/" + user)
 		}
 	}
 	return 0

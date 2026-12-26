@@ -101,6 +101,10 @@ func Invoke(c *Command, args []string) (code int) {
 			panic(r)
 		}
 	}()
+	if msg := BadName(c.Name, args); msg != "" {
+		fmt.Fprintln(os.Stderr, "Error: "+msg)
+		return 1
+	}
 	return c.Run(args)
 }
 

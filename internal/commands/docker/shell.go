@@ -109,6 +109,9 @@ func shellPickUser() string {
 }
 
 func shellExec(ctx, container string) int {
+	if strings.HasPrefix(container, "-") {
+		shellDie("Invalid container name.")
+	}
 	sel, err := podman.Ctx(ctx, "exec", container, "sh", "-c", "command -v bash || command -v sh").NoErr().Out()
 	if err != nil {
 		return sh.Code(err)
