@@ -138,6 +138,14 @@ func TestForwardThroughCaddy(t *testing.T) {
 	if _, err := exec.LookPath("caddy"); err != nil {
 		t.Skip("no caddy")
 	}
+	// without it the kernel resets connections waiting on the old caddy listener at a reload, servers get it from 90-openpanel.conf
+	const migrate = "/proc/sys/net/ipv4/tcp_migrate_req"
+	if v, _ := os.ReadFile(migrate); strings.TrimSpace(string(v)) != "1" {
+		if os.WriteFile(migrate, []byte("1"), 0o644) != nil {
+			t.Skip("needs net.ipv4.tcp_migrate_req=1")
+		}
+		t.Cleanup(func() { os.WriteFile(migrate, v, 0o644) })
+	}
 	port := func() string {
 		l, _ := net.Listen("tcp", "127.0.0.1:0")
 		defer l.Close()
