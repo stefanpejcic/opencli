@@ -136,6 +136,12 @@ func backup(args []string) int {
 		cli.Fail("Usage: opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]")
 	}
 	db.Require()
+	// started in the same second, two would write into one archive
+	free, first := conf.TryLock("account-backups/" + b.username)
+	if !first {
+		cli.Fail("[ERROR] A backup of %s is already running, try again when it's done.", b.username)
+	}
+	defer free()
 
 	// Resolve account identity
 	userID := backupQ("SELECT id FROM users WHERE username = '" + db.Escape(b.username) + "';")

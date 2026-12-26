@@ -251,6 +251,11 @@ func restore(args []string) int {
 	r.newIP = pubip.Get()
 	r.log("Restoring '" + r.username + "' (context: " + r.context + ")  format v" + m["BACKUP_FORMAT_VERSION"])
 
+	unlock, busy := cli.LockAccounts("user-restore", []string{r.username}, false)
+	if busy != "" {
+		r.die(busy)
+	}
+	defer unlock()
 	r.checkContextFree()
 
 	// Pre-flight

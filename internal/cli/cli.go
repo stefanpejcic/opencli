@@ -105,6 +105,14 @@ func Invoke(c *Command, args []string) (code int) {
 		fmt.Fprintln(os.Stderr, "Error: "+msg)
 		return 1
 	}
+	if names, shared := accountsOf(c.Name, args); len(names) > 0 {
+		unlock, msg := LockAccounts(c.Name, names, shared)
+		if msg != "" {
+			fmt.Println("Error: " + msg)
+			return 1
+		}
+		defer unlock()
+	}
 	return c.Run(args)
 }
 
