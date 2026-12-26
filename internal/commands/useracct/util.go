@@ -46,6 +46,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/domainlock"
 	"opencli/internal/ojson"
 )
 
@@ -324,6 +325,7 @@ func sedExpand(re *regexp.Regexp, m, repl string) string {
 
 // jqSetNumber sets a top level key in a json file
 func jqSetNumber(file, key, n string) error {
+	defer conf.Lock(file)()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "jq: error: Could not open %s: No such file or directory\n", file)
@@ -534,7 +536,7 @@ func postfwdFor(src string, domains []string) string {
 			continue
 		}
 		for _, d := range domains {
-			if strings.Contains(l, "@"+d) {
+			if text.AtDomain(l, d) {
 				b.WriteString(l + "\n")
 				if i+1 < len(lines) {
 					i++
@@ -552,6 +554,13 @@ func grepFile(src, dst string, re *regexp.Regexp) {
 	os.WriteFile(dst, nil, 0o666)
 	if conf.IsFile(src) {
 		os.WriteFile(dst, []byte(linesText(grepLines(src, re))), 0o666)
+	}
+}
+
+// wholeAliases takes the marks of suspended domains out of a copied alias file, domains-suspend puts them back where it's restored
+func wholeAliases(path string) {
+	if text := conf.Read(path); text != "" {
+		os.WriteFile(path, []byte(domainlock.WholeAliases(strings.TrimRight(text, "\n"), "")+"\n"), 0o666)
 	}
 }
 

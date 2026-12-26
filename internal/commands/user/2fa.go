@@ -54,7 +54,7 @@ func twofa(args []string) int {
 	username := args[0]
 	action := cli.Arg(args, 1)
 	db.Require()
-	esc := db.Escape(username)
+	esc := db.Escape(db.StoredName(username))
 
 	if action == "disable" {
 		db.Exec("UPDATE users SET twofa_enabled='0' WHERE username='" + esc + "';")

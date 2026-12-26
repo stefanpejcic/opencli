@@ -43,6 +43,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	signer "opencli/internal/dnssec"
 	"opencli/internal/dnszone"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
@@ -181,6 +182,11 @@ func dns(args []string) int {
 			dom := cli.Arg(args, 1)
 			if dom != "" {
 				fmt.Println("Reloading DNS zone for domain: " + dom)
+				if signer.Enabled(dom) {
+					if _, err := signer.Refresh(dom); err != nil {
+						fmt.Fprintln(os.Stderr, "Warning: the zone could not be signed again: "+err.Error())
+					}
+				}
 				sh.C("podman", "exec", "openpanel_dns", "rndc", "reload", dom).Run()
 			} else {
 				fmt.Println("Reloading all DNS zones..")
@@ -296,6 +302,7 @@ func (d *dnsJob) deleteZone(domain, yes string) {
 		d.moveToBackup(domain)
 		// drop the zone from named.conf.local and reload bind, otherwise it keeps serving a zone whose file is gone and the next reconfig errors on the missing file
 		ncl := addNamedConfLocal
+		defer conf.Lock(ncl)()
 		if conf.IsFile(ncl) && strings.Contains(conf.Read(ncl), `zone "`+domain+`"`) {
 			var keep []string
 			for _, l := range strings.Split(strings.TrimSuffix(conf.Read(ncl), "\n"), "\n") {
@@ -303,12 +310,7 @@ func (d *dnsJob) deleteZone(domain, yes string) {
 					keep = append(keep, l)
 				}
 			}
-			if len(keep) > 0 {
-				s := strings.Join(keep, "\n") + "\n"
-				if os.WriteFile(ncl+".tmp", []byte(s), 0o666&^0o022) == nil {
-					os.Rename(ncl+".tmp", ncl)
-				}
-			}
+			writeLines(ncl, keep)
 		}
 		d.rndc("reconfig")
 	}
@@ -466,9 +468,11 @@ func (d *dnsJob) create(domain string) {
 	os.WriteFile(dnsZones+domain+".zone", []byte(content+"\n"), 0o666&^0o022)
 
 	// delete drops the zone from named.conf.local, without it back bind never loaded the new file
+	unlock := conf.Lock(addNamedConfLocal)
 	if !strings.Contains(conf.Read(addNamedConfLocal), `zone "`+domain+`"`) {
 		appendFile(addNamedConfLocal, `zone "`+domain+`" IN { type master; file "`+dnsZones+domain+`.zone"; };`+"\n")
 	}
+	unlock()
 	d.rndc("reconfig")
 	d.rndc("reload", domain)
 	sh.C("podman-compose", "up", "-d", "bind9").Dir("/root").Quiet().Run()
@@ -485,7 +489,8 @@ func editZone(domain string, edit func(string) string) bool {
 	if out == string(b) {
 		return false
 	}
-	return os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644) == nil
+	// a zone cut off by a full disk would take the whole domain down
+	return conf.WriteFileKeep(path, dnszone.BumpSerial(out, time.Now().UTC()), false) == nil
 }
 
 var masterZoneRe = rx.New(`(?m)^\s*zone\s+"([A-Za-z0-9._-]+)"[^;]*type\s+(?:master|primary)\s*;`)
@@ -515,14 +520,13 @@ func dnsRepair() int {
 			continue
 		}
 		worked := bind && check(domain, path)
-		if err := os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644); err != nil {
-			os.WriteFile(path, old, 0o644)
+		if err := conf.WriteFileKeep(path, dnszone.BumpSerial(out, time.Now().UTC()), false); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not write the zone of "+domain+": "+err.Error())
 			code = 1
 			continue
 		}
 		if worked && !check(domain, path) {
-			os.WriteFile(path, old, 0o644)
+			conf.WriteFileKeep(path, string(old), false)
 			fmt.Fprintln(os.Stderr, "The DNS server refused the repaired zone of "+domain+", it is unchanged")
 			code = 1
 			continue

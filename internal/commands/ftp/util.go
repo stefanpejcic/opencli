@@ -117,10 +117,10 @@ func mkUsersList(ctx string) string {
 	return f
 }
 
-// hasUser looks for "user|" anywhere in the file
+// hasUser wants the whole name, bob@example.net isn't abob@example.net
 func hasUser(file, user string) bool {
 	b, err := os.ReadFile(file)
-	return err == nil && strings.Contains(string(b), user+"|")
+	return err == nil && strings.Contains("\n"+string(b), "\n"+user+"|")
 }
 
 func checkPassword(pw, pre string) {

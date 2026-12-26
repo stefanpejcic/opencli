@@ -41,11 +41,14 @@ import (
 
 	"opencli/internal/backups"
 	"opencli/internal/cli"
+	"opencli/internal/commands/domains"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnszone"
+	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
 	"opencli/internal/extdata"
+	"opencli/internal/ftplock"
 	"opencli/internal/mail"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
@@ -163,6 +166,10 @@ func (j *delJob) getWebServer() {
 func (j *delJob) vhostDelete() {
 	j.log("Deleting /etc/" + j.webServer + "/sites-available/" + j.domain + ".conf")
 	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf")
+	os.Remove("/home/" + j.ctx + "/docker-data/volumes/" + j.ctx + "_webserver_data/_data/" + j.domain + ".conf.suspended")
+	if err := domains.ForgetOLS(j.ctx, j.domain); err != nil {
+		j.log("WARNING: " + j.domain + " could not be removed from openlitespeed.conf: " + err.Error())
+	}
 	j.log("Reloading " + j.webServer + " to apply changes")
 	silence(func() { podman.ReloadWebserver(j.ctx, j.webServer) })
 }
@@ -202,7 +209,8 @@ func (j *delJob) removeApexDNS() {
 		}
 	}
 	if !found {
-		cli.Fail("ERROR: Invalid domain or unrecognized TLD: .%s", tldLower)
+		// the domain is already gone from the database, stopping here would leave its files, email and FTP
+		j.log("Unrecognized TLD: ." + tldLower)
 	}
 	base := j.domain[:strings.LastIndex(j.domain, ".")]
 	if strings.Contains(base, ".") {
@@ -296,6 +304,7 @@ func (j *delJob) deleteCaddyFiles() {
 	j.log("Removing domain from the proxy")
 	os.Remove("/etc/openpanel/caddy/domains/" + j.domain + ".conf")
 	os.Remove("/etc/openpanel/caddy/suspended_domains/" + j.domain + ".conf")
+	domainlock.Forget(j.domain)
 	if bare, ok := strings.CutPrefix(j.domain, "www."); ok {
 		setWWW(bare, true)
 	}
@@ -337,6 +346,7 @@ func (j *delJob) dnsStuff() {
 		j.log("DNS zone file does not exist: " + zone)
 	}
 	re := regexp.MustCompile(`zone "` + sedRegexLiteral(j.domain) + `"`)
+	unlock := conf.Lock(addNamedConfLocal)
 	if re.MatchString(conf.Read(addNamedConfLocal)) {
 		j.log("Removing zone information from the server.")
 		var keep []string
@@ -347,6 +357,7 @@ func (j *delJob) dnsStuff() {
 		}
 		writeLines(addNamedConfLocal, keep)
 	}
+	unlock()
 	j.slaves()
 }
 
@@ -519,12 +530,13 @@ func (j *delJob) deleteFTPAccounts() {
 	file := "/etc/openpanel/ftp/users/" + j.ctx + "/users.list"
 	if conf.IsFile(file) {
 		j.log("Removing FTP accounts for domain: " + j.domain)
+		ftplock.SetDomain(j.ctx, j.domain, true) // ends open connections
 		for _, l := range readLoopLines(file) {
 			acc, _, _ := strings.Cut(l, "|")
 			if !strings.HasSuffix(acc, "@"+j.domain) {
 				continue
 			}
-			re := regexp.MustCompile(`^` + sedRegexLiteral(acc))
+			re := regexp.MustCompile(`^` + sedRegexLiteral(acc) + `\|`)
 			var keep []string
 			for _, cur := range strings.Split(strings.TrimSuffix(conf.Read(file), "\n"), "\n") {
 				if !re.MatchString(cur) {

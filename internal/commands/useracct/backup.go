@@ -45,6 +45,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/sh"
@@ -135,6 +136,12 @@ func backup(args []string) int {
 		cli.Fail("Usage: opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]")
 	}
 	db.Require()
+	// started in the same second, two would write into one archive
+	free, first := conf.TryLock("account-backups/" + b.username)
+	if !first {
+		cli.Fail("[ERROR] A backup of %s is already running, try again when it's done.", b.username)
+	}
+	defer free()
 
 	// Resolve account identity
 	userID := backupQ("SELECT id FROM users WHERE username = '" + db.Escape(b.username) + "';")
@@ -429,6 +436,9 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 			if f := "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
 				b.log(sub + "├── Suspended")
 			}
+			if f := domainlock.Dir + d + ".json"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
+				b.log(sub + "├── Suspended email or FTP")
+			}
 			if f := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/acme/") == nil {
 				b.log(sub + "├── Let's Encrypt SSL")
 			}
@@ -526,6 +536,7 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		grepFile(dms+"/postfix-receive-access.cf", stage+"/emails/postfix-receive-access.cf", dp)
 		grepFile(dms+"/postfix-send-access.cf", stage+"/emails/postfix-send-access.cf", dp)
 		grepFile(dms+"/postfix-virtual.cf", stage+"/emails/postfix-virtual.cf", dp)
+		wholeAliases(stage + "/emails/postfix-virtual.cf")
 		os.WriteFile(stage+"/emails/postfwd.cf", nil, 0o666)
 		if src := "/usr/local/mail/openmail/postfwd/postfwd.cf"; conf.IsFile(src) {
 			os.WriteFile(stage+"/emails/postfwd.cf", []byte(postfwdFor(src, strings.Fields(domainListStr))), 0o666)

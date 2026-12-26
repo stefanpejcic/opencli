@@ -74,6 +74,9 @@ type account struct {
 	OTP      string
 }
 
+// suspendedName is what user-suspend renames an account to
+func suspendedName(username string) bool { return strings.HasPrefix(username, "SUSPENDED_") }
+
 var (
 	// lookupAccount and the others read the panel database, tests replace them
 	lookupAccount = func(username string) (account, bool) {
@@ -82,6 +85,10 @@ var (
 			return account{}, false
 		}
 		r := rows[0]
+		// no login of any kind while the account is suspended, a passkey or token finds it by id
+		if suspendedName(r[1]) {
+			return account{}, false
+		}
 		id, _ := strconv.Atoi(r[0])
 		return account{ID: id, Username: r[1], Hash: r[2], Twofa: r[3] == "1", OTP: r[4], Ctx: r[5]}, true
 	}
@@ -237,6 +244,9 @@ func Auth(r AuthRequest) AuthReply {
 	case "token":
 		// OpenAdmin's login-as and autologin links: the token it wrote for the account
 		if !userRe.MatchString(r.User) || r.Secret == "" {
+			return bad
+		}
+		if suspendedName(r.User) {
 			return bad
 		}
 		b, err := os.ReadFile(loginTokenFile(r.User))

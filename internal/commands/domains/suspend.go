@@ -30,22 +30,27 @@
 package domains
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
+	"opencli/internal/domainlock"
+	"opencli/internal/ftplock"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
-	"opencli/internal/suspended"
+	"opencli/internal/suspendedsite"
 )
 
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-suspend",
 		Desc:  "Suspend a domain name",
-		Usage: "opencli domains-suspend <DOMAIN-NAME> [--comment=\"<COMMENT>\"] [--by=admin|user] [--template=<NAME>]",
+		Usage: "opencli domains-suspend <DOMAIN-NAME> [--comment=\"<COMMENT>\"] [--by=admin|user] [--template=<NAME>] [--only=web,mail,ftp]",
 		Run:   suspend,
 	})
 }
@@ -69,8 +74,8 @@ func trCntrl(s string) string {
 }
 
 func suspend(args []string) int {
-	if len(args) < 1 || len(args) > 4 {
-		fmt.Println("Usage: opencli domains-suspend <domain_name> [--comment='reason'] [--by=admin|user] [--template=name]")
+	if len(args) < 1 || len(args) > 5 {
+		fmt.Println("Usage: opencli domains-suspend <domain_name> [--comment='reason'] [--by=admin|user] [--template=name] [--only=web,mail,ftp]")
 		return 1
 	}
 	domain := args[0]
@@ -80,6 +85,7 @@ func suspend(args []string) int {
 		return 1
 	}
 	comment, by, template, reason := "", "user", "", ""
+	only := []string{domainlock.Web}
 	for _, arg := range args[1:] {
 		switch {
 		case strings.HasPrefix(arg, "--comment="):
@@ -88,6 +94,14 @@ func suspend(args []string) int {
 			by = strings.TrimPrefix(arg, "--by=")
 		case strings.HasPrefix(arg, "--template="):
 			template = strings.TrimPrefix(arg, "--template=")
+		case strings.HasPrefix(arg, "--only="):
+			only = strings.Split(strings.TrimPrefix(arg, "--only="), ",")
+			for _, o := range only {
+				if o != domainlock.Web && o != domainlock.Mail && o != domainlock.FTP {
+					fmt.Println("ERROR: --only takes web, mail and ftp, separated with commas")
+					return 1
+				}
+			}
 		default:
 			fmt.Println("Unknown option: " + arg)
 			return 1
@@ -126,6 +140,19 @@ func suspend(args []string) int {
 		}
 	}
 
+	if len(only) > 1 || only[0] != domainlock.Web {
+		if err := lockServices(domain, only, domainlock.State{By: by, Reason: reason, Comment: comment}); err != nil {
+			fmt.Printf("ERROR: %v\n", err)
+			return 1
+		}
+	}
+	what := suspendedWhat(domain, only)
+	if !slices.Contains(only, domainlock.Web) {
+		notifySuspended(domain, what, by, reason, comment)
+		fmt.Println("Domain suspended successfully.")
+		return 0
+	}
+
 	if !conf.IsFile(vhost) {
 		fmt.Printf("ERROR: vhost file for domain %s does not exist\n", domain)
 		return 1
@@ -148,6 +175,12 @@ func suspend(args []string) int {
 		}
 		// admin can take over or update a suspension, users can't touch an admin one
 		if by != "admin" || (currentBy == "admin" && template == "" && comment == "") {
+			stopSite(domain, by)
+			if len(only) > 1 {
+				notifySuspended(domain, what, by, reason, comment)
+				fmt.Println("Domain suspended successfully.")
+				return 0
+			}
 			fmt.Println("Domain is already suspended.")
 			return 0
 		}
@@ -171,16 +204,24 @@ func suspend(args []string) int {
 		if suspendedRe.MatchString(current) {
 			original = conf.Read(suspendedDir + domain + ".conf")
 		}
-		s := suspended.Render(string(tpl), domain, original)
+		s := suspendedsite.Render(string(tpl), domain, original)
 		b.WriteString(strings.ReplaceAll(s, "/suspended_domain.html", page))
 	} else {
 		fmt.Fprintf(os.Stderr, "sed: can't read %s: No such file or directory\n", confTemplate)
 	}
 	conf.WriteInPlace(vhost, b.String())
+	stopSite(domain, by)
 
 	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
 
-	message := fmt.Sprintf("Domain name %s has been suspended by %s.", domain, by)
+	notifySuspended(domain, what, by, reason, comment)
+
+	fmt.Println("Domain suspended successfully.")
+	return 0
+}
+
+func notifySuspended(domain, what, by, reason, comment string) {
+	message := fmt.Sprintf("%s has been suspended by %s.", what, by)
 	if reason != "" {
 		message += " Reason: " + reason + "."
 	}
@@ -188,7 +229,76 @@ func suspend(args []string) int {
 		message += " Comment: " + comment
 	}
 	sh.Opencli("sentinel", "--action=domains_status", "--title=Domain name "+domain+" suspended", "--message="+message).Quiet().Background()
+}
 
-	fmt.Println("Domain suspended successfully.")
-	return 0
+func suspendedWhat(domain string, only []string) string {
+	if len(only) == 1 && only[0] == domainlock.Web {
+		return "Domain name " + domain
+	}
+	names := map[string]string{domainlock.Web: "Website", domainlock.Mail: "Email", domainlock.FTP: "FTP"}
+	var list []string
+	for _, s := range []string{domainlock.Web, domainlock.Mail, domainlock.FTP} {
+		if slices.Contains(only, s) {
+			list = append(list, names[s])
+		}
+	}
+	return strings.Join(list, ", ") + " of domain " + domain
+}
+
+// domainContext is the server name of the account that has the domain
+func domainContext(domain string) string {
+	return db.Value("SELECT u.server FROM domains d JOIN users u ON u.id = d.user_id WHERE d.domain_url = '" + db.Escape(domain) + "' LIMIT 1")
+}
+
+// lockServices adds to what's suspended already, an admin's suspension stays an admin's
+func lockServices(domain string, only []string, st domainlock.State) error {
+	context := domainContext(domain)
+	if context == "" {
+		return errors.New("no account has the domain " + domain)
+	}
+	old := domainlock.Load(domain)
+	st.Services, st.Stopped, st.Context, st.Account = old.Services, old.Stopped, old.Context, old.Account
+	for _, s := range only {
+		if s != domainlock.Web && !st.Has(s) {
+			st.Services = append(st.Services, s)
+		}
+	}
+	if len(old.Services) > 0 && old.By == "admin" {
+		st.By = "admin"
+	}
+	// saved first, unsuspend can then take back a half done one
+	if err := domainlock.Save(domain, st); err != nil {
+		return err
+	}
+	if slices.Contains(only, domainlock.Mail) {
+		if err := domainlock.SetMail(domain); err != nil {
+			return fmt.Errorf("email could not be suspended: %w", err)
+		}
+	}
+	if slices.Contains(only, domainlock.FTP) {
+		if _, err := ftplock.SetDomain(context, domain, true); err != nil {
+			return fmt.Errorf("FTP accounts could not be suspended: %w", err)
+		}
+	}
+	return nil
+}
+
+func unlockServices(domain string) error {
+	st := domainlock.Load(domain)
+	if err := domainlock.Save(domain, domainlock.State{Stopped: st.Stopped, Context: st.Context, Account: st.Account}); err != nil {
+		return err
+	}
+	var err error
+	if st.Has(domainlock.Mail) {
+		err = domainlock.SetMail(domain)
+	}
+	// those of a suspended account open with the account
+	if st.Has(domainlock.FTP) && !st.Account {
+		_, ftpErr := ftplock.SetDomain(domainContext(domain), domain, false)
+		err = errors.Join(err, ftpErr)
+	}
+	if err != nil {
+		domainlock.Save(domain, st)
+	}
+	return err
 }

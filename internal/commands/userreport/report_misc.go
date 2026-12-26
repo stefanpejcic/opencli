@@ -465,7 +465,7 @@ func padRunes(s string, n int) string {
 var (
 	lastLoginRe = rx.New(`^IP: ([^ ]+) - Country: ([^ ]*) - Login Time: (.*)`)
 	loginIPRe   = rx.New(`^IP: (\S+)`)
-	denyIPRe    = rx.New(`remote_ip\s+([\d./:a-fA-F]+)`)
+	denyIPRe    = rx.New(`(?:remote|client)_ip\s+([\d./:a-fA-F]+)`)
 	cfOnlyRe    = rx.New(`^\s*import[ \t]+cloudflare-only([ \t]|$)`)
 	sshKeyRe    = rx.New(`^(ssh|ecdsa)-`)
 	shellOffRe  = rx.New(`(nologin|false)$`)

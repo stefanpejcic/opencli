@@ -83,7 +83,7 @@ func del(args []string) int {
 		return 1
 	}
 
-	where := "FROM users INNER JOIN plans ON users.plan_id = plans.id WHERE plans.name = '" + esc + "' AND username NOT LIKE 'SUSPENDED\\_%';"
+	where := "FROM users INNER JOIN plans ON users.plan_id = plans.id WHERE plans.name = '" + esc + "';"
 	count := text.Atoi(db.Value("SELECT COUNT(*) FROM users INNER JOIN plans ON users.plan_id = plans.id WHERE plans.name = '" + esc + "';"))
 	if count > 0 {
 		if asJSON {

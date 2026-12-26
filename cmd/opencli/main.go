@@ -49,6 +49,7 @@ import (
 	"opencli/internal/color"
 	"opencli/internal/conf"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 )
 
 // version is <openpanel version>-<build>, set at build time with -ldflags "-X main.version=..."
@@ -326,6 +327,11 @@ func executeCommand(command string, args []string) int {
 			logCommand(command + " --server=" + owner)
 			return remoteNoHeader(owner, command, args)
 		}
+	}
+
+	if why := suspended.Blocks(c.Name, args); why != "" {
+		fmt.Println(why)
+		return 1
 	}
 
 	// plan ids differ per server, remember the name before this server's edit can change it

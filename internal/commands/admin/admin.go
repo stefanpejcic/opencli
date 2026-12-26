@@ -308,6 +308,10 @@ func keyRe(param string) *regexp.Regexp {
 var paramRe = rx.New(`^[a-z_]+$`)
 
 func updateConfig(param, value string) {
+	if !paramRe.MatchString(param) || strings.ContainsAny(value, "\r\n\x00") {
+		fmt.Println("ERROR: The parameter is only lowercase letters and _, and the value can't have line breaks.")
+		return
+	}
 	re := keyRe(param)
 	lines := conf.Lines(notifFile)
 	found := false
@@ -319,7 +323,7 @@ func updateConfig(param, value string) {
 	if found {
 		// the value goes in literally so & or | in a webhook URL don't mangle it
 		full := regexp.MustCompile(re.String() + ".*")
-		conf.SedFile(notifFile, func(lines []string) []string {
+		saved := conf.SedFile(notifFile, func(lines []string) []string {
 			for i, l := range lines {
 				if loc := full.FindStringIndex(l); loc != nil {
 					lines[i] = param + "=" + value + l[loc[1]:]
@@ -327,14 +331,13 @@ func updateConfig(param, value string) {
 			}
 			return lines
 		})
+		if !saved {
+			cli.Exit(1)
+		}
 		fmt.Printf("Updated %s to %s\n", param, value)
 		return
 	}
 	// newer alerts aren't in older files, add them under the section OpenAdmin reads them from
-	if !paramRe.MatchString(param) {
-		fmt.Println("Invalid parameter name: " + param)
-		return
-	}
 	section := "ACTIONS"
 	switch param {
 	case "reboot", "attack", "ratelimit", "limit", "backup", "update", "dns", "login", "ssh", "services", "load", "cpu", "ram", "du", "swap", "mail", "mail_bounce", "mail_defer", "mail_queue", "mail_hold", "rbl", "webhook_url":
@@ -510,11 +513,15 @@ func admin(args []string) int {
 			fmt.Println("Error: File " + dbFile + " does not exist, password not changed for user.")
 		} else if a(2) != "" {
 			validatePassword(a(2))
-			updatePassword(a(1), a(2))
+			if !updatePassword(a(1), a(2)) {
+				return 1
+			}
 		}
 	case "rename":
 		validateName(a(2), "New Username")
-		rename(a(1), a(2))
+		if !rename(a(1), a(2)) {
+			return 1
+		}
 	case "list":
 		for _, l := range strings.Split(sq("SELECT username, role, is_active FROM user;"), "\n") {
 			if strings.HasSuffix(l, "|0") {
@@ -527,7 +534,9 @@ func admin(args []string) int {
 			return 1
 		}
 	case "suspend", "unsuspend":
-		manageUser(a(0), a(1))
+		if !manageUser(a(0), a(1)) {
+			return 1
+		}
 	case "port":
 		if a(1) != "" {
 			setPort(a(1), a(2))
@@ -535,7 +544,9 @@ func admin(args []string) int {
 			fmt.Println(adminPort())
 		}
 	case "new":
-		newUser(a(1), a(2), a(3), a(4))
+		if !newUser(a(1), a(2), a(3), a(4)) {
+			return 1
+		}
 	case "notifications":
 		cmd, param := a(1), a(2)
 		if cmd != "check" && (cmd == "" || param == "") {

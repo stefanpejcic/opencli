@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -46,10 +47,13 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
+	"opencli/internal/ftplock"
 	"opencli/internal/grant"
 	"opencli/internal/mail"
 	"opencli/internal/redis"
+	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/text"
 	"opencli/internal/waflog"
@@ -71,6 +75,8 @@ func isTTY(f *os.File) bool {
 	return e == 0
 }
 
+var delSuspendedRe = rx.New(`^SUSPENDED_[0-9]{14}_`)
+
 type delJob struct {
 	username, userID, context string
 }
@@ -86,9 +92,8 @@ func del(args []string) int {
 		fmt.Println("ERROR: Username is required.")
 		return 1
 	}
-	if i := strings.LastIndexByte(username, '_'); i >= 0 {
-		username = username[i+1:]
-	}
+	// only the prefix of a suspended account, "x_stefan" must not delete stefan
+	username = delSuspendedRe.ReplaceAllString(username, "")
 
 	// 1. -y
 	if !skip {
@@ -108,10 +113,10 @@ func del(args []string) int {
 	// 2. get docker context and user ID from database
 	j.userInfo()
 
-	// 3. in parallel: delete emails, delete ftp accounts, user/sites/domains from database, homedir, postfwd limits
+	// 3. in parallel: delete emails, delete ftp accounts, files of the domains, homedir, postfwd limits
 	j.deleteEmails()
 	var wg sync.WaitGroup
-	for _, f := range []func(){j.deleteFTP, j.deleteFromDB, j.deleteFiles} {
+	for _, f := range []func(){j.deleteFTP, j.deleteDomains, j.deleteFiles} {
 		wg.Add(1)
 		go func(f func()) { defer wg.Done(); f() }(f)
 	}
@@ -125,6 +130,10 @@ func del(args []string) int {
 
 	// 4. wait for all of the above functions to finish
 	wg.Wait()
+
+	if err := j.deleteRows(); err != nil {
+		cli.Fail("ERROR: The files of '%s' are deleted but the account is still in the database, run the same command again when the database works.", username)
+	}
 
 	// only after the domains are gone, Caddy can't reload while one still imports it
 	os.Remove("/etc/openpanel/caddy/deny/" + j.context + ".ips")
@@ -168,53 +177,33 @@ func (j *delJob) userInfo() {
 	}
 }
 
-func (j *delJob) deleteFromDB() {
-	// 1. Get all domain IDs and URLs
-	out, _ := db.Cmd(`
-	SELECT 
-	    GROUP_CONCAT(domain_id) AS ids,
-	    GROUP_CONCAT(domain_url) AS urls
-	FROM domains
-	WHERE user_id='`+j.userID+`';
-	`, "-N").Out()
-	f := strings.Fields(text.FirstLine(out))
-	ids, urls := "", ""
-	if len(f) > 0 {
-		ids = f[0]
-	}
-	if len(f) > 1 {
-		urls = strings.Join(f[1:], " ")
+// deleteDomains ends the logins and removes what every domain has outside of the home, the database is left for last
+func (j *delJob) deleteDomains() {
+	// one per row, GROUP_CONCAT cuts a long list in the middle of a name
+	var domains []string
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id='" + j.userID + "';") {
+		if r[0] != "" {
+			domains = append(domains, r[0])
+		}
 	}
 
-	// 2. tokens and passkeys first and on their own, the tables may not exist yet and that must not stop the delete
+	// tokens and passkeys first and on their own, the tables may not exist yet and that must not stop the delete
 	for _, t := range []string{"mcp_tokens", "user_passkeys"} {
 		db.Cmd("DELETE FROM " + t + " WHERE user_id='" + j.userID + "';").NoErr().Run()
 	}
-	sql := ""
-	if ids != "" {
-		sql += "DELETE FROM sites WHERE domain_id IN (" + ids + "); "
-	}
-	sql += "DELETE FROM domains WHERE user_id='" + j.userID + "'; "
-	sql += "DELETE FROM users WHERE id='" + j.userID + "';"
-	db.Cmd(sql).Run()
+	j.endSessions()
 
-	// 3. terminate redis sessions
-	redis.DropUserSessions(j.userID)
-	grant.RevokeLogins(j.username)
-	redis.DropUserCache(j.userID, j.username)
-	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
-	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")
-
-	// 4. delete domain files, emails and reload Caddy
+	// delete domain files, emails and reload Caddy
 	os.RemoveAll("/var/log/caddy/stats/" + j.username) // goaccess reports
-	if urls == "" {
+	if len(domains) == 0 {
 		return
 	}
 	storage, _ := conf.Raw(conf.AdminINI, "email_storage_location")
 	storage = text.Xargs(storage)
 	var paths []string
-	waflog.Purge(strings.Split(urls, ",")...)
-	for _, d := range strings.Split(urls, ",") {
+	waflog.Purge(domains...)
+	for _, d := range domains {
+		domainlock.Forget(d)
 		if strings.HasPrefix(storage, "/") && storage != "user_dir" {
 			paths = append(paths, storage+"/"+d)
 		}
@@ -224,8 +213,9 @@ func (j *delJob) deleteFromDB() {
 			"/etc/bind/zones/"+d+".zone",
 		)
 		named := "/etc/bind/named.conf.local"
+		unlock := conf.Lock(named)
 		if strings.Contains(conf.Read(named), `zone "`+d+`"`) {
-			start, err1 := regexp.Compile(`zone "` + d + `" IN {`)
+			start, err1 := regexp.Compile(`zone "` + regexp.QuoteMeta(d) + `" IN {`)
 			end := regexp.MustCompile(`};`)
 			if err1 == nil {
 				in := false
@@ -250,23 +240,42 @@ func (j *delJob) deleteFromDB() {
 				conf.WriteFileKeep(named, out, false)
 			}
 		}
+		unlock()
 	}
 	for _, p := range paths {
 		os.RemoveAll(p)
 	}
 	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
 	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
-	domlog.Remove(strings.Split(urls, ",")...)
-	for _, d := range strings.Split(urls, ",") {
+	domlog.Remove(domains...)
+	for _, d := range domains {
 		mail.RemoveDKIM(d)
 	}
 	// same for custom certs, a reload that read the old config fails without them
-	for _, d := range strings.Split(urls, ",") {
-		if d != "" {
-			os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
-		}
+	for _, d := range domains {
+		os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
 	}
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Background()
+}
+
+func (j *delJob) endSessions() {
+	redis.DropUserSessions(j.userID)
+	grant.RevokeLogins(j.username)
+	redis.DropUserCache(j.userID, j.username)
+	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
+	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")
+}
+
+// deleteRows is the last step, until then an interrupted delete can be started again. One transaction, a half deleted account has no way back
+func (j *delJob) deleteRows() error {
+	id := j.userID
+	err := db.Cmd("START TRANSACTION; " +
+		"DELETE FROM sites WHERE domain_id IN (SELECT domain_id FROM domains WHERE user_id='" + id + "'); " +
+		"DELETE FROM domains WHERE user_id='" + id + "'; " +
+		"DELETE FROM users WHERE id='" + id + "'; COMMIT;").Run()
+	// again, whoever had the panel open could have filled them meanwhile
+	j.endSessions()
+	return err
 }
 
 // field2 is `read -r _ x _`, the second whitespace separated word
@@ -299,8 +308,23 @@ func sortUniq(in []string) []string {
 	return out
 }
 
+// notForeign drops addresses whose domain another account has now, the saved lists can be older than that
+func notForeign(addresses []string, foreign map[string]bool) []string {
+	return slices.DeleteFunc(addresses, func(a string) bool {
+		return foreign[strings.ToLower(a[strings.LastIndex(a, "@")+1:])]
+	})
+}
+
 func (j *delJob) deleteEmails() {
 	core := conf.UsersDir + "/" + j.username
+	foreign := map[string]bool{}
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id <> '" + j.userID + "'") {
+		foreign[strings.ToLower(r[0])] = true
+	}
+	// forwarding a suspension turned off comes back first, or the alias would return after it's deleted
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id = '" + j.userID + "'") {
+		domainlock.Forget(r[0])
+	}
 	var domains, emails []string
 	if conf.IsFile(core + "/emails.yml") {
 		for _, l := range conf.Lines(core + "/emails.yml") {
@@ -344,6 +368,7 @@ func (j *delJob) deleteEmails() {
 		}
 	}
 
+	emails = notForeign(emails, foreign)
 	// not backgrounded, a detached del got lost and left the mailboxes behind
 	if len(emails) > 0 {
 		sh.Opencli(append([]string{"email-setup", "email", "del", "-y"}, emails...)...).Quiet().Run()
@@ -364,11 +389,11 @@ func (j *delJob) deleteEmails() {
 				}
 			}
 		}
-		if len(aliases) > 0 {
+		if aliases = notForeign(aliases, foreign); len(aliases) > 0 {
 			sh.Opencli(append([]string{"email-setup", "alias", "del"}, aliases...)...).Quiet().Background()
 		}
 	}
-	domains = sortUniq(domains)
+	domains = notForeign(sortUniq(domains), foreign)
 
 	// regex aliases (default email address / catch-all)
 	regexFile := "/usr/local/mail/openmail/docker-data/dms/config/postfix-regex.cf"
@@ -411,6 +436,7 @@ func (j *delJob) deleteEmails() {
 func (j *delJob) deleteFTP() {
 	dir := "/etc/openpanel/ftp/users/" + j.context
 	if conf.IsDir(dir) {
+		ftplock.Set(j.context, true) // ends open connections
 		if conf.IsFile(dir + "/users.list") {
 			for _, l := range conf.Lines(dir + "/users.list") {
 				u, _, _ := strings.Cut(l, "|")
@@ -421,6 +447,7 @@ func (j *delJob) deleteFTP() {
 			}
 		}
 		os.RemoveAll(dir)
+		sh.Opencli("ftp-users").Quiet().Run()
 	}
 	if sh.C("podman", "exec", "openadmin_ftp", "getent", "group", j.context).Quiet().OK() {
 		sh.C("podman", "exec", "openadmin_ftp", "delgroup", j.context).Quiet().Run()

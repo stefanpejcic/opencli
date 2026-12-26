@@ -33,10 +33,14 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
+	"opencli/internal/ftplock"
+	"opencli/internal/mailforward"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
@@ -77,6 +81,21 @@ func unsuspend(args []string) int {
 	u.renameInDB()
 	u.unsuspendDomains()
 	u.startContainers()
+	if n, err := ftplock.Set(u.context, false); err != nil {
+		cli.Errf("WARNING: FTP accounts of '%s' could not be unlocked: %v", u.username, err)
+	} else if n > 0 && u.debug {
+		fmt.Printf("Unlocked %d FTP account(s)\n", n)
+	}
+	// a live transfer forwards the mailboxes to the other server
+	domains := domainsOf(u.context)
+	if n, err := mailforward.Off(domains); err != nil {
+		cli.Errf("WARNING: mailboxes of '%s' could still open on the other server: %v", u.username, err)
+	} else if n > 0 && u.debug {
+		fmt.Printf("%d mailbox(es) open on this server again\n", n)
+	}
+	if err := domainlock.SetAccountMail(domains, false); err != nil {
+		cli.Errf("WARNING: email of '%s' could not be unlocked: %v", u.username, err)
+	}
 	return 0
 }
 
@@ -139,8 +158,9 @@ func (u *unsuspendCtx) startContainers() {
 		return
 	}
 	lines := strings.Split(string(data), "\n")
+	off := domainlock.Stopped(u.context) // of websites that stay suspended
 	for _, c := range lines {
-		if c == "" {
+		if c == "" || slices.Contains(off, c) {
 			continue
 		}
 		if podman.User(u.context, "inspect", c).Quiet().OK() {

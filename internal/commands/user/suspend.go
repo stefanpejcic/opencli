@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/user/suspend.go
-// Description: Suspend user: stop all containers and suspend domains.
-// Usage: opencli user-suspend <USERNAME> [-y] [--debug]
+// Description: Suspend user: stop all containers, suspend domains and lock FTP accounts.
+// Usage: opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
 // Last Modified: 27.12.2026
@@ -38,19 +38,22 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/domainlock"
+	"opencli/internal/ftplock"
 	"opencli/internal/grant"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
-	"opencli/internal/suspended"
+	"opencli/internal/suspendedsite"
+	"opencli/internal/tenantfs"
 )
 
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "user-suspend",
-		Desc:  "Suspend user: stop all containers and suspend domains.",
-		Usage: "opencli user-suspend <USERNAME> [-y] [--debug]",
+		Desc:  "Suspend user: stop all containers, suspend domains and lock FTP accounts.",
+		Usage: "opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]",
 		Run:   suspend,
 	})
 }
@@ -66,8 +69,10 @@ var suspendMarked = rx.New(`^# suspended_by:|suspended_domain\.html`)
 type suspendCtx struct {
 	username string
 	debug    bool
-	userID   string
-	context  string
+	// user-transfer points the domains at the other server itself
+	keepVhosts bool
+	userID     string
+	context    string
 }
 
 func suspend(args []string) int {
@@ -83,6 +88,8 @@ func suspend(args []string) int {
 			s.debug = true
 		case "-y":
 			skip = true
+		case "--keep-vhosts":
+			s.keepVhosts = true
 		default:
 			fmt.Println("Unknown option: " + a)
 			return 1
@@ -100,7 +107,14 @@ func suspend(args []string) int {
 	db.Require()
 
 	s.getContext()
-	s.suspendDomains()
+	if !s.keepVhosts {
+		s.suspendDomains()
+	}
+	s.lockFTP()
+	// after a live transfer mail programs still come here
+	if !s.keepVhosts {
+		s.lockMail()
+	}
 	s.stopContainers()
 	s.renameInDB()
 	return 0
@@ -151,7 +165,7 @@ func (s *suspendCtx) suspendDomains() {
 		out := ""
 		if err == nil {
 			original, _ := os.ReadFile(dest)
-			out = suspended.Render(string(tpl), d, string(original))
+			out = suspendedsite.Render(string(tpl), d, string(original))
 		}
 		os.WriteFile(src, []byte(out), 0o644)
 	}
@@ -176,7 +190,34 @@ func suspendFileMarked(p string) bool {
 	return false
 }
 
+// lockFTP is needed since the FTP server is shared, it keeps running and would still take uploads
+func (s *suspendCtx) lockFTP() {
+	n, err := ftplock.Set(s.context, true)
+	if err != nil {
+		cli.Errf("WARNING: FTP accounts of '%s' could not be locked: %v", s.username, err)
+	} else if n > 0 && s.debug {
+		fmt.Printf("Locked %d FTP account(s)\n", n)
+	}
+}
+
+// lockMail is needed since the mailserver is shared too, new email still arrives
+func (s *suspendCtx) lockMail() {
+	if err := domainlock.SetAccountMail(domainsOf(s.context), true); err != nil {
+		cli.Errf("WARNING: email of '%s' could not be locked: %v", s.username, err)
+	}
+}
+
+// domainsOf are the domains of an account, whatever it's called while it's suspended
+func domainsOf(context string) []string {
+	var out []string
+	for _, r := range db.Rows("SELECT d.domain_url FROM domains d JOIN users u ON u.id = d.user_id WHERE u.server = '" + db.Escape(context) + "'") {
+		out = append(out, r[0])
+	}
+	return out
+}
+
 func (s *suspendCtx) stopContainers() {
+	// the home is the account's, a link there must not send root elsewhere
 	namesFile := "/home/" + s.context + "/stopped_containers_on_suspend.txt"
 	jobs := runtime.NumCPU() * 2
 	if s.debug {
@@ -187,10 +228,10 @@ func (s *suspendCtx) stopContainers() {
 		if s.debug {
 			fmt.Println("No running containers for " + s.username)
 		}
-		os.WriteFile(namesFile, nil, 0o644)
+		tenantfs.Write("/home/"+s.context, namesFile, 0o644, nil)
 		return
 	}
-	os.WriteFile(namesFile, []byte(running+"\n"), 0o644)
+	tenantfs.Write("/home/"+s.context, namesFile, 0o644, []byte(running+"\n"))
 	if s.debug {
 		fmt.Println("Saved stopped containers to " + namesFile)
 	}

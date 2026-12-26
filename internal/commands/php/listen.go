@@ -44,6 +44,7 @@ import (
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
+	"strconv"
 )
 
 func init() {
@@ -231,10 +232,16 @@ parse:
 	}
 	fmt.Println("- docker-compose.yml: " + result)
 	sockets := "/home/" + context + "/sockets"
-	os.MkdirAll(sockets+"/php", 0o755)
-	os.Chown(sockets, uid, uid)
-	os.Chown(sockets+"/php", uid, uid)
-	os.Chmod(sockets+"/php", 0o755)
+	// the account owns its home, a link there must not lead root elsewhere
+	home := "/home/" + context
+	owner := strconv.Itoa(uid) + ":" + strconv.Itoa(uid)
+	tenantfs.Mkdir(home, sockets+"/php")
+	tenantfs.Chown(home, sockets, owner)
+	tenantfs.Chown(home, sockets+"/php", owner)
+	if r, err := tenantfs.OpenDir(home, sockets+"/php"); err == nil {
+		r.Chmod(".", 0o755)
+		r.Close()
+	}
 
 	listenValue := "socket"
 	if target == "port" {
@@ -290,7 +297,7 @@ parse:
 				phplisten.CaddyConfProxy(cf)
 			}
 			vf := vhostDir + "/" + domain + ".conf"
-			if !conf.IsFile(vf) {
+			if !conf.IsFile(vf) && !conf.IsFile(vf+".suspended") {
 				tpl := "/etc/openpanel/nginx/vhosts/1.1/docker_" + webServer + "_domain.conf"
 				b, err := os.ReadFile(tpl)
 				if err != nil {
@@ -304,12 +311,14 @@ parse:
 	}
 
 	files, _ := filepath.Glob(vhostDir + "/*.conf")
+	off, _ := filepath.Glob(vhostDir + "/*.conf.suspended") // of suspended websites
+	files = append(files, off...)
 	for _, f := range files {
 		base := filepath.Base(f)
 		if strings.HasPrefix(base, ".") || !conf.IsFile(f) {
 			continue
 		}
-		name := strings.TrimSuffix(base, ".conf")
+		name := strings.TrimSuffix(strings.TrimSuffix(base, ".suspended"), ".conf")
 		// read first and never write an empty result, a failed read must not wipe the vhost
 		b, err := tenantfs.Read(wsVolume, f)
 		vhost := strings.TrimRight(string(b), "\n")

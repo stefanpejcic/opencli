@@ -168,7 +168,7 @@ func (c *cpCtx) updateResource(typ, value string) {
 		if cpIsZero(value) {
 			_, high, max := podman.UnlimitedSliceCeiling()
 			ramMB = max
-			tasks := podman.TasksMax(max/1024, c.username)
+			tasks := podman.TasksMax(max/1024, c.context)
 			c.setProp(fmt.Sprintf("MemoryHigh=%dM", high), fmt.Sprintf("MemoryMax=%dM", max))
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
 			fmt.Printf("[✔] Unlimited RAM, safety ceiling set to %dMB (throttled) / %dMB (max), %d tasks.\n", high, max, tasks)
@@ -182,9 +182,9 @@ func (c *cpCtx) updateResource(typ, value string) {
 			}
 			c.setProp("MemoryHigh=infinity", "MemoryMax="+value)
 			n, _ := strconv.Atoi(ramGB)
-			tasks := podman.TasksMax(n, c.username)
+			tasks := podman.TasksMax(n, c.context)
 			c.setProp(fmt.Sprintf("TasksMax=%d", tasks))
-			fmt.Printf("[✔] Tasks ceiling set to %d (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, c.username)
+			fmt.Printf("[✔] Tasks ceiling set to %d (derived from RAM; /home/%s/TasksMax overrides).\n", tasks, c.context)
 		}
 		// no disk swap even on unlimited plans, with zswap the cold pages get compressed in RAM instead
 		c.setProp(podman.SwapProps(ramMB)...)
@@ -197,7 +197,7 @@ func (c *cpCtx) updateDiskInodes() {
 		fmt.Printf("Changing disk limit from: %s (%d blocks), inodes: %s\n", c.newDisk, c.diskBlocks, c.newInodes)
 	}
 	blocks := strconv.Itoa(c.diskBlocks)
-	if _, err := diskquota.Set(c.username, blocks, c.newInodes); err == nil {
+	if _, err := diskquota.Set(c.context, blocks, c.newInodes); err == nil {
 		fmt.Printf("[✔] Disk limit (%s) and inodes (%s) applied successfully.\n", c.newDisk, c.newInodes)
 	} else {
 		c.failures++
@@ -232,6 +232,7 @@ func changePlan(args []string) int {
 	c := &cpCtx{username: args[0], newPlanName: args[1], debug: cli.HasFlag(args, "--debug")}
 	db.Require()
 
+	c.username = db.StoredName(c.username)
 	row, _ := db.Cmd("SELECT u.plan_id, p.name, u.server, u.id, p.disk_limit, IFNULL(u.owner, '')\n        FROM users u\n        JOIN plans p ON p.id = u.plan_id\n        WHERE u.username = '"+db.Escape(c.username)+"'\n        LIMIT 1", "-N", "-B").Out()
 	f := strings.FieldsFunc(strings.SplitN(row, "\n", 2)[0], func(r rune) bool { return r == '\t' })
 	get := func(i int) string {
@@ -289,7 +290,7 @@ func changePlan(args []string) int {
 	if c.debug {
 		fmt.Printf("Changing plan for user from '%s' to '%s'\n", c.curPlanName, c.newPlanName)
 	}
-	if db.Cmd("UPDATE users SET plan_id = "+c.newPlanID+" WHERE username = '"+db.Escape(c.username)+"';", "-N", "-B").Run() == nil {
+	if db.Cmd("UPDATE users SET plan_id = "+c.newPlanID+" WHERE username = '"+db.Escape(dbUsername)+"';", "-N", "-B").Run() == nil {
 		if c.failures > 0 {
 			fmt.Printf("Plan changed successfully for user %s from %s to %s — (%d warnings)\n", c.username, c.curPlanName, c.newPlanName, c.failures)
 		} else {
@@ -298,6 +299,7 @@ func changePlan(args []string) int {
 	} else {
 		fmt.Println("Error: Could not update plan_id in database — is MariaDB running?")
 	}
+	sh.Opencli("email-ratelimit", "--username="+c.username).Quiet().Background()
 	// a plan change only affects the user's plan/feature-set lookups
 	redis.DropUserCache(c.userID, dbUsername)
 	return 0

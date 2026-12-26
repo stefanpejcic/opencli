@@ -49,6 +49,7 @@ import (
 	"opencli/internal/broker"
 	"opencli/internal/cli"
 	"opencli/internal/commands/email"
+	"opencli/internal/dnssec"
 )
 
 func init() {
@@ -113,6 +114,11 @@ func run(args []string) int {
 	case "dns-check":
 		return podman(os.Stdin, "exec", "-i", "openpanel_dns", "sh", "-c", checkZone, "sh", args[1])
 	case "dns-reload":
+		if dnssec.Enabled(args[1]) {
+			if _, err := dnssec.Refresh(args[1]); err != nil {
+				fmt.Fprintln(os.Stderr, "panel-svc: the zone could not be signed again: "+err.Error())
+			}
+		}
 		return podman(nil, "exec", "openpanel_dns", "rndc", "reload", args[1])
 	case "mail-dkim":
 		// cat exits 1 for a missing file, podman's own failures are 125-127

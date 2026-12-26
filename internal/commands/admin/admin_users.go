@@ -98,7 +98,7 @@ func communityExit(msg string) {
 	cli.Exit(1)
 }
 
-func newUser(username, password, flag, planArg string) {
+func newUser(username, password, flag, planArg string) bool {
 	plan := ""
 	if p, ok := strings.CutPrefix(planArg, "--plan="); ok {
 		plan = p
@@ -144,7 +144,7 @@ func newUser(username, password, flag, planArg string) {
 	create := "CREATE TABLE IF NOT EXISTS user (id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'user', is_active BOOLEAN DEFAULT 1 NOT NULL, totp_secret TEXT, totp_enabled BOOLEAN DEFAULT 0 NOT NULL);"
 	if out, err := sh.C("sqlite3", dbFile, create, insert).Combined(); err != nil {
 		fmt.Println("User not created: " + out)
-		return
+		return false
 	}
 	switch flag {
 	case "--reseller":
@@ -161,6 +161,7 @@ func newUser(username, password, flag, planArg string) {
 		fmt.Printf("Admin User '%s' created.\n", username)
 		sentinel("admin_create", "Administrator created", "Administrator account '"+username+"' has been created.")
 	}
+	return true
 }
 
 func toNum(v any) (json.Number, bool) {
@@ -242,6 +243,8 @@ func updateReseller(args []string) bool {
 		return false
 	}
 	file := reseller.LimitsFile(username)
+	unlock := conf.Lock(file)
+	defer unlock()
 
 	own := ""
 	if allowed != "" {
@@ -352,6 +355,7 @@ func updateReseller(args []string) bool {
 	}
 	os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644)
 	os.Rename(file+".tmp", file)
+	unlock()
 	fmt.Printf("Reseller %s updated successfully.\n", username)
 	if logoSet {
 		// pushes RESELLER_LOGO_URL into each owned user's .env since their containers can't reach the resellers dir directly
@@ -373,18 +377,21 @@ func updateReseller(args []string) bool {
 	return true
 }
 
-func rename(oldName, newName string) {
+// featuresDir has a folder with the feature sets of each reseller
+const featuresDir = "/etc/openpanel/openpanel/features/"
+
+func rename(oldName, newName string) bool {
 	eo, en := esc(oldName), esc(newName)
 	exists := text.Atoi(sq("SELECT COUNT(*) FROM user WHERE username='" + eo + "';"))
 	role := sq("SELECT role FROM user WHERE username='" + eo + "';")
 	taken := text.Atoi(sq("SELECT COUNT(*) FROM user WHERE username='" + en + "';"))
 	if exists <= 0 {
 		fmt.Println(red + "Error" + reset + ": User '" + oldName + "' not found.")
-		return
+		return false
 	}
 	if taken > 0 {
 		fmt.Println(red + "Error" + reset + ": Username '" + newName + "' already taken.")
-		return
+		return false
 	}
 	sq("UPDATE user SET username='" + en + "' WHERE username='" + eo + "';")
 	fmt.Printf("User '%s' renamed to '%s'.\n", oldName, newName)
@@ -399,6 +406,7 @@ func rename(oldName, newName string) {
 	}
 	if role == "reseller" {
 		os.Rename("/etc/openpanel/features/"+oldName, "/etc/openpanel/features/"+newName)
+		os.Rename(featuresDir+oldName, featuresDir+newName)
 		os.Rename(reseller.Dir+"/"+oldName+".json", reseller.Dir+"/"+newName+".json")
 		db.Require()
 		db.Cmd("UPDATE users SET owner='" + db.Escape(newName) + "' WHERE owner='" + db.Escape(oldName) + "';").Quiet().Run()
@@ -406,19 +414,20 @@ func rename(oldName, newName string) {
 	} else {
 		sentinel("admin_rename", "Administrator renamed", "Administrator account '"+oldName+"' has been renamed to '"+newName+"'.")
 	}
+	return true
 }
 
 func writeKeep(path, content string) {
 	conf.SedFile(path, func([]string) []string { return strings.Split(strings.TrimSuffix(content, "\n"), "\n") })
 }
 
-func updatePassword(username, password string) {
+func updatePassword(username, password string) bool {
 	e := esc(username)
 	exists := text.Atoi(sq("SELECT COUNT(*) FROM user WHERE username='" + e + "';"))
 	pwHash := hash(password)
 	if exists <= 0 {
 		fmt.Println(red + "Error" + reset + ": User '" + username + "' not found.")
-		return
+		return false
 	}
 	sq("UPDATE user SET password_hash='" + esc(pwHash) + "' WHERE username='" + e + "';")
 	sentinel("admin_password", "Administrator password changed", "Administrator account '"+username+"' has password changed.")
@@ -426,19 +435,20 @@ func updatePassword(username, password string) {
 	fmt.Printf("Password for user '%s' changed.\n\n%s\n", username, bar)
 	status()
 	fmt.Printf("\n- username: %s\n- password: %s\n\n%s\n", username, password, bar)
+	return true
 }
 
-func manageUser(action, username string) {
+func manageUser(action, username string) bool {
 	e := esc(username)
 	if !strings.Contains(sq("SELECT 1 FROM user WHERE username='"+e+"';"), "1") {
 		fmt.Println(red + "Error" + reset + ": User '" + username + "' does not exist.")
-		return
+		return false
 	}
 	active, label, sa, title := "1", "unsuspended", "admin_unsuspend", "Administrator unsuspended"
 	if action == "suspend" {
 		if strings.Contains(sq("SELECT 1 FROM user WHERE username='"+e+"' AND role='admin';"), "1") {
 			fmt.Println(red + "Error" + reset + ": Cannot suspend user '" + username + "' with 'admin' role.")
-			return
+			return false
 		}
 		active, label, sa, title = "0", "suspended", "admin_suspend", "Administrator suspended"
 	}
@@ -446,31 +456,28 @@ func manageUser(action, username string) {
 	fmt.Printf("User '%s' %s successfully.\n", username, label)
 	sentinel(sa, title, "Administrator account '"+username+"' has been "+label+".")
 	if !strings.Contains(sq("SELECT 1 FROM user WHERE username='"+e+"' AND role='reseller';"), "1") {
-		return
+		return true
 	}
 	if action == "suspend" {
 		suspendOwned(username)
 	} else {
 		unsuspendOwned(username)
 	}
+	return true
 }
 
 func setList(file, key string, vals []string, dropEmpty bool) {
-	o, err := reseller.Load(file)
-	if err != nil {
-		return
-	}
 	arr := []any{}
 	for _, v := range vals {
 		arr = append(arr, v)
 	}
-	if dropEmpty && len(arr) == 0 {
-		o.Delete(key)
-	} else {
-		o.Set(key, arr)
-	}
-	os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644)
-	os.Rename(file+".tmp", file)
+	reseller.Update(file, func(o *ojson.Object) {
+		if dropEmpty && len(arr) == 0 {
+			o.Delete(key)
+		} else {
+			o.Set(key, arr)
+		}
+	})
 }
 
 func listOf(file, key string) []string {
@@ -594,7 +601,10 @@ func deleteUser(username, withUsers string) bool {
 	}
 	os.Remove(reseller.Dir + "/" + username + ".json")
 	// todo: also delete plans assigned only to this user
-	os.RemoveAll("/etc/openpanel/features/" + username)
+	if nameRe.MatchString(username) {
+		os.RemoveAll("/etc/openpanel/features/" + username)
+		os.RemoveAll(featuresDir + username)
+	}
 	// sqlite gives this id to the next admin, who must not get these passkeys or settings
 	sq("DELETE FROM webauthn_credential WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")
 	sq("DELETE FROM user_pref WHERE user_id IN (SELECT id FROM user WHERE username='" + e + "');")

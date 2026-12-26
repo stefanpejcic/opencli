@@ -30,16 +30,15 @@
 package domainsadd
 
 import (
-	"crypto/rand"
-	"crypto/sha1"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	signer "opencli/internal/dnssec"
 	"opencli/internal/sh"
 )
 
@@ -59,17 +58,9 @@ func dnssecFail(msg string) {
 	cli.Exit(1)
 }
 
-// the salt is the first 16 hex chars of sha1 over 1000 random bytes
-func dnssecSalt() string {
-	b := make([]byte, 1000)
-	rand.Read(b)
-	return fmt.Sprintf("%x", sha1.Sum(b))[:16]
-}
-
-func dnssecSign(zone, zoneFile string) {
-	script := "cd " + dnssecZoneDir + " && dnssec-signzone -A -3 " + dnssecSalt() + " -N INCREMENT -P -o " + zone + " -t " + zoneFile + " >/dev/null 2>&1"
-	if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", script).Run() != nil {
-		dnssecFail("Failed to sign the zone file")
+func dnssecSign(zone string) {
+	if err := signer.Sign(zone); err != nil {
+		dnssecFail("Failed to sign the zone file: " + err.Error())
 	}
 }
 
@@ -87,11 +78,11 @@ func dnssec(args []string) int {
 	}
 	switch cli.Arg(args, 1) {
 	case "--update":
-		dnssecSign(zone, zoneFile)
+		dnssecSign(zone)
 		dnssecReload(zone)
 		fmt.Println("Zone " + zone + " has been re-signed and DNS service reloaded.")
 	case "--check":
-		b, err := os.ReadFile("dsset-" + zone + ".")
+		b, err := os.ReadFile(filepath.Join(dnssecZoneDir, "dsset-"+zone+"."))
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "cat: dsset-%s.: No such file or directory\n", zone)
 			dnssecFail("Domain " + zone + " has no DNSSEC enabled.")
@@ -111,42 +102,41 @@ func dnssecSetup(zone, zoneFile string) {
 		dnssecFail("Failed to change directory to " + dnssecZoneDir)
 	}
 	exec := func(script, errMsg string) {
-		if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", script).Run() != nil {
+		if sh.C("podman", "exec", "openpanel_dns", "bash", "-c", "cd "+dnssecZoneDir+" && "+script).Run() != nil {
 			dnssecFail(errMsg)
 		}
 	}
-	// generate key pairs
-	exec("dnssec-keygen -a NSEC3RSASHA1 -b 2048 -n ZONE "+zone+" >/dev/null 2>&1", "Failed to generate 2048-bit key")
-	exec("dnssec-keygen -a NSEC3RSASHA1 -b 4096 -n ZONE "+zone+" >/dev/null 2>&1", "Failed to generate 4096-bit key")
+	// new keys would need a new DS record at the registrar, an enabled zone keeps the ones it has
+	if signer.Enabled(zone) {
+		dnssecSign(zone)
+		dnssecReload(zone)
+		dnssecShowDS(zone)
+		return
+	}
+	keys, err := signer.NewKeys(zone)
+	if err != nil {
+		dnssecFail("Failed to generate keys: " + err.Error())
+	}
 	// allow bind group to read the keys
 	exec("chgrp bind K"+zone+".* >/dev/null 2>&1", "Failed to change group of key files")
 	exec("chmod g=r,o= K"+zone+".* >/dev/null 2>&1", "Failed to set permissions on key files")
 
 	// include keys to the zone file
-	pre := "K" + zone + "."
-	var keys []string
-	ents, _ := os.ReadDir(".")
-	for _, e := range ents {
-		n := e.Name()
-		if strings.HasPrefix(n, pre) && strings.HasSuffix(n, ".key") && len(n) >= len(pre)+len(".key") {
-			keys = append(keys, n)
-		}
-	}
-	sort.Strings(keys)
-	if len(keys) == 0 {
-		keys = []string{"K" + zone + ".*.key"}
-	}
 	for _, k := range keys {
-		appendFile(zoneFile, "$INCLUDE "+k+"\n")
+		appendFile(zoneFile, "$INCLUDE "+k+".key\n")
 	}
 
-	dnssecSign(zone, zoneFile)
+	dnssecSign(zone)
 
 	// point named.conf at the signed zone file instead
 	if !dnssecPointSigned(zone) {
 		dnssecFail("Failed to update the config file")
 	}
 	dnssecReload(zone)
+	dnssecShowDS(zone)
+}
+
+func dnssecShowDS(zone string) {
 	b, err := os.ReadFile("dsset-" + zone + ".")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cat: dsset-%s.: No such file or directory\n", zone)
@@ -158,6 +148,7 @@ func dnssecSetup(zone, zoneFile string) {
 // points the zone at its .signed file in named.conf.local
 func dnssecPointSigned(zone string) bool {
 	path := addNamedConfLocal
+	defer conf.Lock(path)()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return false

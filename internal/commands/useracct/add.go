@@ -40,6 +40,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -80,6 +82,8 @@ const (
 	addAutostartFile = "/etc/openpanel/docker/compose/2.0/autostart.services"
 )
 
+var addContactRe = rx.New(`^[^-[:space:][:cntrl:]'"\\<>` + "`" + `][^[:space:][:cntrl:]'"\\<>` + "`" + `]*$`)
+
 var addEmailRe = rx.New(`^[a-zA-Z0-9._%+\\\-]+@[a-zA-Z0-9.\\\-]+\.[a-zA-Z]{2,}$`)
 
 type addJob struct {
@@ -94,6 +98,7 @@ type addJob struct {
 	sharedStore            string
 	bg                     sync.WaitGroup
 	openpanelDone          chan struct{}
+	unlockReseller         func()
 }
 
 func addUsage() {
@@ -129,9 +134,6 @@ func add(args []string) int {
 		sentinel: true,
 	}
 
-	// the lock file goes away on every exit after this point
-	defer os.Remove(addLockFile)
-
 	j.readConfig()
 	for _, a := range args[4:] {
 		switch {
@@ -160,6 +162,7 @@ func add(args []string) int {
 	j.sharedStore = podman.SharedImageStore()
 	os.Setenv("SHARED_STORE", j.sharedStore)
 
+	// the file stays, removing it would let the next command lock a new one while this one still works
 	lock, err := os.OpenFile(addLockFile, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err == nil {
 		defer lock.Close()
@@ -173,8 +176,9 @@ func add(args []string) int {
 	defer j.bg.Wait()
 
 	// 1. validate data and fetch plan info
-	j.validateCreation()
 	j.validateUsername()
+	j.validateEmail()
+	j.validateCreation()
 	j.validatePasswordInLists()
 	// checked again before useradd, later would leave a half made system user behind
 	if j.password != "generate" {
@@ -184,6 +188,10 @@ func add(args []string) int {
 	j.checkResellerLimits()
 
 	// 2. create system user
+	if _, err := user.Lookup(j.username); err == nil {
+		addDie("System user '" + j.username + "' exists on this server but not in the panel. If it was left by an interrupted command, remove it with: userdel -r " + j.username)
+	}
+	saved := j.cleanupOnSignal()
 	j.createLinuxUser()
 	j.ensureSubIDs()
 
@@ -238,6 +246,10 @@ func add(args []string) int {
 	// 8. save and notify
 	j.waitForPanelDB()
 	j.saveToDatabase()
+	saved()
+	if j.unlockReseller != nil {
+		j.unlockReseller()
+	}
 
 	// needs to run AFTER saving user to database
 	sh.Opencli("plan-apply", j.planID, j.username).Quiet().Run()
@@ -275,11 +287,8 @@ func addDie(msg string) {
 	cli.Exit(1)
 }
 
-// addEscape doubles single quotes
+// addEscape is for sqlite, a backslash means nothing there; MariaDB values need db.Escape
 func addEscape(s string) string { return strings.ReplaceAll(s, "'", "''") }
-
-// addBackslashQuotes is the ${var//\'/\\\'} that ran on top of escape()
-func addBackslashQuotes(s string) string { return strings.ReplaceAll(s, "'", `\'`) }
 
 func addQuery(q string) (string, error) { return db.Cmd(q, "-sN").Out() }
 
@@ -315,8 +324,12 @@ func (j *addJob) validateCreation() {
 	} else if j.reseller == "" {
 		j.log("Enterprise edition: unlimited users")
 	}
-	esc := addEscape(j.username)
-	result, _ := addQuery("SELECT COUNT(*), SUM(username='" + esc + "' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '" + esc + "')) FROM users")
+	esc := db.Escape(j.username)
+	result, err := addQuery("SELECT COUNT(*), SUM(username='" + esc + "' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '" + esc + "')) FROM users")
+	if err != nil {
+		// without it the limits and the name can't be checked, and the account would be undone at the end anyway
+		addDie("The panel database is not available.")
+	}
 	f := strings.Fields(text.FirstLine(result))
 	count, taken := 0, 0
 	if len(f) > 0 {
@@ -355,6 +368,13 @@ func (j *addJob) validateUsername() {
 	}
 }
 
+// the page sends the username when no email was entered
+func (j *addJob) validateEmail() {
+	if !addContactRe.MatchString(j.email) {
+		addDie("Invalid email address.")
+	}
+}
+
 func (j *addJob) validatePasswordInLists() {
 	// generated passwords are random, no point checking the literal word
 	if j.password == "generate" {
@@ -366,7 +386,7 @@ func (j *addJob) validatePasswordInLists() {
 
 func (j *addJob) loadPlan() {
 	j.log("Looking up plan '%s'", j.planName)
-	j.planID, _ = addQuery("SELECT id FROM plans WHERE name = '" + addBackslashQuotes(addEscape(j.planName)) + "'")
+	j.planID, _ = addQuery("SELECT id FROM plans WHERE name = '" + db.Escape(j.planName) + "'")
 	if j.planID == "" {
 		addDie("Plan '" + j.planName + "' not found.")
 	}
@@ -380,8 +400,13 @@ func (j *addJob) checkResellerLimits() {
 	if text.Atoi(exists) < 1 {
 		addDie("User '" + j.reseller + "' is not a reseller or is not allowed to create users.")
 	}
+	unlock, ok := conf.TryLock(reseller.AccountsLock(j.reseller))
+	if !ok {
+		addDie("Another account of reseller '" + j.reseller + "' is being restored, try again when it's done.")
+	}
+	j.unlockReseller = unlock
 	limits := reseller.LimitsFile(j.reseller)
-	current, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + addBackslashQuotes(addEscape(j.reseller)) + "'")
+	current, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(j.reseller) + "'")
 	if current == "" {
 		current = "0"
 	}
@@ -602,6 +627,24 @@ func (j *addJob) testPodman() {
 		addDie("podman-compose is not working for '" + j.username + "': " + out)
 	}
 	j.log("podman-compose is working against '%s's rootless podman.", j.username)
+}
+
+// cleanupOnSignal removes the half made account when the command is stopped, until saved is called
+func (j *addJob) cleanupOnSignal() (saved func()) {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	// nohup ignores it, asking for it would undo that
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(stop, syscall.SIGHUP)
+	}
+	go func() {
+		if s, ok := <-stop; ok {
+			fmt.Fprintf(os.Stderr, "[✘] Stopped (%s), removing what was made for '%s'.\n", s, j.username)
+			j.hardCleanup()
+			os.Exit(1)
+		}
+	}()
+	return func() { signal.Stop(stop); close(stop) }
 }
 
 func (j *addJob) hardCleanup() {
@@ -908,15 +951,20 @@ func (j *addJob) copySkeleton() {
 	cpR("/etc/openpanel/skeleton/", conf.UsersDir+"/"+j.username+"/")
 }
 
+func (j *addJob) insertSQL() string {
+	cols, vals := "username, password, email, plan_id, server", []string{j.username, j.hashed, j.email, j.planID, j.username}
+	if j.reseller != "" {
+		cols, vals = cols+", owner", append(vals, j.reseller)
+	}
+	for i, v := range vals {
+		vals[i] = "'" + db.Escape(v) + "'"
+	}
+	return "INSERT INTO users (" + cols + ") VALUES (" + strings.Join(vals, ", ") + ");"
+}
+
 func (j *addJob) saveToDatabase() {
 	j.log("Saving user '%s' to database", j.username)
-	hash := addEscape(j.hashed)
-	var q string
-	if j.reseller != "" {
-		q = "INSERT INTO users (username, password, owner, email, plan_id, server) VALUES ('" + j.username + "', '" + hash + "', '" + addEscape(j.reseller) + "', '" + addEscape(j.email) + "', '" + j.planID + "', '" + j.username + "');"
-	} else {
-		q = "INSERT INTO users (username, password, email, plan_id, server) VALUES ('" + j.username + "', '" + hash + "', '" + addEscape(j.email) + "', '" + j.planID + "', '" + j.username + "');"
-	}
+	q := j.insertSQL()
 	if _, err := addQuery(q); err != nil {
 		j.hardCleanup()
 		addDie("Database insert failed.")
@@ -1043,7 +1091,7 @@ func (j *addJob) updateResellerCount() {
 	if !conf.IsFile(file) {
 		return
 	}
-	count, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + addBackslashQuotes(j.reseller) + "'")
+	count, _ := addQuery("SELECT COUNT(*) FROM users WHERE owner='" + db.Escape(j.reseller) + "'")
 	n := count
 	if n == "" {
 		n = "0"

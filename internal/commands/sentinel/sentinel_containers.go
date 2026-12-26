@@ -52,6 +52,7 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnsguard"
+	"opencli/internal/domainlock"
 	"opencli/internal/mail"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
@@ -456,6 +457,8 @@ func (r *run) startContainersForUser(u string, rr *restartResults) {
 	}
 	needed, unneeded := planConditionalContainers(u)
 	unneeded = append(unneeded, unusedPHPContainers(u, sock)...)
+	// also stops one the user started again
+	unneeded = append(unneeded, domainlock.Stopped(u)...)
 	r.startContainersForSocket(sock, u, rr, strings.Join(unneeded, " "))
 	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded)
 }

@@ -34,6 +34,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ import (
 	"opencli/internal/pubip"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
+	"opencli/internal/suspended"
 )
 
 var (
@@ -278,6 +280,9 @@ func cfAll(action, autoYes string) int {
 
 	files, _ := filepath.Glob(cfDomainDir + "/*.conf")
 	if len(files) > 0 {
+		// these show the suspended page or go to another server
+		skip := suspended.Domains()
+		files = slices.DeleteFunc(files, func(f string) bool { return skip[strings.TrimSuffix(filepath.Base(f), ".conf")] })
 		for _, f := range files {
 			if action == "enable" {
 				cfPatch(f)

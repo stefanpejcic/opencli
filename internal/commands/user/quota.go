@@ -125,7 +125,7 @@ func quotaPlanLimits(username string, plans map[string]string) (quotaPlan, bool)
 	}
 	res := plans[username]
 	if plans == nil {
-		res, _ = db.Cmd("SELECT p.inodes_limit, p.disk_limit FROM users u JOIN plans p ON u.plan_id = p.id WHERE u.username = '"+db.Escape(username)+"'", "-N", "-B").NoErr().Out()
+		res, _ = db.Cmd("SELECT p.inodes_limit, p.disk_limit FROM users u JOIN plans p ON u.plan_id = p.id WHERE u.username = '"+db.Escape(db.StoredName(username))+"'", "-N", "-B").NoErr().Out()
 	}
 	if res == "" {
 		quotaLogErr("No plan found for user: " + username)
@@ -152,13 +152,14 @@ func quotaProcessUser(username string, plans map[string]string) bool {
 	if !ok {
 		return false
 	}
-	if !sh.C("id", username).Quiet().OK() {
+	context := db.ContextOf(username)
+	if !sh.C("id", context).Quiet().OK() {
 		quotaLogErr("User does not exist: " + username)
 		return false
 	}
 	n, _ := strconv.Atoi(strings.ReplaceAll(p.disk, " GB", ""))
 	blocks := strconv.Itoa(n * quotaGBBlocks)
-	how, err := diskquota.Set(username, blocks, p.files)
+	how, err := diskquota.Set(context, blocks, p.files)
 	if how != "" {
 		quotaLog(fmt.Sprintf("Quota set for user %s: %s blocks (%s) and %s inodes (%s)", username, blocks, p.disk, p.files, how))
 	}
@@ -357,13 +358,14 @@ func quotaNotify() {
 			txt += fmt.Sprintf("inodes %d%% (%s of %s) ", o.ip, o.iu, o.ih)
 		}
 		// both are always sent so the user sees the whole picture, OpenAdmin marks the one over its limit
+		name := db.NameOf(o.user) // the report has system users
 		usage := ojson.Compact([]any{
 			ojson.New().Set("title", "Disk space").Set("used", quotaGB(o.du)+" GB").Set("total", quotaGB(o.dh)+" GB").Set("percent", o.dp).Set("limit", quotaDiskNotify),
 			ojson.New().Set("title", "Inodes (files and folders)").Set("used", o.iu).Set("total", o.ih+" files").Set("percent", o.ip).Set("limit", quotaInodeNotify),
 		})
 		// offer the upsell plan only when it raises a limit that's actually running out
 		upgradePlan, upgradeText := "", ""
-		if up := mail.Upsell(o.user); len(up) >= 5 {
+		if up := mail.Upsell(name); len(up) >= 5 {
 			upName, curDisk, upDisk, curInodes, upInodes := up[0], up[1], up[2], up[3], up[4]
 			var raised []string
 			if o.dp >= quotaDiskNotify && mail.LimitRaised(curDisk, upDisk, "size") {
@@ -385,19 +387,19 @@ func quotaNotify() {
 		now := time.Now().Format("2006-01-02 15:04:05 MST")
 		trimmed := strings.TrimSuffix(txt, " ")
 		if level == "over" {
-			subject = "Account " + o.user + " is over its disk limit"
-			intro = "Account " + o.user + " is over its hosting plan limit, checked " + now + ".\n\nWebsites and email can stop working, and new files, uploads and emails will fail until you free up space."
-			title = "User " + o.user + " is over the disk limit"
-			message = "OpenPanel user '" + o.user + "' is over the hosting plan limit: " + trimmed + "."
+			subject = "Account " + name + " is over its disk limit"
+			intro = "Account " + name + " is over its hosting plan limit, checked " + now + ".\n\nWebsites and email can stop working, and new files, uploads and emails will fail until you free up space."
+			title = "User " + name + " is over the disk limit"
+			message = "OpenPanel user '" + name + "' is over the hosting plan limit: " + trimmed + "."
 			severity = "warning"
 		} else {
-			subject = "Account " + o.user + " is almost out of disk space"
-			intro = "Account " + o.user + " is close to its hosting plan limit, checked " + now + ".\n\nOnce the limit is reached, websites and email can stop working, and new files, uploads and emails will fail."
-			title = "User " + o.user + " is close to the disk limit"
-			message = "OpenPanel user '" + o.user + "' is close to the hosting plan limit: " + trimmed + "."
+			subject = "Account " + name + " is almost out of disk space"
+			intro = "Account " + name + " is close to its hosting plan limit, checked " + now + ".\n\nOnce the limit is reached, websites and email can stop working, and new files, uploads and emails will fail."
+			title = "User " + name + " is close to the disk limit"
+			message = "OpenPanel user '" + name + "' is close to the hosting plan limit: " + trimmed + "."
 			severity = "info"
 		}
-		mail.SendUser(o.user, subject, intro, "notify_disk_limit", usage, upgradePlan, upgradeText,
+		mail.SendUser(name, subject, intro, "notify_disk_limit", usage, upgradePlan, upgradeText,
 			"To free up space, find the biggest folders on the Disk Usage and Inodes Explorer pages in OpenPanel, and delete old backups, logs and files you no longer need. If you need more space, ask your hosting provider for a bigger plan.")
 		sentinelBg("--action=user_quota", "--title="+title, "--message="+message, "--severity="+severity)
 		conf.WriteTmp(flag, []byte(level+"\n"), 0o644)

@@ -303,7 +303,7 @@ func readLoopLines(path string) []string {
 
 // sedRegexLiteral makes a Go regex of a value, its dots keep matching anything
 func sedRegexLiteral(s string) string {
-	return strings.ReplaceAll(regexp.QuoteMeta(s), `\.`, ".")
+	return regexp.QuoteMeta(s)
 }
 
 // writeLines writes the lines with a final newline to a new file and renames it over

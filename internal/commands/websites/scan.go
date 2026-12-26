@@ -201,7 +201,7 @@ func (s *scanCtx) fixPerms(inside string) {
 }
 
 func (s *scanCtx) socketReady() bool {
-	home := "/home/" + s.user
+	home := "/home/" + s.context
 	if !conf.IsFile(home + "/docker-compose.yml") {
 		return false
 	}
@@ -309,7 +309,7 @@ func (s *scanCtx) run() {
 		ctx = s.user
 	}
 	s.context = ctx
-	s.base = "/home/" + s.user
+	s.base = "/home/" + s.context
 
 	var found, existing []string
 	foundCount, existingCount := 0, 0

@@ -37,6 +37,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -58,6 +59,7 @@ type Cmd struct {
 	detach  bool
 	cred    *syscall.Credential
 	bareEnv bool
+	started func(pid int) func()
 }
 
 // C starts building a command
@@ -102,6 +104,19 @@ func LowPrioArgs(name string, args ...string) []string {
 	return append(append(p, name), args...)
 }
 
+// SetPrio moves a running command and its children between LowPrio's priority and the normal one
+func SetPrio(pid int, low bool) {
+	pids := []string{strconv.Itoa(pid)}
+	b, _ := os.ReadFile("/proc/" + pids[0] + "/task/" + pids[0] + "/children")
+	pids = append(pids, strings.Fields(string(b))...)
+	nice, class := "0", []string{"-c2", "-n4"}
+	if low {
+		nice, class = "19", []string{"-c3"}
+	}
+	C("renice", append([]string{"-n", nice, "-p"}, pids...)...).Quiet().Run()
+	C("ionice", append(append(class, "-p"), pids...)...).Quiet().Run()
+}
+
 // Env adds KEY=VALUE pairs on top of the current environment
 func (c *Cmd) Env(kv ...string) *Cmd { c.env = append(c.env, kv...); return c }
 
@@ -114,6 +129,9 @@ func (c *Cmd) StdinReader(r io.Reader) *Cmd { c.stdin = r; return c }
 
 // Timeout kills the command after d, like `timeout N cmd`
 func (c *Cmd) Timeout(d time.Duration) *Cmd { c.timeout = d; return c }
+
+// OnStart gets the pid once the command runs, what it returns is called when the command is over
+func (c *Cmd) OnStart(fn func(pid int) func()) *Cmd { c.started = fn; return c }
 
 // Quiet drops stdout and stderr, like `&>/dev/null`
 func (c *Cmd) Quiet() *Cmd { c.stdout, c.stderr = nil, nil; return c }
@@ -178,13 +196,24 @@ func (c *Cmd) run() error {
 	if c.timeout > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
 		defer cancel()
-		err := c.build(ctx).Run()
+		err := c.start(c.build(ctx))
 		if ctx.Err() == context.DeadlineExceeded {
 			return ErrTimeout
 		}
 		return err
 	}
-	return c.build(nil).Run()
+	return c.start(c.build(nil))
+}
+
+func (c *Cmd) start(cmd *exec.Cmd) error {
+	if c.started == nil {
+		return cmd.Run()
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer c.started(cmd.Process.Pid)()
+	return cmd.Wait()
 }
 
 // ErrTimeout is returned when Timeout kicked in, exit code 124 like coreutils timeout

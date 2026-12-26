@@ -34,6 +34,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -41,6 +42,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
 	"opencli/internal/dnszone"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
@@ -152,6 +154,11 @@ func suFill(in string) string {
 
 // runSetupCommand runs the setup command in the container, or straight against the config files if it's not up
 func runSetupCommand(args []string, w io.Writer) int {
+	// setup in the container makes the folder to delete from the address too, so this comes before both
+	if bad := suBadAddress(args); bad != "" {
+		suEprintf("Error: '%s' is not a valid email address, nothing was changed.\n", bad)
+		return 1
+	}
 	if podman.CanExec(container) {
 		rc := sh.Code(sh.C("podman", append([]string{"exec", container, "setup"}, args...)...).Stdout(w).Run())
 		// 125 and up is podman failing to run it (container died mid exec), not setup saying no
@@ -233,12 +240,25 @@ func (s *suState) reloadEmailsFile() {
 	if s.owner == "" {
 		return
 	}
-	file := conf.UsersDir + "/" + s.owner + "/emails.yml"
-	domains, _ := sh.Opencli("domains-user", s.owner).Out()
+	// the panel keeps its files by username, the owner here is the context
+	name := db.NameOf(s.owner)
+	file := conf.UsersDir + "/" + name + "/emails.yml"
+	domains, _ := sh.Opencli("domains-user", name).Out()
 	// a failed list must not wipe the file
 	allEmails, err := sh.Opencli("email-setup", "email", "list").NoErr().Out()
 	if err != nil {
 		return
+	}
+	// a suspended account isn't found by its name
+	if !slices.Contains(strings.Fields(domains), s.domain) {
+		var list []string
+		for _, r := range db.Rows("SELECT d.domain_url FROM domains d JOIN users u ON u.id = d.user_id WHERE u.server = '" + db.Escape(s.owner) + "'") {
+			list = append(list, r[0])
+		}
+		if len(list) == 0 {
+			return
+		}
+		domains = strings.Join(list, "\n")
 	}
 	var b strings.Builder
 	for _, d := range strings.Split(domains, "\n") {
@@ -248,7 +268,7 @@ func (s *suState) reloadEmailsFile() {
 	}
 	os.WriteFile(file, []byte(b.String()), 0o644)
 	// the panel memoizes the list from this file for 1h (GetEmailList), drop it so /emails shows the change now
-	redis.DropKey("openpanel_cache_email_list:" + s.owner)
+	redis.DropKey("openpanel_cache_email_list:" + name)
 }
 
 func setup(args []string) int {
@@ -494,13 +514,7 @@ func suAddDKIMToZone(domain string) {
 	}
 	// the serial goes up with the record, or secondary DNS servers keep the zone without it
 	text := suBumpSerial(conf.Read(zone), time.Now().UTC()) + "\n" + strings.Join(lines, "\n") + "\n"
-	f, err := os.OpenFile(zone, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return
-	}
-	_, err = f.WriteString(text)
-	f.Close()
-	if err != nil {
+	if conf.WriteFileKeep(zone, text, false) != nil {
 		return
 	}
 	if podman.IsRunning("openpanel_dns") {

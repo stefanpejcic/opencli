@@ -155,6 +155,7 @@ func login(args []string) int {
 	tokenFile := userDir + "/logintoken.txt"
 	var token string
 	if conf.IsFile(tokenFile) {
+		os.Chmod(tokenFile, 0o600)
 		token = strings.TrimRight(conf.Read(tokenFile), "\n")
 		if deleteFlag {
 			os.RemoveAll(tokenFile)
@@ -174,7 +175,7 @@ func login(args []string) int {
 			b[i] = pool[n.Int64()]
 		}
 		token = string(b)
-		os.WriteFile(tokenFile, []byte(token+"\n"), 0o644)
+		os.WriteFile(tokenFile, []byte(token+"\n"), 0o600)
 	}
 
 	// support=1 marks an admin's visit, the panel leaves those out of its usage stats

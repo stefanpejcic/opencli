@@ -39,7 +39,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
-	"opencli/internal/rx"
+	"opencli/internal/dnszone"
 	"opencli/internal/sh"
 )
 
@@ -53,8 +53,6 @@ func init() {
 }
 
 const nsZoneDir = "/etc/bind/zones"
-
-var nsRecordRe = rx.New(`^[^;].*IN[[:space:]]*NS[[:space:]]*`)
 
 // cutField2 is the value of every key= line, up to the next =
 func cutField2(file, key string) string {
@@ -76,19 +74,14 @@ func nsUpdateZone(zoneFile string, nameservers []string) {
 		os.WriteFile(backupDir+"/"+filepath.Base(zoneFile)+".bak", content, 0o644)
 	}
 
-	var b strings.Builder
-	s := strings.TrimSuffix(string(content), "\n")
-	if len(content) > 0 {
-		for _, l := range strings.Split(s, "\n") {
-			if !nsRecordRe.MatchString(l) {
-				b.WriteString(l + "\n")
-			}
-		}
+	if err != nil {
+		return
 	}
-	for _, ns := range nameservers {
-		b.WriteString("@ IN NS " + ns + ".\n")
+	domain := strings.TrimSuffix(filepath.Base(zoneFile), ".zone")
+	out := dnszone.SetNS(string(content), domain, nameservers)
+	if out != string(content) {
+		conf.WriteInPlace(zoneFile, dnszone.BumpSerial(out, time.Now().UTC()))
 	}
-	conf.WriteInPlace(zoneFile, b.String())
 }
 
 func updateNS(args []string) int {

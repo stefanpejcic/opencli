@@ -37,6 +37,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/db"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
@@ -105,9 +106,11 @@ func litespeed(args []string) int {
 	if l.username == "" {
 		lsUsage()
 	}
+	name := l.username
+	l.username = db.ContextOf(name)
 	envFile := "/home/" + l.username + "/.env"
 	if !conf.IsFile(envFile) {
-		l.die("User " + l.username + " not found.")
+		l.die("User " + name + " not found.")
 	}
 	ws := ""
 	for _, ln := range conf.Lines(envFile) {
@@ -125,7 +128,7 @@ func litespeed(args []string) int {
 		if none == "" {
 			none = "none"
 		}
-		l.die("User " + l.username + " doesn't use LiteSpeed (webserver: " + none + ").")
+		l.die("User " + name + " doesn't use LiteSpeed (webserver: " + none + ").")
 	}
 
 	switch action {

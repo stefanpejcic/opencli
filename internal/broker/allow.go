@@ -59,7 +59,7 @@ func clean(s string) bool { return !strings.ContainsAny(s, "\x00\n\r") }
 func domain(s string) bool   { return len(s) <= 253 && domainRe.MatchString(s) }
 func username(s string) bool { return userRe.MatchString(s) }
 func email(s string) bool {
-	return len(s) <= 320 && emailRe.MatchString(s) && !strings.HasPrefix(s, "-")
+	return len(s) <= 320 && emailRe.MatchString(s) && !strings.HasPrefix(s, "-") && strings.Trim(s[:strings.IndexByte(s, '@')], ".") != ""
 }
 func num(s string) bool   { return numRe.MatchString(s) }
 func quota(s string) bool { return len(s) <= 32 && quotaRe.MatchString(s) }

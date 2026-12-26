@@ -682,8 +682,13 @@ func (j *addJob) makeDocrootDirs() {
 			}
 		}
 	}
+	// the account owns its home, so root goes through checked handles and never through a link planted there
+	volumes := "/home/" + j.ctx + "/docker-data/volumes"
+	if !conf.IsDir(volumes) {
+		tenantfs.Mkdir("/home/"+j.ctx, volumes)
+	}
 	for _, d := range dirs {
-		os.MkdirAll(d, 0o755)
+		tenantfs.Mkdir(volumes, strings.TrimSuffix(d, "/"))
 	}
 	// the docroot is picked by the user and may already exist, so it's created from a checked cwd inside the volume
 	if tenantfs.Mkdir(htmlRoot, siteDir) != nil {
@@ -701,10 +706,15 @@ func (j *addJob) makeDocrootDirs() {
 		if existed[d] {
 			continue
 		}
-		os.Chown(d, uid, uid)
-		if st, err := os.Stat(d); err == nil {
-			os.Chmod(d, st.Mode().Perm()|0o020|(st.Mode() & ^fs.ModePerm))
+		r, err := tenantfs.OpenDir(volumes, d)
+		if err != nil {
+			continue
 		}
+		r.Lchown(".", uid, uid)
+		if st, err := r.Stat("."); err == nil {
+			r.Chmod(".", st.Mode().Perm()|0o020|(st.Mode() & ^fs.ModePerm))
+		}
+		r.Close()
 	}
 	owner := j.ctxUID + ":" + j.ctxUID
 	for _, p := range parents {

@@ -82,7 +82,7 @@ func email(args []string) int {
 }
 
 func emailUpdate(username, newEmail string) bool {
-	esc := db.Escape(username)
+	esc := db.Escape(db.StoredName(username))
 	count, _ := db.Cmd("SELECT COUNT(*) FROM users WHERE username = '"+esc+"';", "-s", "-N").Out()
 	if count != "1" {
 		eprintln("Error: User '" + username + "' not found in database")

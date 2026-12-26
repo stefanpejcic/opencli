@@ -76,6 +76,7 @@ func suHasKey(file, key, sep string, ci bool) bool {
 
 // suEdit goes over a file, fn gets each line without the newline and says whether to keep it and its new text
 func suEdit(file string, fn func(l string) (string, bool)) {
+	defer conf.Lock(file)()
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return
@@ -94,7 +95,9 @@ func suEdit(file string, fn func(l string) (string, bool)) {
 			out.WriteString(n + nl)
 		}
 	}
-	conf.WriteFileKeep(file, out.String(), false)
+	if err := conf.WriteFileKeep(file, out.String(), false); err != nil {
+		suEprintf("Error: %s was not changed: %v\n", file, err)
+	}
 }
 
 func suMailserverImage() string {
@@ -200,6 +203,48 @@ func suEmailUpdate(args []string) int {
 	return 0
 }
 
+// looser than suEmailRe, a mailbox on a domain like example.xn--90a3ac has to be deletable
+var suDomainDirRe = rx.New(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
+
+// suMailDir is the folder of a mailbox, "" when the address could lead to a folder above it. ".." is a name postfix would take
+func suMailDir(email string) string {
+	user, domain, ok := strings.Cut(email, "@")
+	if !ok || strings.Trim(user, ".") == "" || strings.ContainsAny(user, "/\x00\r\n") || !suDomainDirRe.MatchString(domain) || strings.Contains(domain, "..") {
+		return ""
+	}
+	return "/var/mail/" + domain + "/" + user
+}
+
+// suBadAddress is the first address of an email add or del whose mailbox folder would be somewhere else. With -n the folder stays, so such an account can still be removed
+func suBadAddress(args []string) string {
+	if sa(args, 0) != "email" || len(args) < 3 {
+		return ""
+	}
+	list := args[2:]
+	switch args[1] {
+	case "add":
+		list = list[:1]
+	case "del":
+		if strings.EqualFold(list[0], "-n") {
+			return ""
+		}
+		if strings.EqualFold(list[0], "-y") {
+			list = list[1:]
+		}
+	default:
+		return ""
+	}
+	for _, a := range list {
+		if suMailDir(a) == "" {
+			if a == "" {
+				return "(empty)"
+			}
+			return a
+		}
+	}
+	return ""
+}
+
 func suEmailDel(args []string) int {
 	maildel := false
 	if len(args) > 0 {
@@ -221,14 +266,9 @@ func suEmailDel(args []string) int {
 			suEdit(suQuotas, func(l string) (string, bool) { return l, !strings.HasPrefix(strings.ToLower(l), q) })
 		}
 		if maildel {
-			user, domain := email, email
-			if i := strings.LastIndex(email, "@"); i >= 0 {
-				user = email[:i]
+			if dir := suMailDir(email); dir != "" {
+				os.RemoveAll(dir)
 			}
-			if i := strings.Index(email, "@"); i >= 0 {
-				domain = email[i+1:]
-			}
-			os.RemoveAll("/var/mail/" + domain + "/" + user)
 		}
 	}
 	return 0

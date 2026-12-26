@@ -98,3 +98,15 @@ func TestRemoveHost(t *testing.T) {
 		t.Fatal("changed a zone without the name")
 	}
 }
+
+func TestSetNS(t *testing.T) {
+	const zone = "$TTL 1h\n@ IN SOA ns1.old.com. root.a.com. (\n    2026010101 ; Serial number\n    1h 1h 1w 1h )\n@ 14400 IN NS ns1.old.com.\n        IN NS ns2.old.com.\n@ IN A 1.2.3.4\nshop IN NS ns1.other.com.\na.com. IN NS ns3.old.com.\n"
+	const want = "$TTL 1h\n@ IN SOA ns1.old.com. root.a.com. (\n    2026010101 ; Serial number\n    1h 1h 1w 1h )\na.com. IN NS ns1.new.com.\na.com. IN NS ns2.new.com.\n@ IN A 1.2.3.4\nshop IN NS ns1.other.com.\n"
+	got := SetNS(zone, "a.com", []string{"ns1.new.com", "ns2.new.com"})
+	if got != want {
+		t.Fatalf("got\n%s", got)
+	}
+	if again := SetNS(got, "a.com", []string{"ns1.new.com", "ns2.new.com"}); again != got {
+		t.Fatalf("not the same the second time\n%s", again)
+	}
+}

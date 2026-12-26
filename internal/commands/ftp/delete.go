@@ -63,7 +63,7 @@ func del(args []string) int {
 
 	if ftpExec("deluser", username).Run() == nil {
 		if b, err := os.ReadFile(list); err == nil {
-			re := regexp.MustCompile("^" + username + `\|`)
+			re := regexp.MustCompile("^" + regexp.QuoteMeta(username) + `\|`)
 			lines := strings.SplitAfter(string(b), "\n")
 			var out strings.Builder
 			for _, l := range lines {
