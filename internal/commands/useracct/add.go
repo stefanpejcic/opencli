@@ -40,6 +40,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -186,6 +188,10 @@ func add(args []string) int {
 	j.checkResellerLimits()
 
 	// 2. create system user
+	if _, err := user.Lookup(j.username); err == nil {
+		addDie("System user '" + j.username + "' exists on this server but not in the panel. If it was left by an interrupted command, remove it with: userdel -r " + j.username)
+	}
+	saved := j.cleanupOnSignal()
 	j.createLinuxUser()
 	j.ensureSubIDs()
 
@@ -240,6 +246,7 @@ func add(args []string) int {
 	// 8. save and notify
 	j.waitForPanelDB()
 	j.saveToDatabase()
+	saved()
 	if j.unlockReseller != nil {
 		j.unlockReseller()
 	}
@@ -318,7 +325,11 @@ func (j *addJob) validateCreation() {
 		j.log("Enterprise edition: unlimited users")
 	}
 	esc := db.Escape(j.username)
-	result, _ := addQuery("SELECT COUNT(*), SUM(username='" + esc + "' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '" + esc + "')) FROM users")
+	result, err := addQuery("SELECT COUNT(*), SUM(username='" + esc + "' OR (username REGEXP '^SUSPENDED_[0-9]{14}_' AND SUBSTRING(username, 26) = '" + esc + "')) FROM users")
+	if err != nil {
+		// without it the limits and the name can't be checked, and the account would be undone at the end anyway
+		addDie("The panel database is not available.")
+	}
 	f := strings.Fields(text.FirstLine(result))
 	count, taken := 0, 0
 	if len(f) > 0 {
@@ -616,6 +627,24 @@ func (j *addJob) testPodman() {
 		addDie("podman-compose is not working for '" + j.username + "': " + out)
 	}
 	j.log("podman-compose is working against '%s's rootless podman.", j.username)
+}
+
+// cleanupOnSignal removes the half made account when the command is stopped, until saved is called
+func (j *addJob) cleanupOnSignal() (saved func()) {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	// nohup ignores it, asking for it would undo that
+	if !signal.Ignored(syscall.SIGHUP) {
+		signal.Notify(stop, syscall.SIGHUP)
+	}
+	go func() {
+		if s, ok := <-stop; ok {
+			fmt.Fprintf(os.Stderr, "[✘] Stopped (%s), removing what was made for '%s'.\n", s, j.username)
+			j.hardCleanup()
+			os.Exit(1)
+		}
+	}()
+	return func() { signal.Stop(stop); close(stop) }
 }
 
 func (j *addJob) hardCleanup() {

@@ -113,10 +113,10 @@ func del(args []string) int {
 	// 2. get docker context and user ID from database
 	j.userInfo()
 
-	// 3. in parallel: delete emails, delete ftp accounts, user/sites/domains from database, homedir, postfwd limits
+	// 3. in parallel: delete emails, delete ftp accounts, files of the domains, homedir, postfwd limits
 	j.deleteEmails()
 	var wg sync.WaitGroup
-	for _, f := range []func(){j.deleteFTP, j.deleteFromDB, j.deleteFiles} {
+	for _, f := range []func(){j.deleteFTP, j.deleteDomains, j.deleteFiles} {
 		wg.Add(1)
 		go func(f func()) { defer wg.Done(); f() }(f)
 	}
@@ -130,6 +130,10 @@ func del(args []string) int {
 
 	// 4. wait for all of the above functions to finish
 	wg.Wait()
+
+	if err := j.deleteRows(); err != nil {
+		cli.Fail("ERROR: The files of '%s' are deleted but the account is still in the database, run the same command again when the database works.", username)
+	}
 
 	// only after the domains are gone, Caddy can't reload while one still imports it
 	os.Remove("/etc/openpanel/caddy/deny/" + j.context + ".ips")
@@ -173,53 +177,32 @@ func (j *delJob) userInfo() {
 	}
 }
 
-func (j *delJob) deleteFromDB() {
-	// 1. Get all domain IDs and URLs
-	out, _ := db.Cmd(`
-	SELECT 
-	    GROUP_CONCAT(domain_id) AS ids,
-	    GROUP_CONCAT(domain_url) AS urls
-	FROM domains
-	WHERE user_id='`+j.userID+`';
-	`, "-N").Out()
-	f := strings.Fields(text.FirstLine(out))
-	ids, urls := "", ""
-	if len(f) > 0 {
-		ids = f[0]
-	}
-	if len(f) > 1 {
-		urls = strings.Join(f[1:], " ")
+// deleteDomains ends the logins and removes what every domain has outside of the home, the database is left for last
+func (j *delJob) deleteDomains() {
+	// one per row, GROUP_CONCAT cuts a long list in the middle of a name
+	var domains []string
+	for _, r := range db.Rows("SELECT domain_url FROM domains WHERE user_id='" + j.userID + "';") {
+		if r[0] != "" {
+			domains = append(domains, r[0])
+		}
 	}
 
-	// 2. tokens and passkeys first and on their own, the tables may not exist yet and that must not stop the delete
+	// tokens and passkeys first and on their own, the tables may not exist yet and that must not stop the delete
 	for _, t := range []string{"mcp_tokens", "user_passkeys"} {
 		db.Cmd("DELETE FROM " + t + " WHERE user_id='" + j.userID + "';").NoErr().Run()
 	}
-	sql := ""
-	if ids != "" {
-		sql += "DELETE FROM sites WHERE domain_id IN (" + ids + "); "
-	}
-	sql += "DELETE FROM domains WHERE user_id='" + j.userID + "'; "
-	sql += "DELETE FROM users WHERE id='" + j.userID + "';"
-	db.Cmd(sql).Run()
+	j.endSessions()
 
-	// 3. terminate redis sessions
-	redis.DropUserSessions(j.userID)
-	grant.RevokeLogins(j.username)
-	redis.DropUserCache(j.userID, j.username)
-	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
-	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")
-
-	// 4. delete domain files, emails and reload Caddy
+	// delete domain files, emails and reload Caddy
 	os.RemoveAll("/var/log/caddy/stats/" + j.username) // goaccess reports
-	if urls == "" {
+	if len(domains) == 0 {
 		return
 	}
 	storage, _ := conf.Raw(conf.AdminINI, "email_storage_location")
 	storage = text.Xargs(storage)
 	var paths []string
-	waflog.Purge(strings.Split(urls, ",")...)
-	for _, d := range strings.Split(urls, ",") {
+	waflog.Purge(domains...)
+	for _, d := range domains {
 		domainlock.Forget(d)
 		if strings.HasPrefix(storage, "/") && storage != "user_dir" {
 			paths = append(paths, storage+"/"+d)
@@ -264,17 +247,35 @@ func (j *delJob) deleteFromDB() {
 	}
 	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
 	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
-	domlog.Remove(strings.Split(urls, ",")...)
-	for _, d := range strings.Split(urls, ",") {
+	domlog.Remove(domains...)
+	for _, d := range domains {
 		mail.RemoveDKIM(d)
 	}
 	// same for custom certs, a reload that read the old config fails without them
-	for _, d := range strings.Split(urls, ",") {
-		if d != "" {
-			os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
-		}
+	for _, d := range domains {
+		os.RemoveAll("/etc/openpanel/caddy/ssl/custom/" + d)
 	}
 	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Background()
+}
+
+func (j *delJob) endSessions() {
+	redis.DropUserSessions(j.userID)
+	grant.RevokeLogins(j.username)
+	redis.DropUserCache(j.userID, j.username)
+	// the account is gone, so drop every cached key under its name, otherwise a new user with the same name sees the old data
+	redis.DropPattern("openpanel_cache_*:"+j.username, "openpanel_cache_*:"+j.username+":*")
+}
+
+// deleteRows is the last step, until then an interrupted delete can be started again. One transaction, a half deleted account has no way back
+func (j *delJob) deleteRows() error {
+	id := j.userID
+	err := db.Cmd("START TRANSACTION; " +
+		"DELETE FROM sites WHERE domain_id IN (SELECT domain_id FROM domains WHERE user_id='" + id + "'); " +
+		"DELETE FROM domains WHERE user_id='" + id + "'; " +
+		"DELETE FROM users WHERE id='" + id + "'; COMMIT;").Run()
+	// again, whoever had the panel open could have filled them meanwhile
+	j.endSessions()
+	return err
 }
 
 // field2 is `read -r _ x _`, the second whitespace separated word

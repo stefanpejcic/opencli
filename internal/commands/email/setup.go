@@ -514,13 +514,7 @@ func suAddDKIMToZone(domain string) {
 	}
 	// the serial goes up with the record, or secondary DNS servers keep the zone without it
 	text := suBumpSerial(conf.Read(zone), time.Now().UTC()) + "\n" + strings.Join(lines, "\n") + "\n"
-	f, err := os.OpenFile(zone, os.O_WRONLY|os.O_TRUNC, 0)
-	if err != nil {
-		return
-	}
-	_, err = f.WriteString(text)
-	f.Close()
-	if err != nil {
+	if conf.WriteFileKeep(zone, text, false) != nil {
 		return
 	}
 	if podman.IsRunning("openpanel_dns") {

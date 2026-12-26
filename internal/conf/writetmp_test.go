@@ -30,6 +30,7 @@
 package conf
 
 import (
+	"errors"
 	"os"
 	"testing"
 )
@@ -46,5 +47,44 @@ func TestWriteTmp(t *testing.T) {
 	}
 	if err := WriteTmp(dir+"/new", []byte("x"), 0o600); err != nil || Read(dir+"/new") != "x" {
 		t.Errorf("%v, got %q", err, Read(dir+"/new"))
+	}
+}
+
+// fullDisk takes only the first bytes past the old end of the file
+type fullDisk struct {
+	*os.File
+	room int64
+}
+
+func (d fullDisk) WriteAt(p []byte, off int64) (int, error) {
+	if over := off + int64(len(p)) - d.room; over > 0 {
+		n, _ := d.File.WriteAt(p[:int64(len(p))-over], off)
+		return n, errors.New("no space left on device")
+	}
+	return d.File.WriteAt(p, off)
+}
+
+func TestOverwrite(t *testing.T) {
+	path := t.TempDir() + "/f"
+	for _, c := range []struct {
+		old, content, want string
+		room               int64
+	}{
+		{"one\ntwo\n", "three\n", "three\n", 100}, {"a", "longer", "longer", 100}, {"text", "", "", 100},
+		{"one\ntwo\n", "much longer than before\n", "one\ntwo\n", 12},
+	} {
+		os.WriteFile(path, []byte(c.old), 0o600)
+		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = overwrite(fullDisk{f, c.room}, c.content)
+		f.Close()
+		if got := Read(path); got != c.want || (err != nil) != (c.want != c.content) {
+			t.Errorf("%q over %q: %q, %v", c.content, c.old, got, err)
+		}
+	}
+	if err := WriteInPlace(path+"new", "x"); err != nil || Read(path+"new") != "x" {
+		t.Errorf("a new file: %v", err)
 	}
 }

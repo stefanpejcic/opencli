@@ -95,7 +95,9 @@ func suEdit(file string, fn func(l string) (string, bool)) {
 			out.WriteString(n + nl)
 		}
 	}
-	conf.WriteFileKeep(file, out.String(), false)
+	if err := conf.WriteFileKeep(file, out.String(), false); err != nil {
+		suEprintf("Error: %s was not changed: %v\n", file, err)
+	}
 }
 
 func suMailserverImage() string {

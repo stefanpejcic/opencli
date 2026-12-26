@@ -31,6 +31,7 @@ package conf
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,22 +141,22 @@ func WriteTmp(path string, data []byte, mode os.FileMode) error {
 	return err
 }
 
-// WriteInPlace overwrites a file keeping its inode, owner and mode, like `cat tmp > file`
+// WriteInPlace overwrites a file keeping its inode, owner and mode, like `cat tmp > file`. When the disk is full the old text is put back
 func WriteInPlace(path, content string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(content); err != nil {
-		f.Close()
-		return err
+	err = overwrite(f, content)
+	if e := f.Close(); err == nil {
+		err = e
 	}
-	return f.Close()
+	return err
 }
 
 // WriteInPlaceOwned is WriteInPlace for files in an account's home, a symlink or fifo there is refused instead of followed
 func WriteInPlaceOwned(path, content string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}
@@ -163,11 +164,30 @@ func WriteInPlaceOwned(path, content string) error {
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file", path)
 	}
-	if err := f.Truncate(0); err != nil {
+	return overwrite(f, content)
+}
+
+// overwrite writes over the old bytes and cuts the rest off after, emptying the file first would leave it empty on a full disk
+func overwrite(f file, content string) error {
+	old, err := io.ReadAll(f)
+	if err != nil {
 		return err
 	}
-	_, err = f.WriteString(content)
+	if _, err = f.WriteAt([]byte(content), 0); err == nil {
+		err = f.Truncate(int64(len(content)))
+	}
+	if err != nil {
+		// the old text fits, its blocks are still there
+		f.WriteAt(old, 0)
+		f.Truncate(int64(len(old)))
+	}
 	return err
+}
+
+type file interface {
+	io.Reader
+	io.WriterAt
+	Truncate(size int64) error
 }
 
 func Exists(path string) bool { _, err := os.Stat(path); return err == nil }
@@ -296,6 +316,9 @@ func SedFile(path string, edit func(lines []string) []string) bool {
 	if nl && len(lines) > 0 {
 		out += "\n"
 	}
-	WriteFileKeep(path, out, false)
+	if err := WriteFileKeep(path, out, false); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %s was not changed: %v\n", path, err)
+		return false
+	}
 	return true
 }

@@ -489,7 +489,8 @@ func editZone(domain string, edit func(string) string) bool {
 	if out == string(b) {
 		return false
 	}
-	return os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644) == nil
+	// a zone cut off by a full disk would take the whole domain down
+	return conf.WriteFileKeep(path, dnszone.BumpSerial(out, time.Now().UTC()), false) == nil
 }
 
 var masterZoneRe = rx.New(`(?m)^\s*zone\s+"([A-Za-z0-9._-]+)"[^;]*type\s+(?:master|primary)\s*;`)
@@ -519,14 +520,13 @@ func dnsRepair() int {
 			continue
 		}
 		worked := bind && check(domain, path)
-		if err := os.WriteFile(path, []byte(dnszone.BumpSerial(out, time.Now().UTC())), 0o644); err != nil {
-			os.WriteFile(path, old, 0o644)
+		if err := conf.WriteFileKeep(path, dnszone.BumpSerial(out, time.Now().UTC()), false); err != nil {
 			fmt.Fprintln(os.Stderr, "Could not write the zone of "+domain+": "+err.Error())
 			code = 1
 			continue
 		}
 		if worked && !check(domain, path) {
-			os.WriteFile(path, old, 0o644)
+			conf.WriteFileKeep(path, string(old), false)
 			fmt.Fprintln(os.Stderr, "The DNS server refused the repaired zone of "+domain+", it is unchanged")
 			code = 1
 			continue

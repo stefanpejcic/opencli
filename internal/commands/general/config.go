@@ -188,7 +188,9 @@ func configUpdate(param, value string) {
 	if strings.HasSuffix(conf.Read(conf.Panel), "\n") {
 		out += "\n"
 	}
-	conf.WriteFileKeep(conf.Panel, out, false)
+	if err := conf.WriteFileKeep(conf.Panel, out, false); err != nil {
+		cli.Failerr("ERROR: %s was not changed: %v", param, err)
+	}
 	// what follows may edit the file itself
 	unlock()
 	fmt.Printf("Updated %s to %s\n", param, value)

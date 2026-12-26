@@ -323,7 +323,7 @@ func updateConfig(param, value string) {
 	if found {
 		// the value goes in literally so & or | in a webhook URL don't mangle it
 		full := regexp.MustCompile(re.String() + ".*")
-		conf.SedFile(notifFile, func(lines []string) []string {
+		saved := conf.SedFile(notifFile, func(lines []string) []string {
 			for i, l := range lines {
 				if loc := full.FindStringIndex(l); loc != nil {
 					lines[i] = param + "=" + value + l[loc[1]:]
@@ -331,6 +331,9 @@ func updateConfig(param, value string) {
 			}
 			return lines
 		})
+		if !saved {
+			cli.Exit(1)
+		}
 		fmt.Printf("Updated %s to %s\n", param, value)
 		return
 	}
