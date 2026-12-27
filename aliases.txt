@@ -25,6 +25,7 @@ opencli domains-ssl
 opencli domains-stats
 opencli domains-suspend
 opencli domains-test
+opencli domains-transfer
 opencli domains-unsuspend
 opencli domains-update_ns
 opencli domains-user
