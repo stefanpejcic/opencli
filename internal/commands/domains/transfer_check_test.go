@@ -52,10 +52,14 @@ func xferWrite(t *testing.T, files map[string]string) {
 // xferFixture: ana has example.com with a WordPress, a node app on its subdomain and other.com which stays, bob is empty
 func xferFixture(t *testing.T) (ana, bob *xferAccount, dir string) {
 	dir = t.TempDir()
-	h, e, z, m, d, s := xferHomes, xferEtc, xferZones, xferMail, xferDisk, xferSigned
-	t.Cleanup(func() { xferHomes, xferEtc, xferZones, xferMail, xferDisk, xferSigned = h, e, z, m, d, s })
+	h, e, z, m, d, s, q, st := xferHomes, xferEtc, xferZones, xferMail, xferDisk, xferSigned, xferQuota, xferStore
+	t.Cleanup(func() {
+		xferHomes, xferEtc, xferZones, xferMail, xferDisk, xferSigned, xferQuota, xferStore = h, e, z, m, d, s, q, st
+	})
 	xferHomes, xferEtc, xferZones, xferMail = dir+"/home", dir+"/etc", dir+"/zones", dir+"/mail"
 	xferDisk = func(string) int64 { return 1 << 40 }
+	xferQuota = func(string) int64 { return -1 }
+	xferStore = func() string { return dir + "/store/" }
 	xferSigned = func(zone string) bool { return zone == "example.com" }
 	ana = &xferAccount{name: "ana", ctx: "ana", limits: map[string]int{},
 		domains: []xferDomain{{"app.example.com", "/var/www/html/app", "8.4", "2"}, {"example.com", "/var/www/html/example.com", "8.4", "1"}, {"other.com", "/var/www/html/other.com", "8.3", "3"}},
@@ -64,8 +68,8 @@ func xferFixture(t *testing.T) (ana, bob *xferAccount, dir string) {
 	html, sql, web := ana.volume("html_data"), ana.volume("mysql_data"), ana.volume("webserver_data")
 	compose := "services:\n  apache:\n    image: a\n  php-fpm-8.4:\n    image: p\n"
 	xferWrite(t, map[string]string{
-		html + "/example.com/wp-config.php": "<?php\n// define('DB_NAME', 'old');\ndefine( 'DB_NAME', 'ana_wp' );\ndefine('DB_USER', \"ana_u\");\n",
-		html + "/other.com/wp-config.php":   "<?php\ndefine('DB_NAME', 'ana_other');\n",
+		html + "/example.com/wp-config.php": "<?php\n// define('DB_NAME', 'old');\ndefine( 'DB_NAME', 'ana_wp' );\ndefine('DB_USER', \"ana_u\");\ndefine('DB_PASSWORD', 'it\\'s \"p$1\" \\\\ x');\ndefine('DB_HOST', 'mysql');\n",
+		html + "/other.com/wp-config.php":   "<?php\ndefine('DB_NAME', 'ana_other');\ndefine('DB_USER', 'ana_o');\ndefine('DB_PASSWORD', 'o');\n",
 		html + "/app/index.js":              "x",
 		sql + "/ana_wp/wp_posts.ibd":        "0123456789",
 		sql + "/ana_other/wp_posts.ibd":     "1",
@@ -113,7 +117,6 @@ func TestTransferPlanListsWhatMoves(t *testing.T) {
 		"vhosts":        "app.example.com | example.com",
 		"containers":    "node_app",
 		"crons":         "wp | node",
-		"git":           "theme",
 		"dns":           "example.com, 1 Dynamic DNS, DNSSEC",
 		"emails":        "info@example.com | sales@app.example.com",
 		"aliases":       "hello@example.com",
@@ -130,6 +133,12 @@ func TestTransferPlanListsWhatMoves(t *testing.T) {
 	}
 	if len(p.blockers) != 0 {
 		t.Errorf("blockers: %q", p.blockers)
+	}
+	if d := p.dbs[0]; d.pass != `it's "p$1" \ x` || d.host != "mysql" {
+		t.Errorf("password %q host %q", d.pass, d.host)
+	}
+	if s := strings.Join(p.warnings, "\n"); !strings.Contains(s, "Git repositories don't move") || !strings.Contains(s, "theme") {
+		t.Errorf("warnings: %s", s)
 	}
 	// nothing of other.com may show up anywhere
 	if s := p.json(); strings.Contains(s, "other") {
@@ -191,6 +200,30 @@ func TestTransferPlanBlockers(t *testing.T) {
 			t.Errorf("%q %+v", p.blockers, p.items)
 		}
 	})
+	t.Run("containers and postgres", func(t *testing.T) {
+		ana, bob, _ := xferFixture(t)
+		xferWrite(t, map[string]string{
+			bob.home() + "/.env":                          "WEB_SERVER=nginx\n",
+			bob.home() + "/docker-compose.yml":            "services:\n  node_app:\n    image: n\n",
+			ana.home() + "/docker-compose.yml":            "services:\n  node_app:\n    image: n\n    volumes:\n      - ./:/all\n",
+			ana.volume("html_data") + "/example.com/x":    "",
+			ana.volume("html_data") + "/example.com/.env": "DB_CONNECTION=pgsql\nDB_DATABASE=pg\n",
+		})
+		os.Remove(ana.volume("html_data") + "/example.com/wp-config.php")
+		b := planTransfer("example.com", ana, bob, false).blockers
+		has(t, b, "have different webservers")
+		has(t, b, "already has a container named node_app")
+		has(t, b, "it stores data in ./")
+		has(t, b, "PostgreSQL database pg")
+	})
+	t.Run("quota and mail in homes", func(t *testing.T) {
+		ana, bob, _ := xferFixture(t)
+		xferQuota = func(string) int64 { return 3 }
+		xferStore = func() string { return "user_dir" }
+		b := planTransfer("example.com", ana, bob, false).blockers
+		has(t, b, "The disk limit of bob leaves 3 B")
+		has(t, b, "Emails are stored in the home folders")
+	})
 	t.Run("whole web root", func(t *testing.T) {
 		ana, bob, _ := xferFixture(t)
 		ana.domains[1].docroot = "/var/www/html"
@@ -202,9 +235,9 @@ func TestTransferPlanWarnings(t *testing.T) {
 	ana, bob, dir := xferFixture(t)
 	xferWrite(t, map[string]string{
 		bob.volume("mysql_data") + "/ana_wp/x.ibd":                 "1",
-		ana.volume("html_data") + "/other.com/wp-config.php":       "<?php\ndefine('DB_NAME', 'ana_wp');\n",
-		bob.home() + "/.env":                                       "WEB_SERVER=nginx\nMYSQL_TYPE=mariadb\n",
-		bob.home() + "/docker-compose.yml":                         "services:\n  node_app:\n    image: n\n",
+		ana.volume("html_data") + "/other.com/wp-config.php":       "<?php\ndefine('DB_NAME', 'ana_wp');\ndefine('DB_USER', 'ana_u');\ndefine('DB_PASSWORD', 'x');\n",
+		bob.home() + "/.env":                                       "WEB_SERVER=apache\nMYSQL_TYPE=mariadb\n",
+		bob.home() + "/docker-compose.yml":                         "services:\n  apache:\n    image: a\n",
 		ana.home() + "/php.ini/8.4.ini":                            "memory_limit = 512M\npost_max_size = 64M\n",
 		bob.home() + "/php.ini/8.4.ini":                            "memory_limit = 128M\npost_max_size = 64M\n",
 		dir + "/etc/openpanel/core/users/ana/ip.json":              `{"ip":"203.0.113.9"}`,
@@ -215,10 +248,8 @@ func TestTransferPlanWarnings(t *testing.T) {
 	for _, want := range []string{
 		"already has a database named ana_wp",
 		"ana_wp is also used by /var/www/html/other.com",
-		"ana uses apache and bob uses nginx",
 		"ana runs mysql and bob runs mariadb",
 		"memory_limit 128M (now 512M)",
-		"already has a container named node_app",
 		"node_app is also used by other.com",
 		"changes from 203.0.113.9 to the shared one",
 		"dev@example.com opens /var/www/html/shared",
@@ -249,6 +280,9 @@ func TestFindDatabase(t *testing.T) {
 	os.Symlink(dir+"/secret", html+"/evil")
 	for sub, want := range map[string]string{"joomla": "d1 u1", "drupal": "d2 u2", "laravel": "d3 u3 pg", "moodle": "d4 u4", "up/public": "d5 ", "presta": "d6 u6", "none": " ", "evil": " ", "../../../secret": " "} {
 		d, pg := ana.findDatabase(xferWebRoot + "/" + sub)
+		if d == nil {
+			d = &xferDB{}
+		}
 		got := d.name + " " + d.user
 		if pg {
 			got += " pg"

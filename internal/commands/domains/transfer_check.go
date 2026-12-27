@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domains/transfer_check.go
-// Description: Lists everything that moves with a domain to another user, and what stops it.
-// Usage: opencli domains-transfer <DOMAIN> <USERNAME> --check [--json]
+// Description: Moves a domain with everything that belongs to it to another user, --check only lists it.
+// Usage: opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --delete-source [-y]
 // Usage: go test ./...
 // Author: Stefan Pejcic
 // Created: 27.12.2026
@@ -47,10 +47,12 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/diskquota"
 	"opencli/internal/dnssec"
 	"opencli/internal/domainlock"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
+	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
 )
@@ -58,8 +60,8 @@ import (
 func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-transfer",
-		Desc:  "Lists everything that moves with a domain to another user, and what stops it.",
-		Usage: "opencli domains-transfer <DOMAIN> <USERNAME> --check [--json]",
+		Desc:  "Moves a domain with everything that belongs to it to another user, --check only lists it.",
+		Usage: "opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --delete-source [-y]",
 		Run:   transfer,
 	})
 }
@@ -78,6 +80,21 @@ var (
 		return int64(st.Bavail) * int64(st.Bsize)
 	}
 	xferSigned = dnssec.Enabled
+	xferStore  = func() string {
+		v, _ := conf.Raw(conf.AdminINI, "email_storage_location")
+		return text.Xargs(v)
+	}
+	// xferQuota is what's left of the account's disk quota in bytes, -1 without one
+	xferQuota = func(ctx string) int64 {
+		for _, l := range strings.Split(sh.C("repquota", "-au").NoErr().Str(), "\n") {
+			if name, row, ok := diskquota.ParseLine(l); ok && name == ctx {
+				if hard := text.Atoi(row.DiskHard); hard > 0 {
+					return max(0, int64(hard-text.Atoi(row.DiskUsed))) * 1024
+				}
+			}
+		}
+		return -1
+	}
 )
 
 const xferWebRoot = "/var/www/html"
@@ -90,6 +107,8 @@ type xferSite struct{ name, kind, container, domainID string }
 type xferAccount struct {
 	name, ctx string
 	suspended bool
+	isNew     bool // not made yet, --new-plan
+	id        string
 	domains   []xferDomain
 	sites     []xferSite
 	limits    map[string]int // 0 is unlimited
@@ -108,6 +127,21 @@ type xferPlan struct {
 	items              []xferItem
 	bytes, files       int64
 	blockers, warnings []string
+
+	// what the transfer itself works with
+	dirs   []string
+	dbs    []*xferDB
+	apps   []xferApp
+	phps   []string
+	crons  []xferCron
+	mail   []string
+	before map[string]int
+}
+
+// xferApp is a container that moves, a shared one keeps running for the websites that stay
+type xferApp struct {
+	name   string
+	shared bool
 }
 
 func (p *xferPlan) block(f string, a ...any) { p.blockers = append(p.blockers, fmt.Sprintf(f, a...)) }
@@ -121,20 +155,34 @@ func (p *xferPlan) add(key, label string, details []string) {
 }
 
 func transferHelp() {
-	fmt.Println("Usage: opencli domains-transfer <DOMAIN> <USERNAME> --check [--json]")
+	fmt.Println("Usage:")
+	fmt.Println("  opencli domains-transfer <DOMAIN> <USERNAME> --check [--json]      list what moves and what stops it, nothing is changed")
+	fmt.Println("  opencli domains-transfer <DOMAIN> --new-plan=<PLAN> --check        the same for a user that doesn't exist yet")
+	fmt.Println("  opencli domains-transfer <DOMAIN> <USERNAME> [-y]                  move the domain, -y doesn't ask about warnings")
+	fmt.Println("  opencli domains-transfer <DOMAIN> --undo                           put the websites back after a transfer that was killed")
+	fmt.Println("  opencli domains-transfer <DOMAIN> --delete-source [-y]             delete the files and databases left at the old user")
 	fmt.Println("Docs: https://openpanel.com/docs/opencli/domains/#transfer-a-domain")
 	cli.Exit(1)
 }
 
 func transfer(args []string) int {
-	check, asJSON := false, false
+	check, asJSON, yes, undo, deleteSource, newPlan := false, false, false, false, false, ""
 	var pos []string
 	for _, a := range args {
+		plan, isPlan := strings.CutPrefix(a, "--new-plan=")
 		switch {
+		case isPlan && plan != "":
+			newPlan = plan
 		case a == "--check":
 			check = true
 		case a == "--json":
 			asJSON = true
+		case a == "-y":
+			yes = true
+		case a == "--undo":
+			undo = true
+		case a == "--delete-source":
+			deleteSource = true
 		case strings.HasPrefix(a, "-"):
 			fmt.Println("Unknown option: " + a)
 			transferHelp()
@@ -142,36 +190,77 @@ func transfer(args []string) int {
 			pos = append(pos, a)
 		}
 	}
-	if len(pos) != 2 {
-		transferHelp()
+	want := 2
+	if undo || deleteSource || newPlan != "" {
+		want = 1
 	}
-	if !check {
-		cli.Fail("Error: only --check is available for now, it lists what would move without changing anything.")
+	if len(pos) != want || (asJSON || newPlan != "") && !check || undo && deleteSource || check && (undo || deleteSource) || !xferNameRe.MatchString(pos[0]) {
+		transferHelp()
 	}
 	db.Require()
 	domain := strings.ToLower(pos[0])
+	if undo {
+		return transferUndo(domain)
+	}
+	if deleteSource {
+		return transferDeleteSource(domain, yes)
+	}
 	owner := db.Value("SELECT u.username FROM domains d JOIN users u ON u.id = d.user_id WHERE d.domain_url = '" + db.Escape(domain) + "' LIMIT 1")
 	if owner == "" {
 		cli.Fail("Error: domain '%s' not found in the database.", domain)
 	}
-	from, to := xferLoad(owner), xferLoad(db.StoredName(pos[1]))
-	if to == nil {
+	var to *xferAccount
+	if newPlan != "" {
+		if to = xferNew(newPlan); to == nil {
+			cli.Fail("Error: plan '%s' does not exist.", newPlan)
+		}
+	} else if to = xferLoad(db.StoredName(strings.ToLower(pos[1]))); to == nil {
 		cli.Fail("Error: user '%s' does not exist.", pos[1])
 	}
+	from := xferLoad(owner)
 	if from == nil {
 		cli.Fail("Error: could not read the account of '%s'.", owner)
 	}
+	if !check {
+		unlock, msg := cli.LockAccounts("domains-transfer", []string{from.name, to.name}, false)
+		if msg != "" {
+			cli.Fail("Error: %s", msg)
+		}
+		defer unlock()
+	}
 	p := planTransfer(domain, from, to, conf.Get(conf.Panel, "permit_subdomain_sharing") == "yes")
+	if !check {
+		return p.run(yes)
+	}
 	if asJSON {
 		fmt.Println(p.json())
 	} else {
 		p.print()
+		fmt.Println("\nNothing was changed.")
 	}
 	if len(p.blockers) > 0 {
 		return 1
 	}
 	return 0
 }
+
+// the name goes into paths and SQL
+var xferNameRe = rx.New(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$`)
+
+// xferNew is an account as user-add would make it, only its limits count
+func xferNew(plan string) *xferAccount {
+	rows := db.Rows("SELECT domains_limit, websites_limit, email_limit, ftp_limit, db_limit FROM plans WHERE name = '" + db.Escape(plan) + "' LIMIT 1")
+	if len(rows) != 1 || len(rows[0]) != 5 {
+		return nil
+	}
+	a := &xferAccount{name: "the new user", limits: map[string]int{}, isNew: true}
+	for i, k := range xferLimits {
+		a.limits[k] = text.Atoi(rows[0][i])
+	}
+	return a
+}
+
+var xferLimits = []string{"domains", "websites", "emails", "ftp", "databases"}
 
 // xferLoad reads an account by its name in the users table, suspended ones have a prefix there
 func xferLoad(stored string) *xferAccount {
@@ -181,11 +270,11 @@ func xferLoad(stored string) *xferAccount {
 		return nil
 	}
 	r := rows[0]
-	a := &xferAccount{name: stored, ctx: r[1], limits: map[string]int{}}
+	a := &xferAccount{name: stored, ctx: r[1], id: r[0], limits: map[string]int{}}
 	if m := xferSuspendedRe.FindString(stored); m != "" {
 		a.name, a.suspended = stored[len(m):], true
 	}
-	for i, k := range []string{"domains", "websites", "emails", "ftp", "databases"} {
+	for i, k := range xferLimits {
 		a.limits[k] = text.Atoi(r[i+2])
 	}
 	for _, d := range db.Rows("SELECT domain_url, docroot, php_version, domain_id FROM domains WHERE user_id = " + r[0] + " ORDER BY domain_url") {
@@ -333,16 +422,24 @@ func planTransfer(domain string, from, to *xferAccount, sharing bool) *xferPlan 
 		}
 	}
 	p.scanDomains()
-	dirs := p.scanFiles(stay)
-	p.scanDatabases(dirs, stay)
+	p.dirs = p.scanFiles(stay)
+	p.scanDatabases(p.dirs, stay)
 	p.scanWebserver()
-	apps := p.scanApps(stay)
-	p.scanCrons(apps)
+	p.scanCrons(p.scanApps(stay))
 	p.scanGit()
 	p.scanProxy()
 	p.scanDNS()
 	p.scanMail()
-	p.scanFTP(dirs)
+	p.scanFTP(p.dirs)
+	// databases are counted by now too
+	if free := xferDisk(xferHomes); free >= 0 && p.bytes > free/10*9 {
+		p.block("Not enough disk space: %s needed, %s free.", xferSize(p.bytes), xferSize(free))
+	}
+	if !to.isNew {
+		if left := xferQuota(to.ctx); left >= 0 && p.bytes > left {
+			p.block("The disk limit of %s leaves %s, %s is needed.", to.name, xferSize(left), xferSize(p.bytes))
+		}
+	}
 	return p
 }
 
@@ -373,6 +470,12 @@ func (p *xferPlan) scanDomains() {
 	for _, d := range p.domains {
 		names = append(names, d.name)
 		ids[d.id] = true
+		if strings.HasSuffix(d.name, ".onion") {
+			p.block("%s is a Tor website, those can't be transferred.", d.name)
+		}
+		if st := domainlock.Load(d.name); len(st.Services) > 0 || websiteSuspended(d.name) {
+			p.block("%s is suspended, unsuspend the domain first.", d.name)
+		}
 	}
 	p.add("domains", "Domains", names)
 	have := xferApex(p.to.domains)
@@ -426,9 +529,6 @@ func (p *xferPlan) scanFiles(stay []xferDomain) []string {
 		}
 	}
 	p.add("files", "Files", details)
-	if free := xferDisk(p.to.home()); free >= 0 && p.bytes > free/10*9 {
-		p.block("Not enough disk space: %s needed, %s free.", xferSize(p.bytes), xferSize(free))
-	}
 	return dirs
 }
 
@@ -442,65 +542,105 @@ func xferSize(n int64) string {
 
 // xferConfig is where an application keeps its database settings
 type xferConfig struct {
-	file           string
-	name, user, db *regexp.Regexp
+	file                       string
+	name, user, pass, host, db *regexp.Regexp
 }
 
+// each one captures what's before the value and the value, so it can be replaced
 func xferDefine(key string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^[ \t]*define\([ \t]*['"]` + key + `['"][ \t]*,[ \t]*['"]([^'"]+)['"]`)
+	return regexp.MustCompile(`(?m)^([ \t]*define\([ \t]*['"]` + key + `['"][ \t]*,[ \t]*)('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`)
 }
 
 func xferVar(key string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^[ \t]*(?:(?:public|var|protected)[ \t]+)?\$` + key + `[ \t]*=[ \t]*['"]([^'"]+)['"]`)
+	return regexp.MustCompile(`(?m)^([ \t]*(?:(?:public|var|protected)[ \t]+)?\$` + key + `[ \t]*=[ \t]*)('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`)
 }
 
 func xferKey(key string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^[ \t]*['"]` + key + `['"][ \t]*=>[ \t]*['"]([^'"]+)['"]`)
+	return regexp.MustCompile(`(?m)^([ \t]*['"]` + key + `['"][ \t]*=>[ \t]*)('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")`)
 }
 
 func xferEnv(key string) *regexp.Regexp {
-	return regexp.MustCompile(`(?m)^[ \t]*` + key + `[ \t]*=[ \t]*['"]?([^'"\s#]+)`)
+	return regexp.MustCompile(`(?m)^([ \t]*` + key + `[ \t]*=[ \t]*)('[^'\n]*'|"(?:[^"\\\n]|\\.)*"|[^'"\s#][^\s]*)`)
 }
 
 var xferConfigs = []xferConfig{
-	{"wp-config.php", xferDefine("DB_NAME"), xferDefine("DB_USER"), nil},
-	{"configuration.php", xferVar("db"), xferVar("user"), xferVar("dbtype")},
-	{"app/config/parameters.php", xferKey("database_name"), xferKey("database_user"), nil},
-	{"sites/default/settings.php", xferKey("database"), xferKey("username"), xferKey("driver")},
-	{"LocalSettings.php", xferVar("wgDBname"), xferVar("wgDBuser"), xferVar("wgDBtype")},
-	{"config.php", xferDefine("DB_DATABASE"), xferDefine("DB_USERNAME"), xferDefine("DB_DRIVER")},
-	{"config.php", xferVar("dbname"), xferVar("dbuser"), xferVar("dbms")},
-	{"config.php", xferVar(`CFG->dbname`), xferVar(`CFG->dbuser`), xferVar(`CFG->dbtype`)},
-	{"config/config.ini.php", xferEnv("dbname"), xferEnv("username"), nil},
-	{".env", xferEnv("DB_DATABASE"), xferEnv("DB_USERNAME"), xferEnv("DB_CONNECTION")},
+	{"wp-config.php", xferDefine("DB_NAME"), xferDefine("DB_USER"), xferDefine("DB_PASSWORD"), xferDefine("DB_HOST"), nil},
+	{"configuration.php", xferVar("db"), xferVar("user"), xferVar("password"), xferVar("host"), xferVar("dbtype")},
+	{"app/config/parameters.php", xferKey("database_name"), xferKey("database_user"), xferKey("database_password"), xferKey("database_host"), nil},
+	{"sites/default/settings.php", xferKey("database"), xferKey("username"), xferKey("password"), xferKey("host"), xferKey("driver")},
+	{"LocalSettings.php", xferVar("wgDBname"), xferVar("wgDBuser"), xferVar("wgDBpassword"), xferVar("wgDBserver"), xferVar("wgDBtype")},
+	{"config.php", xferDefine("DB_DATABASE"), xferDefine("DB_USERNAME"), xferDefine("DB_PASSWORD"), xferDefine("DB_HOSTNAME"), xferDefine("DB_DRIVER")},
+	{"config.php", xferVar("dbname"), xferVar("dbuser"), xferVar("dbpasswd"), xferVar("dbhost"), xferVar("dbms")},
+	{"config.php", xferVar(`CFG->dbname`), xferVar(`CFG->dbuser`), xferVar(`CFG->dbpass`), xferVar(`CFG->dbhost`), xferVar(`CFG->dbtype`)},
+	{"config/config.ini.php", xferEnv("dbname"), xferEnv("username"), xferEnv("password"), xferEnv("host"), nil},
+	{".env", xferEnv("DB_DATABASE"), xferEnv("DB_USERNAME"), xferEnv("DB_PASSWORD"), xferEnv("DB_HOST"), xferEnv("DB_CONNECTION")},
 }
 
-type xferDB struct{ name, user, file string }
-
-// findDatabase looks for database settings in a website's folder. With several matches the last counts, like php does for a variable
-func (a *xferAccount) findDatabase(dir string) (d xferDB, postgres bool) {
-	last := func(re *regexp.Regexp, s string) string {
-		if re == nil {
-			return ""
-		}
-		m := re.FindAllStringSubmatch(s, -1)
-		if len(m) == 0 {
-			return ""
-		}
-		return m[len(m)-1][1]
+// xferValue takes the quotes and escapes off, php only knows \' and \\ in single quotes
+func xferValue(v string) string {
+	if len(v) < 2 || v[0] != '\'' && v[0] != '"' {
+		return v
 	}
-	for _, c := range xferConfigs {
-		s := a.htmlFile(dir + "/" + c.file)
+	q := v[:1]
+	v = v[1 : len(v)-1]
+	return strings.NewReplacer(`\\`, `\`, `\`+q, q).Replace(v)
+}
+
+// xferLast is the value that counts when a setting is there more than once
+func xferLast(re *regexp.Regexp, s string) string {
+	if re == nil {
+		return ""
+	}
+	m := re.FindAllStringSubmatch(s, -1)
+	if len(m) == 0 {
+		return ""
+	}
+	return xferValue(m[len(m)-1][2])
+}
+
+// xferSet replaces a value where it's the old one, in the same quotes. Names and hosts have nothing to escape
+func xferSet(re *regexp.Regexp, s, old, val string) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		p := re.FindStringSubmatch(m)
+		if xferValue(p[2]) != old {
+			return m
+		}
+		q := ""
+		if c := p[2][:1]; c == "'" || c == `"` {
+			q = c
+		}
+		return p[1] + q + val + q
+	})
+}
+
+type xferDB struct {
+	name, user, pass, host string
+	files                  []xferFile // every config of the domain that uses it
+	newName, newUser       string
+}
+
+type xferFile struct {
+	path string
+	conf int
+}
+
+// findDatabase looks for database settings in a website's folder
+func (a *xferAccount) findDatabase(dir string) (d *xferDB, postgres bool) {
+	for i, c := range xferConfigs {
+		file := dir + "/" + c.file
+		s := a.htmlFile(file)
 		// wordpress also takes it from one folder up
 		if s == "" && c.file == "wp-config.php" && a.htmlFile(dir+"/wp-settings.php") != "" {
-			s = a.htmlFile(path.Dir(dir) + "/" + c.file)
+			file = path.Dir(dir) + "/" + c.file
+			s = a.htmlFile(file)
 		}
-		if name := last(c.name, s); name != "" {
-			kind := strings.ToLower(last(c.db, s))
-			return xferDB{name, last(c.user, s), dir + "/" + c.file}, strings.Contains(kind, "pgsql") || strings.Contains(kind, "postgres")
+		if name := xferLast(c.name, s); name != "" {
+			kind := strings.ToLower(xferLast(c.db, s))
+			return &xferDB{name: name, user: xferLast(c.user, s), pass: xferLast(c.pass, s), host: xferLast(c.host, s), files: []xferFile{{file, i}}},
+				strings.Contains(kind, "pgsql") || strings.Contains(kind, "postgres")
 		}
 	}
-	return xferDB{}, false
+	return nil, false
 }
 
 // xferDBDir is the folder mysql keeps a database in, everything but letters, digits and _ is encoded
@@ -515,6 +655,9 @@ func xferDBDir(name string) string {
 	}
 	return b.String()
 }
+
+// what MySQL and this command can quote without surprises
+var xferDBNameRe = rx.New(`^[A-Za-z0-9_.-]+$`)
 
 func (a *xferAccount) databases() []string {
 	ents, _ := os.ReadDir(a.volume("mysql_data"))
@@ -544,24 +687,29 @@ func (a *xferAccount) siteDirs(domains []xferDomain) []string {
 
 func (p *xferPlan) scanDatabases(dirs []string, stay []xferDomain) {
 	var details []string
-	seen := map[string]bool{}
 	there := p.to.databases()
 	for _, dir := range p.from.siteDirs(p.domains) {
 		if !slices.ContainsFunc(dirs, func(o string) bool { return xferUnder(dir, o) }) {
 			continue
 		}
 		d, postgres := p.from.findDatabase(dir)
-		if d.name == "" || seen[d.name] {
+		if d == nil {
 			continue
 		}
-		seen[d.name] = true
 		if postgres {
-			details = append(details, d.name+" (PostgreSQL, user "+xferOr(d.user, "unknown")+")")
+			p.block("%s uses the PostgreSQL database %s, those can't be transferred yet.", d.files[0].path, d.name)
+			continue
+		}
+		if i := slices.IndexFunc(p.dbs, func(o *xferDB) bool { return o.name == d.name }); i >= 0 {
+			if p.dbs[i].user != d.user {
+				p.block("%s and %s use the database %s with different users.", p.dbs[i].files[0].path, d.files[0].path, d.name)
+			}
+			p.dbs[i].files = append(p.dbs[i].files, d.files...)
 			continue
 		}
 		folder := p.from.volume("mysql_data") + "/" + xferDBDir(d.name)
 		if !conf.IsDir(folder) {
-			p.warn("%s uses the database %s, which is not in this account. It is not copied.", d.file, d.name)
+			p.warn("%s uses the database %s, which is not in this account. It is not copied.", d.files[0].path, d.name)
 			continue
 		}
 		var size int64
@@ -572,12 +720,19 @@ func (p *xferPlan) scanDatabases(dirs []string, stay []xferDomain) {
 			}
 		}
 		p.bytes += size
+		p.dbs = append(p.dbs, d)
 		details = append(details, fmt.Sprintf("%s (%s, user %s)", d.name, xferSize(size), xferOr(d.user, "unknown")))
+		if d.user == "" || d.pass == "" || !xferDBNameRe.MatchString(d.name) || !xferDBNameRe.MatchString(d.user) {
+			p.block("The database name, user and password could not be read from %s.", d.files[0].path)
+		}
+		if !xferUnder(d.files[0].path, dir) && !slices.ContainsFunc(dirs, func(o string) bool { return xferUnder(d.files[0].path, o) }) {
+			p.block("The settings of %s are in %s, outside of the folder that moves.", dir, d.files[0].path)
+		}
 		if slices.Contains(there, xferDBDir(d.name)) {
-			p.warn("%s already has a database named %s. The copy gets a new name and %s is changed to use it.", p.to.name, d.name, d.file)
+			p.warn("%s already has a database named %s. The copy gets a new name and %s is changed to use it.", p.to.name, d.name, d.files[0].path)
 		}
 		for _, s := range p.from.siteDirs(stay) {
-			if o, _ := p.from.findDatabase(s); o.name == d.name {
+			if o, _ := p.from.findDatabase(s); o != nil && o.name == d.name {
 				p.warn("The database %s is also used by %s, which stays with %s. After the transfer each has its own copy.", d.name, s, p.from.name)
 			}
 		}
@@ -594,13 +749,13 @@ func (p *xferPlan) scanDatabases(dirs []string, stay []xferDomain) {
 	}
 	for _, s := range p.from.sites {
 		dir, ok := ids[s.domainID]
-		if !ok || s.container != "" || strings.Contains(strings.ToLower(s.kind), "builder") {
+		if !ok || strings.Contains(strings.ToLower(s.kind), "builder") {
 			continue
 		}
 		if _, sub, isSub := strings.Cut(strings.Trim(s.name, "/"), "/"); isSub {
 			dir += "/" + sub
 		}
-		if d, _ := p.from.findDatabase(dir); d.name == "" {
+		if d, _ := p.from.findDatabase(dir); d == nil {
 			p.warn("No database settings were found for %s. If it uses a database, copy it by hand.", s.name)
 		}
 	}
@@ -621,9 +776,14 @@ func xferINI(s string) map[string]string {
 func (p *xferPlan) scanWebserver() {
 	var details, versions []string
 	a, b := p.from.env("WEB_SERVER"), p.to.env("WEB_SERVER")
+	if a == "caddy" || b == "caddy" {
+		p.block("The old caddy mode can't be transferred, switch the account first: opencli php-listen <USERNAME> socket")
+	}
 	for _, d := range p.domains {
 		if p.from.vhost(d.name) != "" {
 			details = append(details, d.name)
+		} else {
+			p.warn("%s has no VirtualHost file, a new one is made.", d.name)
 		}
 		if d.php != "" && !slices.Contains(versions, d.php) {
 			versions = append(versions, d.php)
@@ -633,6 +793,7 @@ func (p *xferPlan) scanWebserver() {
 	if a != b && a != "" && b != "" {
 		p.warn("%s uses %s and %s uses %s. New VirtualHost files are made, changes in the old ones and rules in .htaccess may need to be done again.", p.from.name, a, p.to.name, b)
 	}
+	p.phps = versions
 	p.add("php", "PHP versions", versions)
 	for _, v := range versions {
 		x, y := xferINI(p.from.read("php.ini/"+v+".ini")), xferINI(p.to.read("php.ini/"+v+".ini"))
@@ -669,18 +830,27 @@ func (p *xferPlan) scanApps(stay []xferDomain) []string {
 		}
 	}
 	sort.Strings(apps)
+	if len(apps) > 0 && !p.to.isNew && p.from.env("WEB_SERVER") != p.to.env("WEB_SERVER") {
+		p.block("%s and %s have different webservers. With application containers they have to be the same.", p.from.name, p.to.name)
+	}
+	compose := p.from.read("docker-compose.yml")
 	for _, c := range apps {
+		app := xferApp{name: c}
 		if !slices.Contains(services, c) {
-			p.warn("The container %s is not in docker-compose.yml of %s, it can't be made again for %s.", c, p.from.name, p.to.name)
+			p.block("The container %s is not in docker-compose.yml of %s, it can't be made again for %s.", c, p.from.name, p.to.name)
+		} else if why := xferServiceProblem(xferService(compose, c)); why != "" {
+			p.block("The container %s can't move, %s.", c, why)
 		}
 		if slices.Contains(there, c) {
-			p.warn("%s already has a container named %s. The one that moves gets a new name.", p.to.name, c)
+			p.block("%s already has a container named %s, rename or remove one of them first.", p.to.name, c)
 		}
 		for _, d := range stay {
 			if len(vhostApps(p.from.vhost(d.name), []string{c})) > 0 {
+				app.shared = true
 				p.warn("The container %s is also used by %s, which stays with %s. After the transfer each has its own.", c, d.name, p.from.name)
 			}
 		}
+		p.apps = append(p.apps, app)
 	}
 	p.add("containers", "Application containers", apps)
 	return apps
@@ -691,24 +861,38 @@ var (
 	xferKVRe  = regexp.MustCompile(`^(container|command)[ \t]*=[ \t]*(.*)$`)
 )
 
-type xferCron struct{ name, container, command string }
+type xferCron struct {
+	name, container, command string
+	text                     string // the block as it is in the file
+}
 
 // xferCrons reads crons.ini, a disabled job is the same block commented out
 func xferCrons(s string) []xferCron {
 	var out []xferCron
-	for _, l := range strings.Split(s, "\n") {
-		l = strings.TrimSpace(strings.TrimLeft(l, "# \t"))
+	for _, raw := range strings.Split(s, "\n") {
+		l := strings.TrimSpace(strings.TrimLeft(raw, "# \t"))
 		if m := xferJobRe.FindStringSubmatch(l); m != nil {
 			out = append(out, xferCron{name: m[1]})
-		} else if m := xferKVRe.FindStringSubmatch(l); m != nil && len(out) > 0 {
+		} else if strings.HasPrefix(l, "[") {
+			// [global] and such, the lines after it are nobody's job
+			out = append(out, xferCron{})
+		}
+		if len(out) == 0 || out[len(out)-1].name == "" {
+			continue
+		}
+		c := &out[len(out)-1]
+		if strings.TrimSpace(raw) != "" {
+			c.text += raw + "\n"
+		}
+		if m := xferKVRe.FindStringSubmatch(l); m != nil {
 			if m[1] == "container" {
-				out[len(out)-1].container = m[2]
+				c.container = m[2]
 			} else {
-				out[len(out)-1].command = m[2]
+				c.command = m[2]
 			}
 		}
 	}
-	return out
+	return slices.DeleteFunc(out, func(c xferCron) bool { return c.name == "" })
 }
 
 // xferMentions finds a path or a domain in a command as a whole, so example.com isn't found in myexample.com or example.community
@@ -725,6 +909,7 @@ func (p *xferPlan) scanCrons(apps []string) {
 		}
 		if hit {
 			details = append(details, c.name)
+			p.crons = append(p.crons, c)
 		}
 	}
 	p.add("crons", "Cron jobs", details)
@@ -742,9 +927,8 @@ func (p *xferPlan) scanGit() {
 			details = append(details, r.Name)
 		}
 	}
-	p.add("git", "Git repositories", details)
 	if len(details) > 0 {
-		p.warn("Repositories cloned over SSH use the key of %s. Add the key of %s as a deploy key too.", p.from.name, p.to.name)
+		p.warn("Git repositories don't move, only the deployed files. Add them again for %s: %s.", p.to.name, strings.Join(details, ", "))
 	}
 }
 
@@ -756,7 +940,7 @@ func (p *xferPlan) scanProxy() {
 	for _, d := range p.domains {
 		s := conf.Read(xferEtc + "/caddy/domains/" + d.name + ".conf")
 		if s == "" {
-			p.warn("%s has no Caddy file, a new one is made.", d.name)
+			p.block("%s has no Caddy file.", d.name)
 			continue
 		}
 		var has []string
@@ -786,9 +970,6 @@ func (p *xferPlan) scanProxy() {
 		if strings.Contains(s, "/ssl/custom/") {
 			has = append(has, "custom SSL")
 		}
-		if st := domainlock.Load(d.name); len(st.Services) > 0 || websiteSuspended(d.name) {
-			has = append(has, "suspension")
-		}
 		has = append(has, "SSL", "access log")
 		details = append(details, d.name+": "+strings.Join(has, ", "))
 	}
@@ -812,16 +993,17 @@ func (p *xferPlan) scanDNS() {
 		details = append(details, s)
 	}
 	p.add("dns", "DNS zones", details)
-	ip := func(a *xferAccount) string {
-		var o struct {
-			IP string `json:"ip"`
-		}
-		json.Unmarshal([]byte(conf.Read(xferEtc+"/openpanel/core/users/"+a.name+"/ip.json")), &o)
-		return o.IP
-	}
-	if a, b := ip(p.from), ip(p.to); a != b {
+	if a, b := p.from.dedicatedIP(), p.to.dedicatedIP(); a != b {
 		p.warn("The IP address changes from %s to %s. Zones on this server are updated, DNS hosted elsewhere has to be changed by hand.", xferOr(a, "the shared one"), xferOr(b, "the shared one"))
 	}
+}
+
+func (a *xferAccount) dedicatedIP() string {
+	var o struct {
+		IP string `json:"ip"`
+	}
+	json.Unmarshal([]byte(conf.Read(xferEtc+"/openpanel/core/users/"+a.name+"/ip.json")), &o)
+	return o.IP
 }
 
 func (p *xferPlan) scanMail() {
@@ -847,6 +1029,10 @@ func (p *xferPlan) scanMail() {
 		return out
 	}
 	accounts := pick("postfix-accounts.cf")
+	p.mail = accounts
+	if len(accounts) > 0 && !strings.HasPrefix(xferStore(), "/") {
+		p.block("Emails are stored in the home folders of users, domains with email accounts can't be transferred with that storage.")
+	}
 	p.add("emails", "Email accounts with their messages, filters and quotas", accounts)
 	p.add("aliases", "Email aliases", pick("postfix-virtual.cf"))
 	var other []string
@@ -916,7 +1102,6 @@ func (p *xferPlan) print() {
 			fmt.Println("  - " + l)
 		}
 	}
-	fmt.Println("\nNothing was changed.")
 }
 
 func (p *xferPlan) json() string {

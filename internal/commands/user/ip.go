@@ -57,6 +57,32 @@ func init() {
 	})
 }
 
+// domains-transfer uses it for a domain that moves between users with different addresses
+func init() {
+	cli.Register(&cli.Command{
+		Name:   "user-ip-domain",
+		Desc:   "Internal helper for domains-transfer.",
+		Usage:  "opencli user-ip-domain <DOMAIN> <OLD_IP|shared> <NEW_IP|shared>",
+		Hidden: true,
+		Run: func(args []string) int {
+			c := &ipCtx{serverIP: text.Field(sh.C("hostname", "-I").NoErr().Str(), 1)}
+			ip := func(s string) string {
+				if s == "shared" {
+					return c.serverIP
+				}
+				return s
+			}
+			c.oldIP = ip(cli.Arg(args, 1))
+			to := ip(cli.Arg(args, 2))
+			if len(args) != 3 || net.ParseIP(c.oldIP) == nil || net.ParseIP(to) == nil {
+				return 1
+			}
+			c.editDomains(args[:1], to)
+			return 0
+		},
+	})
+}
+
 const (
 	ipJSONBase = "/etc/openpanel/openpanel/core/users"
 	ipZoneDir  = "/etc/bind/zones"
@@ -258,8 +284,12 @@ func ipReplace(zone, old, ip string) string {
 
 func (c *ipCtx) editDomainFiles(ip string) {
 	domains, _ := sh.Opencli("domains-user", c.username).Out()
+	c.editDomains(strings.Fields(domains), ip)
+}
+
+func (c *ipCtx) editDomains(domains []string, ip string) {
 	caddyChanged, bindChanged := false, false
-	for _, d := range strings.Fields(domains) {
+	for _, d := range domains {
 		h1 := "http://" + d + ", http://*." + d + " {"
 		h2 := "https://" + d + ", https://*." + d + " {"
 		cf := caddyVhostDir + "/" + d + ".conf"
