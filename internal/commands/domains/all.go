@@ -31,7 +31,9 @@ package domains
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
@@ -47,9 +49,14 @@ func init() {
 	})
 }
 
+var listTimeout = 30 * time.Second
+
 var digitRuns = rx.New(`[0-9]+`)
 
 func jsonQuote(s string) string { return strings.ReplaceAll(s, `"`, `\"`) }
+
+// a connection lost while the firewall or network restarts never answers, ImunifyAV waited 33 hours for this list
+func listQuery(q string) (string, error) { return db.Cmd(q, "-s", "-N").Timeout(listTimeout).Out() }
 
 func all(args []string) int {
 	db.Require()
@@ -81,7 +88,11 @@ func all(args []string) int {
 	} else {
 		query = "SELECT " + fields + " FROM domains"
 	}
-	domains := dbOut(query, 0)
+	domains, err := listQuery(query)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Domains could not be read from the database: "+err.Error())
+		return 1
+	}
 	if domains == "" {
 		fmt.Println("No domains found in the database.")
 		return 0
