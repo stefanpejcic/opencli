@@ -82,7 +82,7 @@ const suForceReload = `sed -i -E 's|^[0-9a-f]+( +/tmp/docker-mailserver/postfix-
 
 // suWaitOwner checks that dovecot delivers as the account's user. A mailserver that is still starting can read the accounts file before the
 // uid is in it and takes the file with the uid as already applied, every mail to that mailbox then fails.
-func suWaitOwner(address, uid string) {
+func suWaitOwner(address, uid string) bool {
 	for i := 1; i <= 12; i++ {
 		time.Sleep(5 * time.Second)
 		out, err := sh.C("podman", "exec", container, "doveadm", "user", "-f", "uid", address).Quiet().Out()
@@ -90,12 +90,13 @@ func suWaitOwner(address, uid string) {
 			continue
 		}
 		if strings.TrimSpace(out) == uid {
-			return
+			return true
 		}
 		if i%4 == 0 {
 			sh.C("podman", "exec", container, "sh", "-c", suForceReload).Quiet().Run()
 		}
 	}
+	return false
 }
 
 // suDomainLock makes the mailserver use what a suspension changed, sessions that are open would go on without this

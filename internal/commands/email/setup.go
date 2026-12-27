@@ -423,18 +423,22 @@ func suSetUID(email, uid string) {
 		if !strings.HasPrefix(l, email+"|") {
 			return l, true
 		}
-		f := strings.Split(l, "|")
-		if len(f) < 2 {
-			f = append(f, "")
-		}
-		// email|hash, then the uid
-		return f[0] + "|" + f[1] + "|" + uid, true
+		return suUIDLine(l, uid), true
 	}
 	if suAccountsOnHost() {
 		suEdit(suAccounts, set)
 		return
 	}
 	suEditInContainer(suAccountsInContainer, set)
+}
+
+// suUIDLine is email|hash, then the uid
+func suUIDLine(l, uid string) string {
+	f := strings.Split(l, "|")
+	if len(f) < 2 {
+		f = append(f, "")
+	}
+	return f[0] + "|" + f[1] + "|" + uid
 }
 
 // the mailserver sees its config dir as /tmp/docker-mailserver
