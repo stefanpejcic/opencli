@@ -164,6 +164,13 @@ func (t *transferJob) execThere(name, script string) string {
 	return t.podmanThere("exec -i " + name + " sh -c " + shellQuote(script))
 }
 
+// phpReady waits for php-fpm on its socket or on port 9000 (2328 in hex), all versions share /run/php
+func phpReady(name string) string {
+	sock := "/run/php/" + name + "/www.sock"
+	return "for i in $(seq 60); do if [ -S " + sock + " ] && grep -qF " + sock + " /proc/net/unix; then exit 0; fi; " +
+		"grep -qi ':2328 .* 0A ' /proc/net/tcp /proc/net/tcp6 2>/dev/null && exit 0; sleep 0.5; done; exit 1"
+}
+
 func (t *transferJob) dbReadyThere(name string) bool {
 	return t.ssh(t.execThere(name, dbReady)).Stdin("").Quiet().OK()
 }

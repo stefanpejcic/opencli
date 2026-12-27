@@ -483,6 +483,12 @@ func (t *transferJob) goLive(domains []string) {
 		}
 		time.Sleep(time.Second)
 	}
+	// a static homepage answers before php does
+	for _, n := range rest {
+		if strings.HasPrefix(n, "php-fpm-") && !t.ssh(t.execThere(n, phpReady(n))).Stdin("").Quiet().OK() {
+			t.log("[!] Warning: " + n + " doesn't answer on the destination, check it.")
+		}
+	}
 	if before > 0 && up == 0 {
 		fail("The websites don't answer on the destination.")
 	}
