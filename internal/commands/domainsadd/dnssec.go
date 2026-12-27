@@ -65,6 +65,8 @@ func dnssecSign(zone string) {
 }
 
 func dnssecReload(zone string) {
+	// a reload keeps the file name the server started with, only this makes it take the .signed one
+	sh.C("podman", "exec", "openpanel_dns", "rndc", "reconfig").Quiet().Run()
 	if sh.Opencli("domains-dns", "reload", zone).Quiet().Run() != nil {
 		dnssecFail("Failed to reload the DNS zone")
 	}

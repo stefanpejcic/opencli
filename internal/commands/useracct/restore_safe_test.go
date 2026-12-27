@@ -172,3 +172,14 @@ func TestTarGuardedStops(t *testing.T) {
 		t.Fatal("it went on with a full disk")
 	}
 }
+
+func TestRestoreFTPHash(t *testing.T) {
+	for h, ok := range map[string]bool{
+		"$6$ab+cd/EFgh12$xyz./AB": true, "$6$rounds=5000$ab$cd": true,
+		"$6$ab|1$cd": false, "$6$ab cd$ef": false, "$6$a`id`$b": false, "plain": false, "": false,
+	} {
+		if restoreFTPHashRe.MatchString(h) != ok {
+			t.Errorf("%q: want %v", h, ok)
+		}
+	}
+}

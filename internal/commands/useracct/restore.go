@@ -1190,7 +1190,8 @@ var (
 	restoreMailLocalRe = rx.New(`^[A-Za-z0-9._%+-]*$`)
 	restoreMailRegexRe = rx.New(`^\^?[A-Za-z0-9._%+*\\-]*$`)
 	restoreDKIMSelRe   = rx.New(`^[A-Za-z0-9_-]+$`)
-	restoreFTPHashRe   = rx.New(`^\$[0-9a-z]+\$[A-Za-z0-9./$=]+$`)
+	// ftp-add makes the salt with base64, so it can have a +
+	restoreFTPHashRe = rx.New(`^\$[0-9a-z]+\$[A-Za-z0-9./$=+]+$`)
 )
 
 // mailKeyOK is an address (or @domain) on one of the domains this restore added
