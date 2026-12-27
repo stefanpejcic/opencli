@@ -231,8 +231,8 @@ func (p *xferPlan) run(yes bool) int {
 		return 1
 	}
 	r := &xferRun{p: p}
-	os.MkdirAll(xferLogDir, 0o755)
-	if f, err := os.OpenFile(xferLogDir+"/"+p.domain+"_"+time.Now().Format("2006-01-02_15-04-05")+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644); err == nil {
+	os.MkdirAll(xferLogDir, 0o700)
+	if f, err := os.OpenFile(xferLogDir+"/"+p.domain+"_"+time.Now().Format("2006-01-02_15-04-05")+".log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
 		r.logFile = f
 		defer f.Close()
 	}
