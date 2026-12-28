@@ -190,6 +190,12 @@ func xferDropLines(s string, drop []string) string {
 	return strings.Join(lines, "\n")
 }
 
+// xferNotIn are the lines that s doesn't have yet
+func xferNotIn(s string, add []string) []string {
+	have := strings.Split(s, "\n")
+	return slices.DeleteFunc(slices.Clone(add), func(l string) bool { return slices.Contains(have, l) })
+}
+
 func xferAppendLines(s string, add []string) string {
 	if len(add) == 0 {
 		return s

@@ -242,30 +242,66 @@ func xferCopyFile(src, dst *os.Root, p string) error {
 	return err
 }
 
-// xferMkdirs makes the parents of a folder and returns the first one that wasn't there, that's what a rollback removes
-func xferMkdirs(r *os.Root, rel string, uid, gid int) (made string, err error) {
+// xferMissing is the first part of rel that isn't there yet, "" when all of it is
+func xferMissing(r *os.Root, rel string) string {
+	cur := ""
+	for _, part := range strings.Split(path.Clean(rel), "/") {
+		cur = path.Join(cur, part)
+		if _, err := r.Lstat(cur); errors.Is(err, fs.ErrNotExist) {
+			return cur
+		}
+	}
+	return ""
+}
+
+// xferEmpty takes away what a transfer copied: the first folder it made, or the content when the folder was there before
+func xferEmpty(root *os.Root, rel, made string) error {
+	if made != "" {
+		return root.RemoveAll(made)
+	}
+	d, err := root.OpenRoot(rel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	f, err := d.Open(".")
+	if err != nil {
+		return err
+	}
+	names, err := f.Readdirnames(-1)
+	f.Close()
+	for _, n := range names {
+		if rerr := d.RemoveAll(n); err == nil {
+			err = rerr
+		}
+	}
+	return err
+}
+
+// xferMkdirs makes a folder with its parents
+func xferMkdirs(r *os.Root, rel string, uid, gid int) error {
 	cur := ""
 	for _, part := range strings.Split(path.Clean(rel), "/") {
 		cur = path.Join(cur, part)
 		st, err := r.Lstat(cur)
 		if err == nil {
 			if !st.IsDir() {
-				return made, fmt.Errorf("%s is not a folder", cur)
+				return fmt.Errorf("%s is not a folder", cur)
 			}
 			continue
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			return made, err
+			return err
 		}
 		if err := r.Mkdir(cur, 0o755); err != nil {
-			return made, err
-		}
-		if made == "" {
-			made = cur
+			return err
 		}
 		if err := r.Lchown(cur, uid, gid); err != nil {
-			return made, err
+			return err
 		}
 	}
-	return made, nil
+	return nil
 }

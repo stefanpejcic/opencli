@@ -27,7 +27,7 @@ var (
 	accountNameRe   = rx.New(`^[A-Za-z0-9_-][A-Za-z0-9_.-]*$`)
 	lockDir         = accountLockDir
 	// these take from minutes to hours, so the others are refused right away instead of waiting
-	longCommands = []string{"user-transfer", "user-restore"}
+	longCommands = []string{"user-transfer", "user-restore", "domains-transfer"}
 )
 
 // accountsOf gives the accounts a command changes, shared is for commands that can run next to each other but not next to the rest

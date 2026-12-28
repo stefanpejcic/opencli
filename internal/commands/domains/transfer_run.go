@@ -50,7 +50,6 @@ import (
 	"time"
 
 	"opencli/internal/backups"
-	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
@@ -82,7 +81,10 @@ type xferRun struct {
 	undos   []func()
 	stopped atomic.Bool
 	holder  *xferHolder
-	failed  int // things after the switch that need a look
+	failed  int  // things after the switch that need a look
+	stuck   bool // the rollback didn't work
+	st      xferState
+	resumed bool // --finish, some of it can be done already
 }
 
 func (r *xferRun) log(f string, a ...any) {
@@ -108,7 +110,7 @@ func (r *xferRun) stop() error {
 	return nil
 }
 
-func (r *xferRun) composeUp(a *xferAccount, services ...string) bool {
+func xferComposeUp(a *xferAccount, services ...string) bool {
 	return xferCompose(a.ctx, append([]string{"up", "-d", "--no-deps"}, services...)...).Quiet().Timeout(10 * time.Minute).OK()
 }
 
@@ -156,12 +158,22 @@ func xferStateFile(domain string) string {
 
 func xferRunning(domain string) string { return xferStateFile(domain) + ".running" }
 
-// xferState is what --undo and --delete-source work from
+// how far a transfer got, saved before each step so a killed one can always be sorted out
+const (
+	xferCopying   = "copy"   // the websites run at the old account, only copies are at the new one
+	xferPaused    = "pause"  // they are down until --undo
+	xferFinishing = "finish" // they run at the new account, --finish moves the rest
+)
+
+// xferState is what --undo, --finish and --delete-source work from
 type xferState struct {
 	Domain    string            `json:"domain"`
+	Phase     string            `json:"phase,omitempty"`
 	From      string            `json:"from"`
 	FromCtx   string            `json:"from_context"`
+	FromID    string            `json:"from_id,omitempty"`
 	To        string            `json:"to"`
+	ToID      string            `json:"to_id,omitempty"`
 	Date      string            `json:"date"`
 	Domains   []string          `json:"domains"`
 	Dirs      []string          `json:"dirs"`
@@ -169,7 +181,56 @@ type xferState struct {
 	Caddy     map[string]string `json:"caddy,omitempty"`
 	Crons     string            `json:"crons,omitempty"`
 	Apps      []string          `json:"apps,omitempty"`
+
+	// what was made at the new account
+	Made     map[string]string `json:"made,omitempty"` // folder -> the first part of it that wasn't there, empty when all of it was
+	NewDBs   []string          `json:"new_databases,omitempty"`
+	NewUsers []string          `json:"new_db_users,omitempty"`
+	NewApps  []string          `json:"new_containers,omitempty"`
+	NewEnv   []string          `json:"new_env,omitempty"`
+
+	Rest *xferRest `json:"rest,omitempty"`
 }
+
+// xferRest is the part of the plan that the last step needs
+type xferRest struct {
+	Domains [][4]string     `json:"domains"` // name, docroot, php version, id
+	Apps    map[string]bool `json:"apps"`    // true for a shared one
+	Crons   [][4]string     `json:"crons"`   // name, container, command, text
+	Mail    []string        `json:"mail"`
+}
+
+func (p *xferPlan) rest() *xferRest {
+	r := &xferRest{Apps: map[string]bool{}, Mail: p.mail}
+	for _, d := range p.domains {
+		r.Domains = append(r.Domains, [4]string{d.name, d.docroot, d.php, d.id})
+	}
+	for _, a := range p.apps {
+		r.Apps[a.name] = a.shared
+	}
+	for _, c := range p.crons {
+		r.Crons = append(r.Crons, [4]string{c.name, c.container, c.command, c.text})
+	}
+	return r
+}
+
+// plan is enough of the original one for finish
+func (s xferState) plan(from, to *xferAccount) *xferPlan {
+	p := &xferPlan{domain: s.Domain, from: from, to: to, dirs: s.Dirs, mail: s.Rest.Mail}
+	for _, d := range s.Rest.Domains {
+		p.domains = append(p.domains, xferDomain{d[0], d[1], d[2], d[3]})
+	}
+	for name, shared := range s.Rest.Apps {
+		p.apps = append(p.apps, xferApp{name, shared})
+	}
+	for _, c := range s.Rest.Crons {
+		p.crons = append(p.crons, xferCron{c[0], c[1], c[2], c[3]})
+	}
+	return p
+}
+
+// save writes how far it is
+func (r *xferRun) save() error { return r.st.save(xferRunning(r.p.domain)) }
 
 func (s xferState) save(file string) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
@@ -190,7 +251,7 @@ func xferReadState(file string) (s xferState, ok bool) {
 func xferCaddyFile(domain string) string { return xferEtc + "/caddy/domains/" + domain + ".conf" }
 
 func (r *xferRun) state() xferState {
-	s := xferState{Domain: r.p.domain, From: r.p.from.name, FromCtx: r.p.from.ctx, To: r.p.to.name, Date: time.Now().Format("2006-01-02 15:04:05"), Dirs: r.p.dirs, Databases: map[string]string{}}
+	s := xferState{Domain: r.p.domain, From: r.p.from.name, FromCtx: r.p.from.ctx, FromID: r.p.from.id, To: r.p.to.name, ToID: r.p.to.id, Date: time.Now().Format("2006-01-02 15:04:05"), Dirs: r.p.dirs, Databases: map[string]string{}}
 	for _, d := range r.p.domains {
 		s.Domains = append(s.Domains, d.name)
 	}
@@ -218,8 +279,8 @@ func (p *xferPlan) run(yes bool) int {
 		fmt.Println("Nothing was changed.")
 		return 1
 	}
-	if conf.IsFile(xferRunning(p.domain)) {
-		fmt.Printf("Error: an earlier transfer of %s was killed, put the websites back first: opencli domains-transfer %s --undo\n", p.domain, p.domain)
+	if s, ok := xferReadState(xferRunning(p.domain)); ok {
+		fmt.Printf("Error: an earlier transfer of %s was interrupted, run this first: opencli domains-transfer %s %s\n", p.domain, p.domain, s.fix())
 		return 1
 	}
 	if s, ok := xferReadState(xferStateFile(p.domain)); ok {
@@ -249,10 +310,29 @@ func (p *xferPlan) run(yes bool) int {
 	return r.transfer()
 }
 
+// fix is the option that sorts out an interrupted transfer
+func (s xferState) fix() string {
+	if s.Phase == xferFinishing {
+		return "--finish"
+	}
+	return "--undo"
+}
+
 func (r *xferRun) transfer() int {
 	start := time.Now()
 	var err error
+	putBack := true
 	if r.ids, err = newXferIDs(r.p.from, r.p.to); err == nil {
+		r.st = r.state()
+		r.st.Phase = xferCopying
+		err = r.save()
+	}
+	if err == nil {
+		r.undo(func() {
+			if putBack = !r.stuck; putBack {
+				os.Remove(xferRunning(r.p.domain))
+			}
+		})
 		for _, s := range []struct {
 			title string
 			fn    func() error
@@ -279,6 +359,10 @@ func (r *xferRun) transfer() int {
 		r.log("ERROR: %v", err)
 		r.log("Putting everything back ...")
 		r.rollback()
+		if !putBack {
+			r.log("%s stays with %s, but not everything was put back. It's tried again in a few minutes, or run: opencli domains-transfer %s --undo", r.p.domain, r.p.from.name, r.p.domain)
+			return 1
+		}
 		r.log("%s stays with %s, nothing was changed.", r.p.domain, r.p.from.name)
 		return 1
 	}
@@ -336,26 +420,22 @@ func (r *xferRun) copyFiles() error {
 			return fmt.Errorf("the website folder of %s: %v", r.p.to.name, err)
 		}
 		rel := strings.TrimPrefix(dir, xferWebRoot+"/")
-		made, err := xferMkdirs(root, rel, r.ids.toUID, r.ids.toGID)
+		made := xferMissing(root, rel)
+		if r.st.Made == nil {
+			r.st.Made = map[string]string{}
+		}
+		r.st.Made[dir] = made
+		if err := r.save(); err != nil {
+			root.Close()
+			return err
+		}
 		r.undo(func() {
 			defer root.Close()
-			if made != "" {
-				root.RemoveAll(made)
-				return
-			}
-			// the empty folder was there before
-			if d, err := root.OpenRoot(rel); err == nil {
-				if f, err := d.Open("."); err == nil {
-					names, _ := f.Readdirnames(-1)
-					f.Close()
-					for _, n := range names {
-						d.RemoveAll(n)
-					}
-				}
-				d.Close()
+			if err := xferEmpty(root, rel, made); err != nil {
+				r.log("WARNING: the copy in %s of %s was not deleted: %v", dir, r.p.to.name, err)
 			}
 		})
-		if err != nil {
+		if err := xferMkdirs(root, rel, r.ids.toUID, r.ids.toGID); err != nil {
 			return err
 		}
 	}
@@ -373,6 +453,10 @@ func (r *xferRun) prepareContainers() error {
 	for _, a := range r.p.apps {
 		block := xferService(compose, a.name)
 		lines := xferEnvLines(block, env, to.read(".env"))
+		r.st.NewApps, r.st.NewEnv = append(r.st.NewApps, a.name), append(r.st.NewEnv, lines...)
+		if err := r.save(); err != nil {
+			return err
+		}
 		r.undo(func() {
 			to.editHome("docker-compose.yml", func(s string) string { return xferDropService(s, a.name) })
 			to.editHome(".env", func(s string) string { return xferDropLines(s, lines) })
@@ -406,9 +490,15 @@ func (r *xferRun) prepareContainers() error {
 			return fmt.Errorf("%s has no service %s", to.name, s)
 		}
 	}
+	// cron runs commands only in containers that are up
+	for _, c := range r.p.crons {
+		if strings.HasPrefix(c.container, "php-fpm-") && slices.Contains(have, c.container) && !slices.Contains(up, c.container) {
+			up = append(up, c.container)
+		}
+	}
 	// up can recreate a running container, that would interrupt the other websites of the account
 	up = slices.DeleteFunc(up, func(s string) bool { return xferUp(to.ctx, s) })
-	if len(up) > 0 && !r.composeUp(to, up...) {
+	if len(up) > 0 && !xferComposeUp(to, up...) {
 		return fmt.Errorf("%s of %s did not start", strings.Join(up, ", "), to.name)
 	}
 	return nil
@@ -468,8 +558,8 @@ func (r *xferRun) pause() error {
 		r.p.before[d.name] = xferAnswer(h, d.name)
 	}
 	crons := from.read("crons.ini")
-	st := r.state()
-	st.Caddy, st.Crons = map[string]string{}, ""
+	st := &r.st
+	st.Caddy = map[string]string{}
 	for _, d := range r.p.domains {
 		b, err := os.ReadFile(xferCaddyFile(d.name))
 		if err != nil {
@@ -486,21 +576,17 @@ func (r *xferRun) pause() error {
 			apps = append(apps, a.name)
 		}
 	}
-	st.Apps = apps
-	if err := st.save(xferRunning(r.p.domain)); err != nil {
+	st.Apps, st.Phase = apps, xferPaused
+	if err := r.save(); err != nil {
 		return err
 	}
-	r.undo(func() { os.Remove(xferRunning(r.p.domain)) })
 
 	var err error
 	if r.holder, err = newXferHolder(); err != nil {
 		return err
 	}
 	r.undo(func() {
-		if !xferPutBack(st) {
-			r.log("WARNING: not everything could be put back, try again with: opencli domains-transfer %s --undo", r.p.domain)
-			st.save(xferRunning(r.p.domain) + ".failed")
-		}
+		r.stuck = !xferPutBack(r.st)
 		// what waited goes to the old account again
 		r.holder.release(h, hs)
 		r.holder.close()
@@ -526,10 +612,7 @@ func (r *xferRun) dropCrons() error {
 		return nil
 	}
 	if err := r.p.from.editHome("crons.ini", func(s string) string {
-		for _, c := range r.p.crons {
-			s = strings.Replace(s, c.text, "", 1)
-		}
-		return s
+		return xferDropCrons(s, r.p.crons)
 	}); err != nil {
 		return err
 	}
@@ -637,7 +720,7 @@ func (r *xferRun) startTarget() error {
 	to := r.p.to
 	for _, a := range r.p.apps {
 		r.undo(func() { xferPodman(to.ctx, "rm", "-f", a.name).Quiet().Run() })
-		if !r.composeUp(to, a.name) || !xferUp(to.ctx, a.name) {
+		if !xferComposeUp(to, a.name) || !xferUp(to.ctx, a.name) {
 			return fmt.Errorf("the container %s did not start at %s", a.name, to.name)
 		}
 	}
@@ -763,19 +846,29 @@ func (r *xferRun) switchOver() error {
 	}
 	// from here on it only goes forward
 	r.undos = nil
+	r.st.Phase, r.st.Rest, r.st.Caddy = xferFinishing, r.p.rest(), nil
+	// --delete-source compares it with the last change of the old databases
+	r.st.Date = time.Now().Format("2006-01-02 15:04:05")
+	if err := r.save(); err != nil {
+		r.warn("how far it got was not saved: %v", err)
+	}
 	r.holder.release(r.p.to.ports())
 	r.holder.close()
-	os.Remove(xferRunning(r.p.domain))
 	return nil
 }
 
 // finish moves what doesn't stop the websites from working, a problem here is reported and the rest goes on
 func (r *xferRun) finish() {
 	r.log("Moving the rest ...")
-	if err := r.state().save(xferStateFile(r.p.domain)); err != nil {
-		r.warn("the transfer was not saved, --delete-source won't work: %v", err)
-	}
 	from, to := r.p.from, r.p.to
+	defer func() {
+		st := r.st
+		st = xferState{Domain: st.Domain, From: st.From, FromCtx: st.FromCtx, FromID: st.FromID, To: st.To, ToID: st.ToID, Date: st.Date, Domains: st.Domains, Dirs: st.Dirs, Databases: st.Databases}
+		if err := st.save(xferStateFile(r.p.domain)); err != nil {
+			r.warn("the transfer was not saved, --delete-source won't work: %v", err)
+		}
+		os.Remove(xferRunning(r.p.domain))
+	}()
 	r.finishCrons()
 	for _, d := range r.p.domains {
 		if err := from.dropVhost(d.name); err != nil {
@@ -787,8 +880,16 @@ func (r *xferRun) finish() {
 			continue
 		}
 		xferPodman(from.ctx, "rm", "-f", a.name).Quiet().Run()
+		block, env := xferService(from.read("docker-compose.yml"), a.name), from.read(".env")
 		if err := from.editHome("docker-compose.yml", func(s string) string { return xferDropService(s, a.name) }); err != nil {
 			r.warn("the container %s is still in docker-compose.yml of %s: %v", a.name, from.name, err)
+			continue
+		}
+		// its settings go too, but not those another service has in common with it
+		still := xferEnvLines(from.read("docker-compose.yml"), env, "")
+		lines := slices.DeleteFunc(xferEnvLines(block, env, ""), func(l string) bool { return slices.Contains(still, l) })
+		if err := from.editHome(".env", func(s string) string { return xferDropLines(s, lines) }); err != nil {
+			r.warn("the settings of the container %s are still in .env of %s: %v", a.name, from.name, err)
 		}
 	}
 	if !r.reloadWeb(from) {
@@ -852,17 +953,24 @@ func (r *xferRun) finishCrons() {
 	a, b := xferMySQL(r.p.from), xferMySQL(r.p.to)
 	wsA, wsB := r.p.from.env("WEB_SERVER"), r.p.to.env("WEB_SERVER")
 	if err := r.p.to.editHome("crons.ini", func(s string) string {
+		if strings.TrimSpace(s) == "" {
+			s = ""
+		}
 		names := map[string]bool{}
-		for _, c := range xferCrons(s) {
+		there := xferCrons(s)
+		for _, c := range there {
 			names[c.name] = true
 		}
 		for _, c := range r.p.crons {
+			if r.resumed && slices.ContainsFunc(there, func(o xferCron) bool { return o.command == c.command && strings.HasPrefix(o.name, c.name) }) {
+				continue
+			}
 			name := c.name
 			for i := 2; names[name]; i++ {
 				name = c.name + "-" + strconv.Itoa(i)
 			}
 			names[name] = true
-			t := strings.Replace(c.text, c.name, name, 1)
+			t := xferRenameCron(c.text, c.name, name)
 			for old, now := range map[string]string{a: b, wsA: wsB} {
 				if c.container == old && old != now {
 					t = regexp.MustCompile(`(?m)^([# \t]*container[ \t]*=[ \t]*)`+regexp.QuoteMeta(old)+`[ \t]*$`).ReplaceAllString(t, "${1}"+now)
@@ -922,7 +1030,7 @@ func (r *xferRun) finishFTP() {
 	}
 	dst := list(r.p.to)
 	os.MkdirAll(filepath.Dir(dst), 0o755)
-	if err := conf.WriteTmp(dst, []byte(xferAppendLines(conf.Read(dst), move)), 0o644); err != nil {
+	if err := conf.WriteTmp(dst, []byte(xferAppendLines(conf.Read(dst), xferNotIn(conf.Read(dst), move))), 0o644); err != nil {
 		r.warn("the FTP accounts were not added to %s: %v", r.p.to.name, err)
 		return
 	}
@@ -959,11 +1067,14 @@ func (r *xferRun) finishMail() {
 			a.Close()
 		}
 		if conf.IsDir(store + "/" + d.name) {
-			if b, err := tenantfs.OpenDir(to.home(), to.volume("mail_data")); err == nil {
+			// an account that never had a domain has no mail_data yet, podman can't make it unless the folder is the user's
+			volumes, data := to.home()+"/docker-data/volumes", filepath.Dir(to.volume("mail_data"))
+			tenantfs.Mkdir(volumes, data+"/_data")
+			if b, err := tenantfs.OpenDir(volumes, data+"/_data"); err == nil {
 				b.Symlink(store+"/"+d.name, d.name)
-				b.Lchown(d.name, r.ids.toUID, r.ids.toGID)
 				b.Close()
 			}
+			tenantfs.ChownR(volumes, data, strconv.Itoa(r.ids.toUID)+":"+strconv.Itoa(r.ids.toGID))
 			xferMountMove(from, to, store+"/"+d.name, "/backup/emails/"+d.name)
 			moved = append(moved, d.name)
 		}
@@ -992,8 +1103,12 @@ func (r *xferRun) finishMail() {
 		keep = append(keep, l)
 	}
 	if len(move) > 0 {
-		conf.WriteFileKeep(aliases(from), xferAppendLines("", keep), true)
-		conf.WriteTmp(aliases(to), []byte(xferAppendLines(conf.Read(aliases(to)), move)), 0o644)
+		// first the new one, so a kill in between loses nothing
+		if err := conf.WriteTmp(aliases(to), []byte(xferAppendLines(conf.Read(aliases(to)), xferNotIn(conf.Read(aliases(to)), move))), 0o644); err != nil {
+			r.warn("the aliases of %s are not shown to %s: %v", r.p.domain, to.name, err)
+		} else {
+			conf.WriteFileKeep(aliases(from), xferAppendLines("", keep), true)
+		}
 	}
 	for _, a := range []*xferAccount{from, to} {
 		xferOpencli("email-usage", a.name).Quiet().Run()
@@ -1007,149 +1122,6 @@ func xferMoveMount(from, to *xferAccount, src, dest string) {
 	if backups.MountAdd(to.ctx, src, dest) {
 		backups.ServiceReload(to.name, to.ctx)
 	}
-}
-
-// transferUndo is for a transfer that was killed while the websites were paused
-func transferUndo(domain string) int {
-	file := xferRunning(domain)
-	if !conf.IsFile(file) {
-		file += ".failed"
-	}
-	st, ok := xferReadState(file)
-	if !ok {
-		fmt.Printf("Nothing to undo for %s.\n", domain)
-		return 1
-	}
-	unlock, msg := cli.LockAccounts("domains-transfer", []string{st.From, st.To}, false)
-	if msg != "" {
-		fmt.Println("Error: " + msg)
-		return 1
-	}
-	defer unlock()
-	a, b := xferLoad(db.StoredName(st.From)), xferLoad(db.StoredName(st.To))
-	if a == nil || b == nil {
-		fmt.Println("Error: one of the accounts doesn't exist anymore.")
-		return 1
-	}
-	return xferUndo(st, a, b, file)
-}
-
-func xferUndo(st xferState, a, b *xferAccount, file string) int {
-	var moved []xferDomain
-	for _, d := range b.domains {
-		if slices.Contains(st.Domains, d.name) {
-			moved = append(moved, d)
-		}
-	}
-	if len(moved) > 0 {
-		if err := xferSetOwner(moved, b, a); err != nil {
-			fmt.Println("Error: the domain was not given back: " + err.Error())
-			return 1
-		}
-	}
-	for _, d := range st.Domains {
-		b.dropVhost(d)
-	}
-	(&xferRun{}).reloadWeb(b)
-	if !xferPutBack(st) {
-		fmt.Println("Error: not everything could be put back, check Caddy and the containers of " + st.From + ".")
-		return 1
-	}
-	os.Remove(file)
-	fmt.Printf("%s is served by %s again. A copy of its files and databases can be left at %s: %s\n", st.Domain, st.From, st.To, strings.Join(st.Dirs, ", "))
-	return 0
-}
-
-func transferDeleteSource(domain string, yes bool) int {
-	st, ok := xferReadState(xferStateFile(domain))
-	if !ok {
-		fmt.Printf("Nothing is left from a transfer of %s.\n", domain)
-		return 1
-	}
-	unlock, msg := cli.LockAccounts("domains-transfer", []string{st.From}, false)
-	if msg != "" {
-		fmt.Println("Error: " + msg)
-		return 1
-	}
-	defer unlock()
-	from := xferLoad(db.StoredName(st.From))
-	if from == nil || from.ctx != st.FromCtx {
-		os.Remove(xferStateFile(domain))
-		fmt.Printf("The account %s doesn't exist anymore, nothing to delete.\n", st.From)
-		return 0
-	}
-	if !yes && !xferConfirm("Permanently delete the old copy of "+domain+" at "+st.From+"?") {
-		fmt.Println("Nothing was deleted. Use -y to delete without asking.")
-		return 1
-	}
-	return xferDeleteSource(st, from)
-}
-
-// xferDeleteSource keeps everything a website of the old account uses by now
-func xferDeleteSource(st xferState, from *xferAccount) int {
-	failed := false
-	for _, d := range from.domains {
-		if slices.Contains(st.Domains, d.name) {
-			fmt.Printf("Error: %s belongs to %s again, nothing was deleted.\n", d.name, from.name)
-			return 1
-		}
-	}
-	vol := from.volume("html_data")
-	for _, dir := range st.Dirs {
-		if i := slices.IndexFunc(from.domains, func(d xferDomain) bool { return xferUnder(d.docroot, dir) || xferUnder(dir, d.docroot) }); i >= 0 {
-			fmt.Printf("Kept %s, %s uses it.\n", dir, from.domains[i].name)
-			continue
-		}
-		rel := strings.TrimPrefix(dir, xferWebRoot+"/")
-		root, err := tenantfs.OpenDir(vol, vol)
-		if err == nil {
-			err = root.RemoveAll(rel)
-			root.Close()
-		}
-		if err != nil {
-			fmt.Printf("Error: %s was not deleted: %v\n", dir, err)
-			failed = true
-			continue
-		}
-		fmt.Println("Deleted " + dir)
-	}
-	used := map[string]bool{}
-	for _, dir := range from.siteDirs(from.domains) {
-		if d, _ := from.findDatabase(dir); d != nil {
-			used[d.name] = true
-		}
-	}
-	for name, user := range st.Databases {
-		if used[name] {
-			fmt.Printf("Kept the database %s, another website uses it.\n", name)
-			continue
-		}
-		if !xferDBNameRe.MatchString(name) || !xferDBNameRe.MatchString(user) {
-			continue
-		}
-		grant := strings.NewReplacer("_", `\_`, "%", `\%`).Replace(name)
-		_, err := xferSQL(from, "DROP DATABASE IF EXISTS `"+name+"`")
-		if err != nil {
-			fmt.Printf("Error: the database %s was not deleted: %v\n", name, err)
-			failed = true
-			continue
-		}
-		fmt.Println("Deleted the database " + name)
-		// a user of another database stays, and so does one with rights on the whole server
-		out, err := xferSQL(from, "SELECT (SELECT COUNT(*) FROM mysql.db WHERE user = "+xferQuote(user)+" AND db NOT IN ("+xferQuote(name)+", "+xferQuote(grant)+")) + (SELECT COUNT(*) FROM information_schema.user_privileges WHERE grantee LIKE "+xferQuote("'"+user+"'@%")+" AND privilege_type <> 'USAGE')")
-		if err == nil && out == "0" {
-			if hosts, err := xferSQL(from, "SELECT host FROM mysql.user WHERE user = "+xferQuote(user)); err == nil {
-				for _, h := range strings.Fields(hosts) {
-					xferSQL(from, "DROP USER IF EXISTS "+xferQuote(user)+"@"+xferQuote(h))
-				}
-			}
-		}
-	}
-	if failed {
-		return 1
-	}
-	os.Remove(xferStateFile(st.Domain))
-	return 0
 }
 
 // xferHolder accepts the domain's connections while it moves and lets them go on at the new account, so visitors wait instead of getting an error

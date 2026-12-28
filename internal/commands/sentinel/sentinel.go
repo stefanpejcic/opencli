@@ -420,6 +420,7 @@ func sentinel(args []string) int {
 		{"check_dnssec", (*run).checkDNSSEC},
 		{"check_user_containers", (*run).checkUserContainers},
 		{"check_podman_sockets", (*run).checkPodmanSockets},
+		{"check_domain_transfers", (*run).checkDomainTransfers},
 		{"guard_root_dns", (*run).guardRootDNS},
 		{"check_ratelimit_hits", (*run).checkRatelimitHits},
 		{"check_mail_queue", (*run).checkMailQueue},

@@ -126,10 +126,17 @@ func newXferLab(t *testing.T) *xferLab {
 			t.Skipf("mariadb-install-db: %v %s", err, out)
 		}
 		sock := fmt.Sprintf("/tmp/xfer-%d-%d.sock", os.Getpid(), i)
-		srv := exec.Command("mariadbd", "--no-defaults", "--user=root", "--datadir="+data, "--socket="+sock, "--port="+sqlPort, "--bind-address=127.0.0.1", "--pid-file="+dir+"/"+a.ctx+".pid", "--innodb-buffer-pool-size=16M")
+		srv := exec.Command("mariadbd", "--no-defaults", "--user=root", "--datadir="+data, "--socket="+sock, "--port="+sqlPort, "--bind-address=127.0.0.1", "--pid-file="+dir+"/"+a.ctx+".pid", "--innodb-buffer-pool-size=16M", "--innodb-use-native-aio=0")
+		var msg strings.Builder
+		srv.Stderr = &msg
 		if err := srv.Start(); err != nil {
 			t.Fatal(err)
 		}
+		t.Cleanup(func() {
+			if t.Failed() && strings.Contains(msg.String(), "[ERROR]") {
+				t.Log(msg.String())
+			}
+		})
 		t.Cleanup(func() { srv.Process.Signal(syscall.SIGTERM); srv.Wait(); os.Remove(sock) })
 		xferWrite(t, map[string]string{
 			dir + "/my/" + a.ctx + "/.my.cnf": "[client]\nsocket=" + sock + "\nport=" + sqlPort + "\nuser=root\n",
@@ -165,7 +172,7 @@ func newXferLab(t *testing.T) *xferLab {
 				w.WriteHeader(500)
 				return
 			}
-			c := exec.Command("mariadb", "-u"+d.user, "-N", "-B", "-e", "SELECT v FROM t WHERE id = 1", d.name)
+			c := exec.Command("mariadb", "--default-character-set=utf8mb4", "-u"+d.user, "-N", "-B", "-e", "SELECT v FROM t WHERE id = 1", d.name)
 			c.Env = append(os.Environ(), "HOME="+dir+"/my/"+a.ctx, "MYSQL_PWD="+d.pass)
 			out, err := c.Output()
 			if err != nil {
@@ -176,7 +183,7 @@ func newXferLab(t *testing.T) *xferLab {
 		go web.Serve(ln)
 		t.Cleanup(func() { web.Close() })
 	}
-	for i := 0; i < 100; i++ {
+	for i := 0; i < 200; i++ {
 		if exec.Command("env", "HOME="+dir+"/my/ana", "mariadb-admin", "ping").Run() == nil && exec.Command("env", "HOME="+dir+"/my/bob", "mariadb-admin", "ping").Run() == nil {
 			break
 		}
@@ -565,6 +572,9 @@ func TestTransferNewNamesWhenTaken(t *testing.T) {
 	if got := l.get("example.com"); got != "200 bob čačak 😀" {
 		t.Error(got)
 	}
+	if got := l.sql(l.bob, "SELECT v FROM ana_wp_2.w; INSERT INTO ana_wp_2.t (v) VALUES (' x '); SELECT COUNT(*) FROM ana_wp_2.t WHERE v = 'x'; SELECT definer FROM information_schema.triggers; SELECT definer FROM information_schema.views WHERE table_schema = 'ana_wp_2'"); got != "čačak 😀\n1\nroot@localhost\nana_u_2@%" {
+		t.Errorf("views and triggers: %q", got)
+	}
 	if c := l.bob.read("crons.ini"); !strings.Contains(c, `"wp-2"`) || strings.Count(c, `"wp"`) != 1 {
 		t.Errorf("crons: %s", c)
 	}
@@ -622,16 +632,26 @@ func TestTransferRollsBack(t *testing.T) {
 // a transfer killed with SIGKILL leaves Caddy pointing at nothing, --undo has to be enough
 func TestTransferUndoAfterKill(t *testing.T) {
 	l := newXferLab(t)
-	for _, step := range []string{"paused", "switched"} {
+	for _, step := range []string{"copied", "paused", "switched"} {
 		t.Run(step, func(t *testing.T) {
+			l.set("bob", "apache", false)
+			before, dbs := l.snapshot(), l.dbs(l.bob)
 			r := &xferRun{p: planTransfer("example.com", l.ana, l.bob, false)}
+			if len(r.p.blockers) > 0 {
+				t.Fatalf("%q", r.p.blockers)
+			}
+			r.st = r.state()
+			r.st.Phase = xferCopying
 			var err error
 			if r.ids, err = newXferIDs(l.ana, l.bob); err != nil {
 				t.Fatal(err)
 			}
 			caddy, crons := l.sum(xferCaddyFile("example.com")), l.ana.read("crons.ini")
 			steps := []func() error{r.copyFiles, r.prepareDatabases, r.prepareContainers, r.pause, r.finalCopy, r.startTarget}
-			if step == "paused" {
+			switch step {
+			case "copied":
+				steps = steps[:3]
+			case "paused":
 				steps = steps[:4]
 			}
 			for _, fn := range steps {
@@ -645,14 +665,16 @@ func TestTransferUndoAfterKill(t *testing.T) {
 				bob.domains = r.p.domains
 			}
 			// the process is gone, and its listeners with it
-			for _, ln := range r.holder.l {
-				ln.Close()
-			}
-			if got := l.get("example.com"); !strings.HasPrefix(got, "502") {
-				t.Fatalf("should be down: %s", got)
+			if r.holder != nil {
+				for _, ln := range r.holder.l {
+					ln.Close()
+				}
+				if got := l.get("example.com"); !strings.HasPrefix(got, "502") {
+					t.Fatalf("should be down: %s", got)
+				}
 			}
 			st, ok := xferReadState(xferRunning("example.com"))
-			if !ok || xferUndo(st, l.ana, &bob, xferRunning("example.com")) != 0 {
+			if !ok || xferUndo(st, l.ana, &bob) != 0 {
 				t.Fatal("undo failed")
 			}
 			if l.get("example.com") != "200 ana čačak 😀" || l.get("app.example.com") != "200 ana app" || l.sum(xferCaddyFile("example.com")) != caddy || l.ana.read("crons.ini") != crons {
@@ -661,12 +683,56 @@ func TestTransferUndoAfterKill(t *testing.T) {
 			if fmt.Sprint(l.owner) != "map[1:1 2:1 3:1]" {
 				t.Errorf("owners %v", l.owner)
 			}
-			r.undos = r.undos[:0]
-			os.RemoveAll(l.bob.volume("html_data") + "/example.com")
-			os.RemoveAll(l.bob.volume("html_data") + "/app")
-			l.sql(l.bob, "DROP DATABASE IF EXISTS ana_wp; DROP USER IF EXISTS 'ana_u'@'%'")
-			l.bob.editHome("docker-compose.yml", func(s string) string { return xferDropService(s, "node_app") })
+			if d := xferDiff(before, l.snapshot()) + xferDiff(dbs, l.dbs(l.bob)); d != "" {
+				t.Errorf("left behind:\n%s", d)
+			}
+			if _, err := os.Stat(xferRunning("example.com")); err == nil {
+				t.Error("still marked as running")
+			}
 		})
+	}
+}
+
+// killed when the websites already work at the new account: the rest can be moved, more than once, and nothing goes back
+func TestTransferFinishAfterKill(t *testing.T) {
+	l := newXferLab(t)
+	r := &xferRun{p: planTransfer("example.com", l.ana, l.bob, false)}
+	r.st = r.state()
+	var err error
+	if r.ids, err = newXferIDs(l.ana, l.bob); err != nil {
+		t.Fatal(err)
+	}
+	for _, fn := range []func() error{r.copyFiles, r.prepareDatabases, r.prepareContainers, r.pause, r.finalCopy, r.startTarget, r.switchOver} {
+		if err := fn(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, ok := xferReadState(xferRunning("example.com"))
+	if !ok || st.fix() != "--finish" || xferUndo(st, l.ana, l.bob) != 1 {
+		t.Fatalf("%v %+v", ok, st)
+	}
+	if l.ana.read("crons.ini") == "" || strings.Contains(l.ana.read("crons.ini"), `"wp"`) || strings.Contains(l.bob.read("crons.ini"), `"wp"`) {
+		t.Fatal("the cron jobs should be at nobody now")
+	}
+	for range 2 {
+		if code := xferFinish(st, l.ana, l.bob); code != 0 {
+			t.Fatal(code)
+		}
+		if c := l.bob.read("crons.ini"); strings.Count(c, "wp-cron.php") != 1 || strings.Count(c, "node_app") != 1 {
+			t.Errorf("crons: %s", c)
+		}
+		if b, _ := os.ReadFile(l.dir + "/etc/ftp/users/bob/users.list"); string(b) != "dev@example.com|h|/var/www/html/example.com|1|1002|\n" {
+			t.Errorf("ftp %q", b)
+		}
+	}
+	if l.get("example.com") != "200 bob čačak 😀" || l.ana.vhost("example.com") != "" {
+		t.Error("not moved")
+	}
+	if _, err := os.Stat(xferRunning("example.com")); err == nil {
+		t.Error("still marked as running")
+	}
+	if st, ok := xferReadState(xferStateFile("example.com")); !ok || st.Phase != "" || st.Databases["ana_wp"] == "" {
+		t.Errorf("%v %+v", ok, st)
 	}
 }
 
@@ -711,6 +777,75 @@ func TestXferService(t *testing.T) {
 	env := xferEnvLines("  A:\n    cpus: ${A_CPU:-1}\n    image: x:${TAG}\n", "A_CPU=\"2\"\nTAG=1\nSECRET=x\n#A_CPU=3\n", "TAG=9\n")
 	if strings.Join(env, "|") != `A_CPU="2"` {
 		t.Errorf("env %q", env)
+	}
+}
+
+func TestDeleteSourceKeepsWhatIsUsed(t *testing.T) {
+	l := newXferLab(t)
+	if code := (&xferRun{p: planTransfer("example.com", l.ana, l.bob, false)}).transfer(); code != 0 {
+		t.Fatal(code)
+	}
+	st, _ := xferReadState(xferStateFile("example.com"))
+	all := l.ana.domains
+	l.ana.domains = all[2:]
+	html := l.ana.volume("html_data")
+	xferWrite(t, map[string]string{html + "/other.com/lib/db.php": "<?php return new PDO('mysql:host=mysql;dbname=ana_wp', 'ana_u', 'x');"})
+	conf := l.dir + "/etc/ftp/users/ana/users.list"
+	old := l.sum(conf)
+	xferWrite(t, map[string]string{conf: old + "x@other.com|h|/var/www/html/example.com/up|1|1|\n"})
+	if code := xferDeleteSource(st, l.ana); code != 0 {
+		t.Fatal(code)
+	}
+	if _, err := os.Stat(html + "/example.com/up/a.jpg"); err != nil {
+		t.Error("a folder of an FTP account was deleted")
+	}
+	if !strings.Contains(l.dbs(l.ana), "ana_wp") {
+		t.Error("a database in use was deleted")
+	}
+	// nothing mentions it anymore but something writes to it
+	os.Remove(html + "/other.com/lib/db.php")
+	st.Date = time.Now().Add(-2 * time.Second).Format("2006-01-02 15:04:05")
+	l.sql(l.ana, "INSERT INTO ana_wp.t (v) VALUES ('new')")
+	xferDeleteSource(st, l.ana)
+	if !strings.Contains(l.dbs(l.ana), "ana_wp") {
+		t.Error("a database something writes to was deleted")
+	}
+	st.Date = time.Now().Add(time.Hour).Format("2006-01-02 15:04:05")
+	xferWrite(t, map[string]string{conf: old})
+	if code := xferDeleteSource(st, l.ana); code != 0 || strings.Contains(l.dbs(l.ana), "ana_wp") {
+		t.Errorf("%d, not deleted: %s", code, l.dbs(l.ana))
+	}
+	if _, err := os.Stat(html + "/example.com"); err == nil {
+		t.Error("the folder is still there")
+	}
+}
+
+func TestXferCronsWithoutTheLastNewline(t *testing.T) {
+	s := "[job-exec \"exec\"]\ncommand = a\n\n[job-exec \"stay\"]\ncommand = b\n\n#[job-exec \"last\"]\n#command = c"
+	all := xferCrons(s)
+	if got := xferDropCrons(s, []xferCron{all[0], all[2]}); got != "[job-exec \"stay\"]\ncommand = b\n" {
+		t.Errorf("%q", got)
+	}
+	if got := xferDropCrons(s, all); got != "" {
+		t.Errorf("%q", got)
+	}
+	if got := xferRenameCron(all[0].text, "exec", "exec-2"); got != "[job-exec \"exec-2\"]\ncommand = a\n" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestXferDefiner(t *testing.T) {
+	in := "/*!50013 DEFINER=`u`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`u`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x"
+	want := "/*!50013 DEFINER=`v`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`v`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x"
+	for size := 1; size < len(in); size += 3 {
+		var out strings.Builder
+		d := &xferDefiner{w: &out, old: "u", now: "v"}
+		for i := 0; i < len(in); i += size {
+			d.Write([]byte(in[i:min(len(in), i+size)]))
+		}
+		if d.flush(); out.String() != want {
+			t.Fatalf("size %d:\n%s", size, out.String())
+		}
 	}
 }
 

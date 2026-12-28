@@ -30,6 +30,7 @@
 package domains
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -54,7 +55,8 @@ const (
 `
 	// over tcp, the image's first start also runs a temporary server that only listens on the socket
 	xferDBReady = `A=$(command -v mariadb-admin || command -v mysqladmin); for i in $(seq 60); do "$A" ping -h 127.0.0.1 --silent && exit 0; sleep 1; done; exit 1`
-	xferDBQuery = xferDBAuth + `exec "$C" -uroot -N -B "$@"`
+	// the client takes its charset from the locale, containers have none
+	xferDBQuery = xferDBAuth + `exec "$C" --default-character-set=utf8mb4 -uroot -N -B "$@"`
 	// no locks, the website goes on during the first copy and is off during the last one
 	xferDBDump = xferDBAuth + `D=$(command -v mariadb-dump || command -v mysqldump)
 O="--single-transaction --skip-lock-tables --quick --routines --events --triggers --hex-blob"
@@ -95,8 +97,52 @@ func (t *xferTail) Write(p []byte) (int, error) {
 	return n, err
 }
 
+// xferDefiner gives views, triggers and routines the new name of their user, with the old one they'd stop working.
+// Only lines a dump has for those are looked at, rows start with INSERT or a bracket
+type xferDefiner struct {
+	w        io.Writer
+	old, now string
+	line     []byte // the start of a line, or all of one that is changed
+	pass     bool   // the rest of this line goes on as it is
+}
+
+func (d *xferDefiner) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		part, eol := p, false
+		if i := bytes.IndexByte(p, '\n'); i >= 0 {
+			part, eol = p[:i+1], true
+		}
+		p = p[len(part):]
+		if !d.pass {
+			d.line = append(d.line, part...)
+			head := d.line[:min(len(d.line), 7)]
+			candidate := bytes.HasPrefix([]byte("CREATE "), head) || bytes.HasPrefix([]byte("/*"), head[:min(len(head), 2)])
+			if candidate && !eol {
+				continue
+			}
+			part = d.line
+			if candidate {
+				part = bytes.ReplaceAll(part, []byte("DEFINER=`"+d.old+"`@"), []byte("DEFINER=`"+d.now+"`@"))
+			}
+			d.line = nil
+		}
+		d.pass = !eol
+		if _, err := d.w.Write(part); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
+func (d *xferDefiner) flush() error {
+	_, err := d.w.Write(d.line)
+	d.line = nil
+	return err
+}
+
 // xferPipe streams a dump into the import, both have to finish and the dump has to be whole
-func xferPipe(from, to *sh.Cmd) error {
+func xferPipe(from, to *sh.Cmd, user, newUser string) error {
 	pr, pw := io.Pipe()
 	res := make(chan error, 1)
 	var msg, dmsg strings.Builder
@@ -105,8 +151,12 @@ func xferPipe(from, to *sh.Cmd) error {
 		pr.CloseWithError(io.ErrClosedPipe)
 		res <- err
 	}()
-	end := &xferTail{w: pw}
+	def := &xferDefiner{w: pw, old: user, now: newUser}
+	end := &xferTail{w: def}
 	err := from.Stdout(end).Stderr(&dmsg).Run()
+	if err == nil {
+		err = def.flush()
+	}
 	if err == nil && !xferDumpEnd.Match(end.b) {
 		err = errors.New("the dump is incomplete")
 	}
@@ -146,13 +196,21 @@ func xferFree(name string, taken func(string) (bool, error)) (string, error) {
 	return "", errors.New("no free name for " + name)
 }
 
+func xferStartMySQL(a *xferAccount) error {
+	svc := xferMySQL(a)
+	// up can recreate a running container, the account's other websites use it
+	if !xferUp(a.ctx, svc) && !xferComposeUp(a, svc) || !xferPodman(a.ctx, "exec", svc, "sh", "-c", xferDBReady).Quiet().Timeout(2*time.Minute).OK() {
+		return fmt.Errorf("%s of %s did not start", svc, a.name)
+	}
+	return nil
+}
+
 func (r *xferRun) prepareDatabases() error {
 	if len(r.p.dbs) == 0 {
 		return nil
 	}
-	svc := xferMySQL(r.p.to)
-	if !r.composeUp(r.p.to, svc) || !xferPodman(r.p.to.ctx, "exec", svc, "sh", "-c", xferDBReady).Quiet().Timeout(2*time.Minute).OK() {
-		return fmt.Errorf("%s of %s did not start", svc, r.p.to.name)
+	if err := xferStartMySQL(r.p.to); err != nil {
+		return err
 	}
 	users := map[string]string{}
 	for _, d := range r.p.dbs {
@@ -172,10 +230,18 @@ func (r *xferRun) prepareDatabases() error {
 				return err
 			}
 			users[d.user] = d.newUser
+			r.st.NewUsers = append(r.st.NewUsers, d.newUser)
+			if err := r.save(); err != nil {
+				return err
+			}
 			r.undo(func() { xferSQL(r.p.to, "DROP USER IF EXISTS "+xferQuote(d.newUser)+"@'%'") })
 			if _, err := xferSQL(r.p.to, "CREATE USER "+xferQuote(d.newUser)+"@'%' IDENTIFIED BY "+xferQuote(d.pass)); err != nil {
 				return fmt.Errorf("the user %s was not created: %v", d.newUser, err)
 			}
+		}
+		r.st.NewDBs = append(r.st.NewDBs, d.newName)
+		if err := r.save(); err != nil {
+			return err
 		}
 		r.undo(func() { xferSQL(r.p.to, "DROP DATABASE IF EXISTS `"+d.newName+"`") })
 		// the first copy also shows whether this server takes the dump, before anything is stopped
@@ -202,7 +268,7 @@ func (r *xferRun) copyDatabase(d *xferDB) error {
 		return fmt.Errorf("the database %s was not created: %v", d.newName, err)
 	}
 	if err := xferPipe(xferPodman(r.p.from.ctx, "exec", xferMySQL(r.p.from), "sh", "-c", xferDBDump, "sh", d.name),
-		xferPodman(r.p.to.ctx, "exec", "-i", xferMySQL(r.p.to), "sh", "-c", xferDBQuery, "sh", d.newName)); err != nil {
+		xferPodman(r.p.to.ctx, "exec", "-i", xferMySQL(r.p.to), "sh", "-c", xferDBQuery, "sh", d.newName), d.user, d.newUser); err != nil {
 		return fmt.Errorf("the database %s was not copied: %v", d.name, err)
 	}
 	return nil

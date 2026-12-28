@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domains/transfer_check.go
 // Description: Moves a domain with everything that belongs to it to another user, --check only lists it.
-// Usage: opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --delete-source [-y]
+// Usage: opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --finish | <DOMAIN> --delete-source [-y]
 // Usage: go test ./...
 // Author: Stefan Pejcic
 // Created: 27.12.2026
@@ -61,7 +61,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-transfer",
 		Desc:  "Moves a domain with everything that belongs to it to another user, --check only lists it.",
-		Usage: "opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --delete-source [-y]",
+		Usage: "opencli domains-transfer <DOMAIN> <USERNAME> [--check [--json]] [-y] [--new-plan=<PLAN>] | <DOMAIN> --undo | <DOMAIN> --finish | <DOMAIN> --delete-source [-y]",
 		Run:   transfer,
 	})
 }
@@ -159,14 +159,19 @@ func transferHelp() {
 	fmt.Println("  opencli domains-transfer <DOMAIN> <USERNAME> --check [--json]      list what moves and what stops it, nothing is changed")
 	fmt.Println("  opencli domains-transfer <DOMAIN> --new-plan=<PLAN> --check        the same for a user that doesn't exist yet")
 	fmt.Println("  opencli domains-transfer <DOMAIN> <USERNAME> [-y]                  move the domain, -y doesn't ask about warnings")
-	fmt.Println("  opencli domains-transfer <DOMAIN> --undo                           put the websites back after a transfer that was killed")
+	fmt.Println("  opencli domains-transfer <DOMAIN> --undo                           put everything back after a transfer that was interrupted")
+	fmt.Println("  opencli domains-transfer <DOMAIN> --finish                         move the rest after one that was interrupted at the end")
 	fmt.Println("  opencli domains-transfer <DOMAIN> --delete-source [-y]             delete the files and databases left at the old user")
 	fmt.Println("Docs: https://openpanel.com/docs/opencli/domains/#transfer-a-domain")
 	cli.Exit(1)
 }
 
 func transfer(args []string) int {
-	check, asJSON, yes, undo, deleteSource, newPlan := false, false, false, false, false, ""
+	check, asJSON, yes, undo, finish, deleteSource, newPlan := false, false, false, false, false, false, ""
+	if len(args) == 1 && args[0] == "--recover" {
+		db.Require()
+		return transferRecover()
+	}
 	var pos []string
 	for _, a := range args {
 		plan, isPlan := strings.CutPrefix(a, "--new-plan=")
@@ -181,6 +186,8 @@ func transfer(args []string) int {
 			yes = true
 		case a == "--undo":
 			undo = true
+		case a == "--finish":
+			finish = true
 		case a == "--delete-source":
 			deleteSource = true
 		case strings.HasPrefix(a, "-"):
@@ -191,16 +198,25 @@ func transfer(args []string) int {
 		}
 	}
 	want := 2
-	if undo || deleteSource || newPlan != "" {
+	after := 0
+	for _, on := range []bool{undo, finish, deleteSource} {
+		if on {
+			after++
+		}
+	}
+	if after > 0 || newPlan != "" {
 		want = 1
 	}
-	if len(pos) != want || (asJSON || newPlan != "") && !check || undo && deleteSource || check && (undo || deleteSource) || !xferNameRe.MatchString(pos[0]) {
+	if len(pos) != want || (asJSON || newPlan != "") && !check || after > 1 || check && after > 0 || !xferNameRe.MatchString(pos[0]) {
 		transferHelp()
 	}
 	db.Require()
 	domain := strings.ToLower(pos[0])
 	if undo {
 		return transferUndo(domain)
+	}
+	if finish {
+		return transferFinish(domain)
 	}
 	if deleteSource {
 		return transferDeleteSource(domain, yes)
@@ -521,6 +537,8 @@ func (p *xferPlan) scanFiles(stay []xferDomain) []string {
 		p.bytes, p.files = p.bytes+bytes, p.files+files
 		if _, _, taken := p.to.tree(dir); taken {
 			p.block("%s already has files in %s.", p.to.name, dir)
+		} else if i := slices.IndexFunc(p.to.domains, func(d xferDomain) bool { return xferUnder(d.docroot, dir) }); i >= 0 {
+			p.block("%s already uses %s for %s.", p.to.name, dir, p.to.domains[i].name)
 		}
 		for _, s := range stay {
 			if xferUnder(s.docroot, dir) || xferUnder(dir, s.docroot) {
@@ -685,6 +703,19 @@ func (a *xferAccount) siteDirs(domains []xferDomain) []string {
 	return slices.Compact(out)
 }
 
+// otherUsers are the database's users besides the one from the website's settings, the server has to run to know
+func (a *xferAccount) otherUsers(d *xferDB) []string {
+	if !xferDBNameRe.MatchString(d.name) || !xferUp(a.ctx, xferMySQL(a)) {
+		return nil
+	}
+	grant := strings.NewReplacer("_", `\_`, "%", `\%`).Replace(d.name)
+	out, err := xferSQL(a, "SELECT DISTINCT user FROM mysql.db WHERE db IN ("+xferQuote(d.name)+", "+xferQuote(grant)+") AND user NOT IN ("+xferQuote(d.user)+", '', 'root') ORDER BY user")
+	if err != nil {
+		return nil
+	}
+	return strings.Fields(out)
+}
+
 func (p *xferPlan) scanDatabases(dirs []string, stay []xferDomain) {
 	var details []string
 	there := p.to.databases()
@@ -731,10 +762,21 @@ func (p *xferPlan) scanDatabases(dirs []string, stay []xferDomain) {
 		if slices.Contains(there, xferDBDir(d.name)) {
 			p.warn("%s already has a database named %s. The copy gets a new name and %s is changed to use it.", p.to.name, d.name, d.files[0].path)
 		}
-		for _, s := range p.from.siteDirs(stay) {
-			if o, _ := p.from.findDatabase(s); o != nil && o.name == d.name {
-				p.warn("The database %s is also used by %s, which stays with %s. After the transfer each has its own copy.", d.name, s, p.from.name)
-			}
+	}
+	all := map[string]string{}
+	for _, d := range p.dbs {
+		all[d.name] = d.user
+	}
+	used := map[string]string{}
+	if len(all) > 0 {
+		used = p.from.usedDatabases(stay, dirs, all)
+	}
+	for _, d := range p.dbs {
+		if by := used[d.name]; by != "" {
+			p.warn("The database %s is also used by %s, which stays with %s. After the transfer each has its own copy.", d.name, by, p.from.name)
+		}
+		if users := p.from.otherUsers(d); len(users) > 0 {
+			p.warn("Other users also have rights on the database %s, only %s moves. Make them again for %s if they're needed: %s.", d.name, d.user, p.to.name, strings.Join(users, ", "))
 		}
 	}
 	p.add("databases", "Databases and their users", details)
@@ -866,16 +908,15 @@ type xferCron struct {
 	text                     string // the block as it is in the file
 }
 
-// xferCrons reads crons.ini, a disabled job is the same block commented out
-func xferCrons(s string) []xferCron {
-	var out []xferCron
-	for _, raw := range strings.Split(s, "\n") {
+// xferCronBlocks reads crons.ini, a disabled job is the same block commented out. from and to are its lines, to is the one after the last
+func xferCronBlocks(s string) (out []xferCron, from, to []int) {
+	for i, raw := range strings.Split(s, "\n") {
 		l := strings.TrimSpace(strings.TrimLeft(raw, "# \t"))
 		if m := xferJobRe.FindStringSubmatch(l); m != nil {
-			out = append(out, xferCron{name: m[1]})
+			out, from, to = append(out, xferCron{name: m[1]}), append(from, i), append(to, i)
 		} else if strings.HasPrefix(l, "[") {
 			// [global] and such, the lines after it are nobody's job
-			out = append(out, xferCron{})
+			out, from, to = append(out, xferCron{}), append(from, i), append(to, i)
 		}
 		if len(out) == 0 || out[len(out)-1].name == "" {
 			continue
@@ -883,6 +924,7 @@ func xferCrons(s string) []xferCron {
 		c := &out[len(out)-1]
 		if strings.TrimSpace(raw) != "" {
 			c.text += raw + "\n"
+			to[len(to)-1] = i + 1
 		}
 		if m := xferKVRe.FindStringSubmatch(l); m != nil {
 			if m[1] == "container" {
@@ -892,7 +934,53 @@ func xferCrons(s string) []xferCron {
 			}
 		}
 	}
+	return out, from, to
+}
+
+func xferCrons(s string) []xferCron {
+	out, _, _ := xferCronBlocks(s)
 	return slices.DeleteFunc(out, func(c xferCron) bool { return c.name == "" })
+}
+
+// xferDropCrons removes jobs with the empty lines after them, each one once
+func xferDropCrons(s string, drop []xferCron) string {
+	lines := strings.Split(s, "\n")
+	blocks, from, to := xferCronBlocks(s)
+	drop = slices.Clone(drop)
+	gone := map[int]bool{}
+	for i, c := range blocks {
+		n := slices.Index(drop, c)
+		if c.name == "" || n < 0 {
+			continue
+		}
+		drop = slices.Delete(drop, n, n+1)
+		for l := from[i]; l < len(lines) && (l < to[i] || strings.TrimSpace(lines[l]) == ""); l++ {
+			gone[l] = true
+		}
+	}
+	if len(gone) == 0 {
+		return s
+	}
+	var out []string
+	for i, l := range lines {
+		if !gone[i] {
+			out = append(out, l)
+		}
+	}
+	if s = strings.TrimRight(strings.Join(out, "\n"), "\n"); s != "" {
+		s += "\n"
+	}
+	return s
+}
+
+// xferRenameCron changes the name in a job's header, "exec" is also a part of [job-exec
+func xferRenameCron(block, old, name string) string {
+	head, rest, _ := strings.Cut(block, "\n")
+	i := strings.LastIndex(head, old)
+	if i < 0 || old == name {
+		return block
+	}
+	return head[:i] + name + head[i+len(old):] + "\n" + rest
 }
 
 // xferMentions finds a path or a domain in a command as a whole, so example.com isn't found in myexample.com or example.community
@@ -910,6 +998,13 @@ func (p *xferPlan) scanCrons(apps []string) {
 		if hit {
 			details = append(details, c.name)
 			p.crons = append(p.crons, c)
+			switch c.container {
+			case "", xferMySQL(p.from), p.from.env("WEB_SERVER"):
+			default:
+				if !p.to.isNew && !slices.Contains(apps, c.container) && !slices.Contains(p.to.services(), c.container) {
+					p.warn("The cron job %s runs in the container %s, which %s doesn't have.", c.name, c.container, p.to.name)
+				}
+			}
 		}
 	}
 	p.add("crons", "Cron jobs", details)
@@ -974,6 +1069,12 @@ func (p *xferPlan) scanProxy() {
 		details = append(details, d.name+": "+strings.Join(has, ", "))
 	}
 	p.add("proxy", "Proxy settings", details)
+	a, b := xferDenied(conf.Read(p.from.denyFile())), xferDenied(conf.Read(p.to.denyFile()))
+	slices.Sort(a)
+	slices.Sort(b)
+	if !p.to.isNew && !slices.Equal(a, b) || p.to.isNew && len(a) > 0 {
+		p.warn("The IP blocker is set per user, after the transfer the list of %s is used instead of the one of %s.", p.to.name, p.from.name)
+	}
 }
 
 func (p *xferPlan) scanDNS() {
@@ -1057,17 +1158,8 @@ func (p *xferPlan) scanMail() {
 }
 
 func (p *xferPlan) scanFTP(dirs []string) {
-	rows := func(a *xferAccount) [][]string {
-		var out [][]string
-		for _, l := range conf.Lines(xferEtc + "/ftp/users/" + a.ctx + "/users.list") {
-			if f := strings.Split(l, "|"); len(f) >= 3 && f[0] != "" {
-				out = append(out, f)
-			}
-		}
-		return out
-	}
 	var details []string
-	for _, f := range rows(p.from) {
+	for _, f := range p.from.ftpRows() {
 		if _, d, _ := strings.Cut(strings.ToLower(f[0]), "@"); !p.moves(d) {
 			continue
 		}
@@ -1077,7 +1169,7 @@ func (p *xferPlan) scanFTP(dirs []string) {
 		}
 	}
 	p.add("ftp", "FTP accounts", details)
-	p.limit("ftp", len(rows(p.to)), len(details))
+	p.limit("ftp", len(p.to.ftpRows()), len(details))
 }
 
 func (p *xferPlan) print() {
