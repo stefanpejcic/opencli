@@ -67,6 +67,7 @@ var (
 	xferOLS        = podman.RegisterOLSVhosts
 	xferForgetOLS  = ForgetOLS
 	xferWebRestart = podman.RestartWebserver
+	xferVarnish    = podman.SyncVarnish
 	xferOpencli    = func(args ...string) *sh.Cmd { return sh.Opencli(args...) }
 	xferMountMove  = xferMoveMount
 	xferSetOwner   = xferChangeOwner
@@ -360,6 +361,8 @@ func (r *xferRun) transfer() int {
 		return 1
 	}
 	r.finish()
+	// Caddy keeps its connections open for a minute, email and the rest don't have to wait for that
+	r.holder.close()
 	r.log("%s belongs to %s now, moved in %s.", r.p.domain, r.p.to.name, time.Since(start).Round(time.Second))
 	if len(r.p.dirs)+len(r.p.dbs) > 0 {
 		r.log("The old files and databases are still at %s. When everything works delete them with: opencli domains-transfer %s --delete-source", r.p.from.name, r.p.domain)
@@ -476,6 +479,10 @@ func (r *xferRun) prepareContainers() error {
 		for _, v := range r.p.phps {
 			up = append(up, "php-fpm-"+v)
 		}
+	}
+	if to.env("PROXY_HTTP_PORT") != "" {
+		// Varnish has the account's port, the webserver is behind it
+		up = append(up, "varnish")
 	}
 	have := to.services()
 	for _, s := range up {
@@ -743,6 +750,8 @@ func (r *xferRun) startTarget() error {
 	if !r.reloadWeb(to, wait...) {
 		return fmt.Errorf("%s of %s did not take the VirtualHost files", to.env("WEB_SERVER"), to.name)
 	}
+	// started together with the webserver, it can have the wrong address for it
+	xferVarnish(to.ctx)
 	return nil
 }
 
@@ -852,7 +861,6 @@ func (r *xferRun) switchOver() error {
 		r.warn("how far it got was not saved: %v", err)
 	}
 	r.holder.release(r.p.to.ports())
-	r.holder.close()
 	return nil
 }
 

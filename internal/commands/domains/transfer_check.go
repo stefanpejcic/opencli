@@ -1057,7 +1057,7 @@ func (p *xferPlan) scanGit() {
 	}
 }
 
-var xferRedirRe = regexp.MustCompile(`(?m)^[ \t]*redir[ \t]+(\S+)`)
+var xferRedirRe = regexp.MustCompile(`(?m)^[ \t]*redir[ \t]+(?:@\S+[ \t]+)?(\S+)`)
 
 // scanProxy lists what is set for a domain in its Caddy file, all of it stays in the same file
 func (p *xferPlan) scanProxy() {
@@ -1070,7 +1070,7 @@ func (p *xferPlan) scanProxy() {
 		}
 		var has []string
 		if m := xferRedirRe.FindStringSubmatch(s); m != nil {
-			has = append(has, "redirect to "+m[1])
+			has = append(has, "redirect to "+strings.TrimSuffix(m[1], "{uri}"))
 		}
 		if strings.Contains(s, "SecRuleEngine On") {
 			has = append(has, "WAF on")

@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,7 +114,8 @@ func newXferRewrite(w io.Writer, d *xferDB, mysql bool) *xferRewrite {
 }
 
 var (
-	xferDumpLines = []string{"CREATE ", "ALTER DATABASE ", "/*", ") ", "  "}
+	xferDumpLines = []string{"CREATE ", "ALTER DATABASE ", "/*", "SET ", ") ", "  "}
+	xferSQLMode   = regexp.MustCompile(`(?i)^(SET sql_mode\s*= ')([^']*)`)
 	xferUCA1400   = regexp.MustCompile(`\butf8mb4_uca1400_(?:[a-z0-9]+_)*?(ai_ci|as_ci|as_cs|ai_cs)\b`)
 )
 
@@ -128,6 +130,18 @@ func xferCollation(s string) string {
 		}
 		return "utf8mb4_0900_ai_ci"
 	})
+}
+
+// xferMode leaves out the SQL modes MySQL doesn't have, a trigger or routine with one of them stops the import
+func xferMode(s string) string {
+	m := xferSQLMode.FindStringSubmatch(s)
+	if m == nil {
+		return s
+	}
+	modes := slices.DeleteFunc(strings.Split(m[2], ","), func(v string) bool {
+		return slices.Contains([]string{"NO_AUTO_CREATE_USER", "EMPTY_STRING_IS_NULL", "SIMULTANEOUS_ASSIGNMENT", "TIME_ROUND_FRACTIONAL"}, v)
+	})
+	return m[1] + strings.Join(modes, ",") + s[len(m[0]):]
 }
 
 func xferDumpLine(b []byte) bool {
@@ -157,7 +171,7 @@ func (d *xferRewrite) Write(p []byte) (int, error) {
 			if candidate {
 				s := d.names.Replace(string(part))
 				if d.mysql {
-					s = xferCollation(s)
+					s = xferMode(xferCollation(s))
 				}
 				part = []byte(s)
 			}

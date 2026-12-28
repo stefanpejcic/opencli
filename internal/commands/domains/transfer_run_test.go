@@ -97,14 +97,14 @@ func newXferLab(t *testing.T) *xferLab {
 	ana, bob, dir := xferFixture(t)
 	ana.id, bob.id = "1", "2"
 	l := &xferLab{t: t, dir: dir, ana: ana, bob: bob, up: map[string]bool{}, owner: map[string]string{"1": "1", "2": "1", "3": "1"}, broken: map[string]int{}}
-	restart := xferWebRestart
+	restart, varnish := xferWebRestart, xferVarnish
 	saved := []any{xferPodman, xferCompose, xferWebReload, xferCaddy, xferOLS, xferForgetOLS, xferOpencli, xferMountMove, xferSetOwner, xferDropCache, xferCheckTries, xferDrain, xferLogDir, xferIDDir, xferFTPRun, xferFTPHome}
 	t.Cleanup(func() {
 		xferPodman, xferCompose = saved[0].(func(string, ...string) *sh.Cmd), saved[1].(func(string, ...string) *sh.Cmd)
 		xferWebReload, xferCaddy = saved[2].(func(string, string, ...string) bool), saved[3].(func() bool)
 		xferOLS, xferForgetOLS = saved[4].(func(string) bool), saved[5].(func(string, string) error)
 		xferOpencli, xferMountMove = saved[6].(func(...string) *sh.Cmd), saved[7].(func(*xferAccount, *xferAccount, string, string))
-		xferWebRestart = restart
+		xferWebRestart, xferVarnish = restart, varnish
 		xferSetOwner, xferDropCache = saved[8].(func([]xferDomain, *xferAccount, *xferAccount) error), saved[9].(func(*xferAccount))
 		xferCheckTries, xferDrain, xferLogDir, xferIDDir = saved[10].(int), saved[11].(time.Duration), saved[12].(string), saved[13].(string)
 		xferFTPRun, xferFTPHome = saved[14].(func(...string) *sh.Cmd), saved[15].(func(string))
@@ -234,6 +234,7 @@ func newXferLab(t *testing.T) *xferLab {
 	}
 	xferWebReload = func(ctx, ws string, _ ...string) bool { return !(ctx == "bob" && fails("web")) }
 	xferOLS, xferForgetOLS = func(string) bool { return !fails("ols") }, func(string, string) error { return nil }
+	xferVarnish = func(ctx string) { l.note("varnish " + ctx) }
 	xferWebRestart = func(ctx, ws string) bool { l.note("restart " + ctx + " " + ws); return !fails("ols") }
 	xferCaddy = func() bool {
 		b, _ := os.ReadFile(xferCaddyFile("example.com"))
@@ -392,6 +393,8 @@ func TestTransferMovesEverything(t *testing.T) {
 	if got := l.get("example.com"); got != "200 ana čačak 😀" {
 		t.Fatalf("the lab doesn't work: %s", got)
 	}
+	xferWrite(t, map[string]string{l.bob.home() + "/.env": l.bob.read(".env") + "PROXY_HTTP_PORT=\"127.0.0.1:1:80\"\n",
+		l.bob.home() + "/docker-compose.yml": strings.Replace(l.bob.read("docker-compose.yml"), "services:\n", "services:\n  varnish:\n    image: v\n", 1)})
 	p := planTransfer("example.com", l.ana, l.bob, false)
 	if len(p.blockers) > 0 {
 		t.Fatalf("%q", p.blockers)
@@ -438,6 +441,9 @@ func TestTransferMovesEverything(t *testing.T) {
 	wg.Wait()
 	if code != 0 {
 		t.Fatalf("exit code %d", code)
+	}
+	if !l.isUp("bob", "varnish") || !l.did("varnish bob") {
+		t.Error("varnish was not started")
 	}
 	for s, n := range seen {
 		if !strings.Contains(s, " 200 ") {
@@ -845,8 +851,8 @@ func TestXferCronsWithoutTheLastNewline(t *testing.T) {
 }
 
 func TestXferRewrite(t *testing.T) {
-	in := "/*!50013 DEFINER=`u`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`u`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x\nALTER DATABASE `a` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n  `c` text COLLATE utf8mb4_uca1400_nopad_as_cs,\n) COLLATE=utf8mb4_uca1400_croatian_ai_ci;\n(2,'utf8mb4_uca1400_ai_ci')\n"
-	want := "/*!50013 DEFINER=`v`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`v`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x\nALTER DATABASE `b` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci ;\n  `c` text COLLATE utf8mb4_0900_as_cs,\n) COLLATE=utf8mb4_0900_ai_ci;\n(2,'utf8mb4_uca1400_ai_ci')\n"
+	in := "/*!50013 DEFINER=`u`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`u`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x\nALTER DATABASE `a` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n  `c` text COLLATE utf8mb4_uca1400_nopad_as_cs,\n) COLLATE=utf8mb4_uca1400_croatian_ai_ci;\n(2,'utf8mb4_uca1400_ai_ci')\nSET collation_connection  = utf8mb4_uca1400_ai_ci;\nSET sql_mode              = 'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';\n"
+	want := "/*!50013 DEFINER=`v`@`%` SQL SECURITY DEFINER */\nCREATE DEFINER=`v`@`%` PROCEDURE p()\nINSERT INTO t VALUES ('CREATE DEFINER=`u`@`%`');\nC\n/\n(1,'DEFINER=`u`@')\nCREATE DEFINER=`uu`@`%` x\nALTER DATABASE `b` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci ;\n  `c` text COLLATE utf8mb4_0900_as_cs,\n) COLLATE=utf8mb4_0900_ai_ci;\n(2,'utf8mb4_uca1400_ai_ci')\nSET collation_connection  = utf8mb4_0900_ai_ci;\nSET sql_mode              = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';\n"
 	for size := 1; size < len(in); size += 3 {
 		var out strings.Builder
 		d := newXferRewrite(&out, &xferDB{name: "a", newName: "b", user: "u", newUser: "v"}, true)

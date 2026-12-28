@@ -123,7 +123,7 @@ func TestTransferPlanListsWhatMoves(t *testing.T) {
 		"aliases":       "hello@example.com",
 		"mail_settings": "default address of example.com | DKIM key of example.com",
 		"ftp":           "dev@example.com",
-		"proxy":         "app.example.com: SSL, access log | example.com: redirect to https://new.example/{uri}, WAF on, custom rate limit, SSL, access log",
+		"proxy":         "app.example.com: SSL, access log | example.com: redirect to https://new.example/, WAF on, custom rate limit, SSL, access log",
 	} {
 		if got := xferDetails(p, key); got != want {
 			t.Errorf("%s:\n got %s\nwant %s", key, got, want)
@@ -230,6 +230,18 @@ func TestTransferPlanBlockers(t *testing.T) {
 		ana.domains[1].docroot = "/var/www/html"
 		has(t, planTransfer("example.com", ana, bob, false).blockers, "only a folder inside /var/www/html can move")
 	})
+}
+
+func TestXferRedirect(t *testing.T) {
+	for line, want := range map[string]string{"redir https://a.com": "https://a.com", "    redir @op_redir_bare https://a.com/x{uri} 301": "https://a.com/x{uri}", "import /etc/openpanel/caddy/redirects.conf": ""} {
+		got := ""
+		if m := xferRedirRe.FindStringSubmatch(line); m != nil {
+			got = m[1]
+		}
+		if got != want {
+			t.Errorf("%q: %q", line, got)
+		}
+	}
 }
 
 func TestTransferPlanSamePort(t *testing.T) {
