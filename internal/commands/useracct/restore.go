@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/commands/domainsadd"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/domainlock"
@@ -1079,6 +1080,10 @@ func (r *restoreJob) restoreDomains() {
 		os.MkdirAll(d, 0o755)
 	}
 
+	if err := domainsadd.ForgetOnions(r.context); err != nil {
+		r.warn("The Tor configuration of the account could not be read: " + err.Error())
+	}
+
 	w := r.work
 	srcIP := r.man["SOURCE_IP"]
 	for _, l := range readLines(list) {
@@ -1644,6 +1649,10 @@ func (r *restoreJob) restoreDocker() {
 		return
 	}
 	names := slices.DeleteFunc(strings.Fields(containers), func(n string) bool { return !restoreContainerRe.MatchString(n) })
+	// every .onion domain was skipped, Tor would have nothing to do
+	if !domainsadd.HasOnions(ctx) {
+		names = slices.DeleteFunc(names, func(n string) bool { return n == "tor" })
+	}
 	if len(names) == 0 {
 		return
 	}

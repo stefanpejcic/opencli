@@ -792,6 +792,11 @@ func (t *transferJob) rsyncFiles() {
 			lf.Close()
 			if err != nil {
 				t.log("[✘] ERROR: Failed to import domain " + domain)
+				// one without its Tor keys can't work there, the rest of the account can
+				if strings.HasSuffix(domain, ".onion") {
+					t.skippedDomains = append(t.skippedDomains, domain)
+					continue
+				}
 				cli.Exit(1)
 			}
 			if c := "/etc/openpanel/caddy/domains/" + domain + ".conf"; conf.IsFile(c) {

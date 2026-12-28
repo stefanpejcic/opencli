@@ -32,7 +32,6 @@ package domainsadd
 import (
 	"bytes"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -52,7 +51,6 @@ import (
 	"opencli/internal/mail"
 	"opencli/internal/podman"
 	"opencli/internal/sh"
-	"opencli/internal/tenantfs"
 	"opencli/internal/text"
 	"opencli/internal/waflog"
 )
@@ -102,7 +100,7 @@ func (j *delJob) preflight() {
 	if j.domainID == "" {
 		cli.Fail("❌ Domain ID not found for '%s'. Ensure it exists and MariaDB is running.", j.domain)
 	}
-	if addOnionRe.MatchString(j.domain) {
+	if isOnion(j.domain) {
 		j.onion = true
 		j.log("Detected .onion address — Tor website will be removed from configuration.")
 	}
@@ -140,9 +138,7 @@ func (j *delJob) deleteDomain() {
 
 	j.removeApexDNS()
 	if j.onion {
-		j.removeOnionFiles()
-		j.log("Restarting Tor service..")
-		podman.User(j.ctx, "restart", "tor").Quiet().Background()
+		j.removeOnion()
 	} else {
 		j.deleteCaddyFiles()
 		j.dnsStuff()
@@ -243,60 +239,22 @@ func (j *delJob) removeApexDNS() {
 	}
 }
 
-func (j *delJob) removeOnionFiles() {
-	host := "/home/" + j.ctx + "/tor"
-	var dirs []string
-	filepath.WalkDir(host, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.Type().IsRegular() || !strings.HasSuffix(p, "/hostname") {
-			return nil
-		}
-		b, _ := os.ReadFile(p)
-		for _, l := range strings.Split(string(b), "\n") {
-			if strings.HasSuffix(l, ".onion") {
-				dirs = append(dirs, filepath.Dir(p))
-				break
-			}
-		}
-		return nil
-	})
-	torrc := host + "/torrc"
-	for _, dir := range dirs {
-		name := filepath.Base(dir)
-		var re *regexp.Regexp
-		if name == "hidden_service" {
-			re = regexp.MustCompile(`^HiddenServiceDir.*/hidden_service$`)
-		} else if regexp.MustCompile(`^[0-9]+$`).MatchString(name) {
-			re = regexp.MustCompile(`^HiddenServiceDir.*/hidden_service/` + name + `$`)
-		} else {
-			continue
-		}
-		// torrc sits in a folder the tor container can write, so no reading or writing through a link
-		tenantfs.Edit(host, torrc, func(b []byte) ([]byte, error) {
-			s := string(b)
-			trail := strings.HasSuffix(s, "\n")
-			lines := strings.Split(strings.TrimSuffix(s, "\n"), "\n")
-			var out []string
-			for i := 0; i < len(lines); i++ {
-				// the next line goes too, except when this is the last one
-				if re.MatchString(lines[i]) && i+1 < len(lines) {
-					i++
-					continue
-				}
-				out = append(out, lines[i])
-			}
-			res := strings.Join(out, "\n")
-			if trail && len(out) > 0 {
-				res += "\n"
-			}
-			return []byte(res), nil
-		})
+func (j *delJob) removeOnion() {
+	left, err := deleteOnion(j.ctx, j.domain)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "WARNING: the Tor files of "+j.domain+" were not removed: "+err.Error())
 	}
-	// each one goes by its bare name from a checked cwd, so a swapped path can't send rm elsewhere
-	for _, dir := range dirs {
-		if r, err := tenantfs.OpenDir(host, filepath.Dir(dir)); err == nil {
-			r.RemoveAll(filepath.Base(dir))
-			r.Close()
-		}
+	if left {
+		j.log("Restarting Tor service..")
+		podman.User(j.ctx, "restart", "tor").Quiet().Background()
+	} else if err == nil {
+		j.log("No other .onion domains, removing the Tor container")
+		stopTor(j.ctx)
+	}
+	// v3 addresses added before they were supported got a Caddy file and a zone like any other domain
+	if conf.IsFile("/etc/openpanel/caddy/domains/" + j.domain + ".conf") {
+		j.deleteCaddyFiles()
+		j.dnsStuff()
 	}
 }
 

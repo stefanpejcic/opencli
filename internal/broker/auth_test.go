@@ -125,6 +125,7 @@ func TestCheckOwner(t *testing.T) {
 	for _, ok := range [][]string{
 		{"domains-delete", "ana.example.com"},
 		{"domains-add", "new.example.org", "ana"},
+		{"domains-add", ".onion", "ana"},
 		{"email-setup", "email", "add", "info@ana.example.com", "pw"},
 		{"email-setup", "alias", "add", "info@ana.example.com", "someone@gmail.com"},
 		{"panel-svc", "webmail-token", "wmt_abcdefghijklmnopqrstuvwxyz012345", "info@ana.example.com"},
@@ -142,6 +143,7 @@ func TestCheckOwner(t *testing.T) {
 		{"domains-delete", "nobody.example.com"},
 		{"domains-add", "bob.example.com", "ana"},
 		{"domains-add", "new.example.org", "bob"},
+		{"domains-add", ".onion", "bob"},
 		{"panel-svc", "golub-sso", "info@bob.example.com"},
 		{"panel-svc", "webmail-token", "wmt_abcdefghijklmnopqrstuvwxyz012345", "info@bob.example.com"},
 		{"email-setup", "alias", "add", "info@bob.example.com", "x@ana.example.com"},

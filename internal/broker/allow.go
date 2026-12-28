@@ -56,8 +56,11 @@ var (
 
 func clean(s string) bool { return !strings.ContainsAny(s, "\x00\n\r") }
 
-func domain(s string) bool   { return len(s) <= 253 && domainRe.MatchString(s) }
-func username(s string) bool { return userRe.MatchString(s) }
+func domain(s string) bool { return len(s) <= 253 && domainRe.MatchString(s) }
+
+// .onion alone makes a new Tor address
+func newDomain(s string) bool { return s == ".onion" || domain(s) }
+func username(s string) bool  { return userRe.MatchString(s) }
 func email(s string) bool {
 	return len(s) <= 320 && emailRe.MatchString(s) && !strings.HasPrefix(s, "-") && strings.Trim(s[:strings.IndexByte(s, '@')], ".") != ""
 }
@@ -180,7 +183,7 @@ var allowed = map[string][]spec{
 	"--version": {{}},
 	"admin":     {{pos: []kind{lit("port")}}},
 
-	"domains-add": {{pos: []kind{domain, username}, flags: with(with(with(with(with(f("--skip_containers", "--debug"),
+	"domains-add": {{pos: []kind{newDomain, username}, flags: with(with(with(with(with(f("--skip_containers", "--debug"),
 		"--docroot ", htmlPath), "--php_version ", phpRe.MatchString), "--hs_ed25519_public_key ", htmlPath), "--hs_ed25519_secret_key ", htmlPath),
 		"--docroot=", htmlPath)}},
 	"domains-delete":  {{pos: []kind{domain}}},

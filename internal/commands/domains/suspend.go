@@ -153,6 +153,10 @@ func suspend(args []string) int {
 		return 0
 	}
 
+	if !conf.IsFile(vhost) && strings.HasSuffix(domain, ".onion") {
+		fmt.Println("ERROR: .onion domains can't be suspended, Tor goes straight to the account's webserver. Suspend the account or delete the domain.")
+		return 1
+	}
 	if !conf.IsFile(vhost) {
 		fmt.Printf("ERROR: vhost file for domain %s does not exist\n", domain)
 		return 1

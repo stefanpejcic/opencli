@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domainsadd/add_tasks.go
 // Description: Background steps of domains-add (caddy, dns, vhost, mail, tor).
-// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
+// Usage: opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
 // Last Modified: 16.12.2026
@@ -31,7 +31,6 @@ package domainsadd
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"os/user"
 	"regexp"
@@ -71,8 +70,7 @@ func (j *addJob) runParallel() {
 		}()
 	}
 	if j.onion {
-		run("tor-setup", (*addJob).torSetupTask(j))
-		run("tor-start", (*addJob).torStartTask(j))
+		run("tor", j.torTask)
 	} else {
 		run("caddy", j.caddyTask)
 		run("dns", j.dnsTask)
@@ -86,9 +84,6 @@ func (j *addJob) runParallel() {
 	}
 	wg.Wait()
 }
-
-func (j *addJob) torSetupTask() func(addTask) { return j.torSetup }
-func (j *addJob) torStartTask() func(addTask) { return j.torStart }
 
 func (j *addJob) isVarnish() bool {
 	for _, l := range conf.Lines("/home/" + j.ctx + "/.env") {
@@ -615,83 +610,6 @@ func (j *addJob) mailTask(t addTask) {
 	conf.WriteFileKeep(addMailCompose, strings.Join(out, "\n"), false)
 	t.log("Reconfiguring mailserver in background")
 	sh.C("podman-compose", "up", "-d", "--force-recreate", "mailserver").Dir("/usr/local/mail/openmail/").Quiet().Background()
-}
-
-// ---------------------------------------------------------------- tor
-
-func (j *addJob) torSetup(t addTask) {
-	torDir := "/home/" + j.ctx + "/tor"
-	var folder string
-	if !conf.IsDir(torDir+"/hidden_service") || !conf.IsFile(torDir+"/torrc") {
-		folder = "hidden_service"
-	} else {
-		highest := 0
-		ents, _ := os.ReadDir(torDir + "/hidden_service")
-		for _, e := range ents {
-			if st, err := os.Stat(torDir + "/hidden_service/" + e.Name()); err != nil || !st.IsDir() {
-				continue
-			}
-			if text.IsInt(e.Name()) {
-				if n := text.Atoi(e.Name()); n > highest {
-					highest = n
-				}
-			}
-		}
-		folder = "hidden_service/" + strconv.Itoa(highest+1)
-	}
-	// tor_dir is mounted into the user's tor container, so dirs and files there go through the tenant helpers too
-	os.MkdirAll(torDir, 0o755)
-	if tenantfs.Mkdir(torDir, torDir+"/"+folder+"/authorized_clients") != nil {
-		t.log("FATAL ERROR: Failed to create " + torDir + "/" + folder)
-		return
-	}
-	mode := func(p string) fs.FileMode {
-		if st, err := os.Stat(p); err == nil {
-			return st.Mode().Perm()
-		}
-		return 0o600
-	}
-	for _, k := range []struct{ src, name string }{{j.hsPubPath, "hs_ed25519_public_key"}, {j.hsSecPath, "hs_ed25519_secret_key"}} {
-		b, err := tenantfs.Read(j.hsRoot, k.src)
-		if err == nil {
-			err = tenantfs.Write(torDir, torDir+"/"+folder+"/"+k.name, mode(k.src), b)
-		}
-		if err != nil {
-			t.log("FATAL ERROR: Failed to copy " + k.name)
-			return
-		}
-	}
-	if uid, ok := statUID("/home/" + j.ctx); ok {
-		os.Lchown(torDir, uid, uid)
-	}
-	proxy := j.webServer
-	if j.isVarnish() {
-		proxy = "varnish"
-	}
-	// the tor container can swap torrc for a symlink, so it's only touched through the tenant helpers
-	if tenantfs.Append(torDir, torDir+"/torrc", 0o600, []byte(fmt.Sprintf("HiddenServiceDir /var/lib/tor/%s/\nHiddenServicePort 80 %s:80\n\n", folder, proxy))) != nil {
-		t.log("FATAL ERROR: " + torDir + "/torrc is not a regular file")
-		return
-	}
-	if r, err := tenantfs.OpenDir(torDir, torDir); err == nil {
-		if st, err := r.Lstat("torrc"); err == nil && st.Mode().IsRegular() {
-			r.Chmod("torrc", 0o600)
-		}
-		r.Close()
-	}
-	t.log(".onion files saved in " + folder)
-}
-
-func (j *addJob) torStart(t addTask) {
-	if podman.User(j.ctx, "ps", "-q", "-f", "name=tor").NoErr().Str() != "" {
-		t.log("Tor running — restarting to apply new config")
-		uid, _ := statUID("/home/" + j.ctx)
-		sock := "unix:///hostfs/run/user/" + strconv.Itoa(uid) + "/podman/podman.sock"
-		sh.C("podman", "--remote", "restart", "tor").Env("CONTAINER_HOST=" + sock).Dir("/home/" + j.ctx + "/").Quiet().Background()
-	} else {
-		t.log("Starting Tor")
-		sh.Opencli("domains-add-bg", "compose", j.ctx, "up", "-d", "tor").Quiet().Background()
-	}
 }
 
 // ensureMailDir makes a domain's mail dir like the mail server does, root:mail 2755, a dir that's there is left as it is

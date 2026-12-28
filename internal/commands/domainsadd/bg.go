@@ -41,7 +41,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:   "domains-add-bg",
 		Desc:   "Internal helper for domains-add.",
-		Usage:  "opencli domains-add-bg <compose|reload|restart|register|ensure|www-pairs> ARGS...",
+		Usage:  "opencli domains-add-bg <compose|reload|restart|register|ensure|tor|www-pairs> ARGS...",
 		Hidden: true,
 		Run:    bgRun,
 	})
@@ -67,6 +67,8 @@ func bgRun(args []string) int {
 		} else {
 			podman.RestartWebserver(ctx, ws)
 		}
+	case "tor":
+		startTor(cli.Arg(args, 1), cli.Arg(args, 2))
 	case "www-pairs":
 		return wwwPairs()
 	case "ensure":

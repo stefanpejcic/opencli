@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/domainsadd/add.go
 // Description: Add a domain name for user.
-// Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
+// Usage: opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
 // Last Modified: 23.12.2026
@@ -56,7 +56,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "domains-add",
 		Desc:  "Add a domain name for user.",
-		Usage: "opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]",
+		Usage: "opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]",
 		Run:   add,
 	})
 }
@@ -81,7 +81,7 @@ type addJob struct {
 	ns1, ns2, ns3, ns4, rpemail       string
 	permitSub, modules                string
 	hsPub, hsSec                      string
-	hsRoot, hsPubPath, hsSecPath      string
+	onionPub, onionSec                []byte
 
 	debug                                                   bool
 	skipVhost, skipCaddy, skipDNS, skipContainers, skipNote bool
@@ -122,7 +122,6 @@ func (j *addJob) warn(msg string) { fmt.Fprintln(os.Stderr, "WARNING: "+msg) }
 
 var (
 	addDomainRe  = rx.New(`^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+(xn--[a-z0-9-]+|[a-zA-Z]{2,})$`)
-	addOnionRe   = rx.New(`^[a-zA-Z0-9]{16}\.onion$`)
 	addDocrootRe = rx.New(`^/var/www/html/[A-Za-z0-9._/-]*$`)
 	addPHPRe     = rx.New(`^[0-9]+\.[0-9]+$`)
 	addWSRe      = rx.New(`nginx|openresty|apache|openlitespeed|litespeed|caddy`)
@@ -131,9 +130,10 @@ var (
 func add(args []string) int {
 	j := &addJob{}
 	j.parseArgs(args)
+	j.prepareOnion()
 	j.domain = idnEncode(j.domain)
 	j.validateDomainFormat()
-	j.detectApexOrOnion()
+	j.detectApex()
 	j.readConfigFile()
 	lockAdds()
 	j.checkDomainNotTaken()
@@ -145,12 +145,13 @@ func add(args []string) int {
 	j.checkDomainsLimit()
 	j.getPHPVersion()
 	j.validateDocroot()
-	j.verifyOnionFiles()
+	j.loadOnionKeys()
 
 	j.getServerIP()
 	j.getWebServer()
 
 	j.writeCaddyFile()
+	j.setupOnion()
 	j.insertDomain()
 	j.undo = nil
 	unlockAdds()
@@ -169,7 +170,7 @@ func add(args []string) int {
 
 func (j *addJob) parseArgs(args []string) {
 	if len(args) < 2 {
-		fmt.Println("Usage: opencli domains-add <DOMAIN_NAME> <USERNAME> [--docroot /var/www/html/...] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_dns] [--skip_containers] [--skip-sentinel] [--keep-permissions] [--with-www] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY] [--debug]")
+		fmt.Println("Usage: opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot /var/www/html/...] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_dns] [--skip_containers] [--skip-sentinel] [--keep-permissions] [--with-www] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY] [--debug]")
 		cli.Exit(1)
 	}
 	j.domain, j.user = args[0], args[1]
@@ -256,9 +257,8 @@ func matchSuffix(domain string, list []string, anyTLD bool) string {
 	return matched
 }
 
-func (j *addJob) detectApexOrOnion() {
-	if addOnionRe.MatchString(j.domain) {
-		j.onion = true
+func (j *addJob) detectApex() {
+	if j.onion {
 		j.log(".onion address — Tor will be configured")
 		return
 	}
@@ -517,10 +517,8 @@ func (j *addJob) validateDocroot() {
 	}
 }
 
-func (j *addJob) verifyOnionFiles() {
-	if !j.onion {
-		return
-	}
+// readUserKeys reads the key files the user has in /var/www/html/
+func (j *addJob) readUserKeys() {
 	if j.hsPub == "" || j.hsSec == "" {
 		j.die("Both --hs_ed25519_public_key and --hs_ed25519_secret_key are required for .onion domains.")
 	}
@@ -532,16 +530,13 @@ func (j *addJob) verifyOnionFiles() {
 			j.die("--" + k.name + " can't contain ..")
 		}
 	}
-	j.hsRoot = tenantfs.Volume(j.ctx, "html_data")
-	j.hsPubPath = j.hsRoot + "/" + strings.TrimPrefix(j.hsPub, "/var/www/html/")
-	j.hsSecPath = j.hsRoot + "/" + strings.TrimPrefix(j.hsSec, "/var/www/html/")
-	_, e1 := tenantfs.Read(j.hsRoot, j.hsPubPath)
-	if e1 == nil {
-		_, e1 = tenantfs.Read(j.hsRoot, j.hsSecPath)
-	}
-	if e1 != nil {
+	root := tenantfs.Volume(j.ctx, "html_data")
+	pub, e1 := tenantfs.Read(root, root+"/"+strings.TrimPrefix(j.hsPub, "/var/www/html/"))
+	sec, e2 := tenantfs.Read(root, root+"/"+strings.TrimPrefix(j.hsSec, "/var/www/html/"))
+	if e1 != nil || e2 != nil {
 		j.die("hs_ed25519_public_key or hs_ed25519_secret_key files not found")
 	}
+	j.onionPub, j.onionSec = pub, sec
 }
 
 func (j *addJob) getServerIP() {

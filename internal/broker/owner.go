@@ -23,6 +23,7 @@ var ownedKinds = map[uintptr]string{}
 func init() {
 	ownedKinds[fnPtr(username)] = "user"
 	ownedKinds[fnPtr(domain)] = "domain"
+	ownedKinds[fnPtr(newDomain)] = "domain"
 	ownedKinds[fnPtr(site)] = "domain"
 	ownedKinds[fnPtr(email)] = "email"
 	ownedKinds[fnPtr(ftpUser)] = "ftpuser"
