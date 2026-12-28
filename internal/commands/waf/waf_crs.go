@@ -394,7 +394,9 @@ func enable() int {
 		}
 	} else {
 		fmt.Println("Restarting Web Server to use the new image with CorazaWAF..")
-		if !sh.C("podman-compose", "down", "caddy").Dir("/root").OK() || !sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").OK() {
+		down := sh.C("podman-compose", "down", "caddy").Dir("/root").OK()
+		podman.RemoveLeftover("caddy")
+		if !down || !sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").OK() {
 			fmt.Fprintln(os.Stderr, "Error: failed to restart the caddy container.")
 			return 1
 		}

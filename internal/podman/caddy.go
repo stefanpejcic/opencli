@@ -73,6 +73,7 @@ func CaddyBack(oldID, image string) bool {
 		return false
 	}
 	sh.C("podman", "rm", "-f", "-t", "10", "caddy").Quiet().Run()
+	RemoveLeftover("caddy")
 	if !sh.C("podman-compose", "up", "-d", "--no-deps", "caddy").Dir("/root").Timeout(120 * time.Second).Quiet().OK() {
 		return false
 	}

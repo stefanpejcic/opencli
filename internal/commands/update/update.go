@@ -581,6 +581,8 @@ func (u *updater) runUpdateImmediately(version string) int {
 	// ---------------------- 7. DOWNLOAD OPENADMIN FILES FROM GITHUB
 	u.updateOpenadmin(version, false)
 
+	caddyRan := podman.IsRunning("caddy")
+
 	// ---------------------- 8. RUN VERSION-SPECIFIC FILES IF EXIST
 	u.runPendingScripts(version)
 
@@ -621,6 +623,10 @@ func (u *updater) runUpdateImmediately(version string) int {
 		}
 	} else {
 		u.log("[✔] Minor update - skipping system updates")
+	}
+	// the update scripts replace caddy too and their errors only end up in the log
+	if caddyRan && !podman.IsRunning("caddy") {
+		u.updateError("Caddy is not running after the update, websites and webmail are down, run: cd /root && podman-compose up -d caddy")
 	}
 
 	// ---------------------- 11. RUN POST-UPDATE HOOK IF EXISTS
@@ -1532,6 +1538,9 @@ func (u *updater) updateCaddy() bool {
 	}
 	u.info("Recreating caddy with the new image")
 	sh.C("podman-compose", "down", "caddy").Dir("/root").Quiet().Run()
+	if id, err := podman.RemoveLeftover("caddy"); err != nil {
+		u.err("Could not remove what is left of the old caddy container (" + id + "): " + err.Error())
+	}
 	if sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").Quiet().Run() != nil {
 		u.err("Failed to start caddy with the new image, starting the previous one again")
 		if !podman.CaddyBack(oldID, image) {
