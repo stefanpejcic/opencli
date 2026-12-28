@@ -66,6 +66,7 @@ var (
 	xferCaddy      = podman.CaddyReload
 	xferOLS        = podman.RegisterOLSVhosts
 	xferForgetOLS  = ForgetOLS
+	xferWebRestart = podman.RestartWebserver
 	xferOpencli    = func(args ...string) *sh.Cmd { return sh.Opencli(args...) }
 	xferMountMove  = xferMoveMount
 	xferSetOwner   = xferChangeOwner
@@ -277,14 +278,6 @@ func (p *xferPlan) run(yes bool) int {
 	fmt.Println()
 	if len(p.blockers) > 0 {
 		fmt.Println("Nothing was changed.")
-		return 1
-	}
-	if s, ok := xferReadState(xferRunning(p.domain)); ok {
-		fmt.Printf("Error: an earlier transfer of %s was interrupted, run this first: opencli domains-transfer %s %s\n", p.domain, p.domain, s.fix())
-		return 1
-	}
-	if s, ok := xferReadState(xferStateFile(p.domain)); ok {
-		fmt.Printf("Error: files of the last transfer are still at %s, delete them first: opencli domains-transfer %s --delete-source\n", s.From, p.domain)
 		return 1
 	}
 	if !yes && len(p.warnings) > 0 && !xferConfirm("Transfer the domain anyway?") {
@@ -692,8 +685,9 @@ func (r *xferRun) newVhost(d xferDomain) (string, error) {
 
 func (r *xferRun) reloadWeb(a *xferAccount, wait ...string) bool {
 	ws := a.env("WEB_SERVER")
-	if ws == "openlitespeed" && xferOLS(a.ctx) {
-		return true
+	if ws == "openlitespeed" {
+		// with an entrypoint from before 2.0.39 only a restart adds the domains, a reload is fine without them
+		return xferOLS(a.ctx) || xferWebRestart(a.ctx, ws)
 	}
 	return xferWebReload(a.ctx, ws, wait...)
 }
@@ -769,6 +763,11 @@ func xferAnswer(port, domain string) int {
 	return res.StatusCode
 }
 
+// xferWorse is when a website that worked gives an error now, or one with a 4xx a 5xx
+func xferWorse(before, now int) bool {
+	return before != 0 && (before < 400 && now >= 400 || before < 500 && now >= 500)
+}
+
 // checkTarget wants no website to be worse than it was
 func (r *xferRun) checkTarget() error {
 	h, _ := r.p.to.ports()
@@ -778,7 +777,7 @@ func (r *xferRun) checkTarget() error {
 			if err := r.stop(); err != nil {
 				return err
 			}
-			if now = xferAnswer(h, d.name); now != 0 && (now < 500 || before >= 500 || before == 0) {
+			if now = xferAnswer(h, d.name); now != 0 && !xferWorse(before, now) {
 				break
 			}
 			time.Sleep(time.Second)
@@ -786,7 +785,7 @@ func (r *xferRun) checkTarget() error {
 		if now == 0 {
 			return fmt.Errorf("%s does not answer at %s", d.name, r.p.to.name)
 		}
-		if now >= 500 && before != 0 && before < 500 {
+		if xferWorse(before, now) {
 			return fmt.Errorf("%s answers with %d at %s, at %s it was %d", d.name, now, r.p.to.name, r.p.from.name, before)
 		}
 		r.log("  %s: %d", d.name, now)

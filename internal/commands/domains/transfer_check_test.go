@@ -31,6 +31,7 @@ package domains
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,6 +230,19 @@ func TestTransferPlanBlockers(t *testing.T) {
 		ana.domains[1].docroot = "/var/www/html"
 		has(t, planTransfer("example.com", ana, bob, false).blockers, "only a folder inside /var/www/html can move")
 	})
+}
+
+func TestTransferPlanSamePort(t *testing.T) {
+	ana, bob, dir := xferFixture(t)
+	ports := "WEB_SERVER=\"apache\"\nMYSQL_TYPE=mysql\nHTTP_PORT=\"127.0.0.1:%s:80\"\nHTTPS_PORT=\"127.0.0.1:%s:443\"\n"
+	xferWrite(t, map[string]string{ana.home() + "/.env": fmt.Sprintf(ports, "1", "2"), bob.home() + "/.env": fmt.Sprintf(ports, "3", "4"), dir + "/home/eve/.env": fmt.Sprintf(ports, "5", "6")})
+	if p := planTransfer("example.com", ana, bob, false); strings.Contains(strings.Join(p.blockers, " "), "same port") {
+		t.Errorf("%q", p.blockers)
+	}
+	xferWrite(t, map[string]string{dir + "/home/eve/.env": fmt.Sprintf(ports, "3", "6")})
+	if p := planTransfer("example.com", ana, bob, false); !strings.Contains(strings.Join(p.blockers, " "), "bob and eve have the same port") {
+		t.Errorf("%q", p.blockers)
+	}
 }
 
 func TestTransferPlanWarnings(t *testing.T) {

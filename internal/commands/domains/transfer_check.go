@@ -437,6 +437,11 @@ func planTransfer(domain string, from, to *xferAccount, sharing bool) *xferPlan 
 			}
 		}
 	}
+	if s, ok := xferReadState(xferRunning(domain)); ok {
+		p.block("An earlier transfer was interrupted, run this first: opencli domains-transfer %s %s", domain, s.fix())
+	} else if s, ok := xferReadState(xferStateFile(domain)); ok {
+		p.block("Files of the last transfer are still at %s, delete them first: opencli domains-transfer %s --delete-source", s.From, domain)
+	}
 	p.scanDomains()
 	p.dirs = p.scanFiles(stay)
 	p.scanDatabases(p.dirs, stay)
@@ -815,11 +820,36 @@ func xferINI(s string) map[string]string {
 	return out
 }
 
+// samePort is the home of another account with a webserver port of this one, a restored account could get one that was taken before 2.1.2
+func (a *xferAccount) samePort() string {
+	if a.isNew {
+		return ""
+	}
+	h, hs := a.ports()
+	homes, _ := filepath.Glob(xferHomes + "/*/.env")
+	for _, f := range homes {
+		o := &xferAccount{ctx: filepath.Base(filepath.Dir(f))}
+		if o.ctx == a.ctx {
+			continue
+		}
+		if oh, ohs := o.ports(); h != "" && (h == oh || h == ohs) || hs != "" && (hs == oh || hs == ohs) {
+			return o.ctx
+		}
+	}
+	return ""
+}
+
 func (p *xferPlan) scanWebserver() {
 	var details, versions []string
 	a, b := p.from.env("WEB_SERVER"), p.to.env("WEB_SERVER")
 	if a == "caddy" || b == "caddy" {
 		p.block("The old caddy mode can't be transferred, switch the account first: opencli php-listen <USERNAME> socket")
+	}
+	for _, a := range []*xferAccount{p.from, p.to} {
+		if other := a.samePort(); other != "" {
+			p.block("%s and %s have the same port in .env, so visitors of one can get the websites of the other. Change it for one of them first.", a.name, other)
+			break
+		}
 	}
 	for _, d := range p.domains {
 		if p.from.vhost(d.name) != "" {

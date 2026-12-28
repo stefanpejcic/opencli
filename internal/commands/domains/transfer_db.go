@@ -97,16 +97,49 @@ func (t *xferTail) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// xferDefiner gives views, triggers and routines the new name of their user, with the old one they'd stop working.
-// Only lines a dump has for those are looked at, rows start with INSERT or a bracket
-type xferDefiner struct {
-	w        io.Writer
-	old, now string
-	line     []byte // the start of a line, or all of one that is changed
-	pass     bool   // the rest of this line goes on as it is
+// xferRewrite changes a dump for the new account. Views, triggers and routines get the new name of their user, with the old one they'd
+// stop working. ALTER DATABASE around them has the old database name, the new account can have its own one with it.
+// Only lines a dump has for the structure are looked at, rows start with INSERT or a bracket
+type xferRewrite struct {
+	w     io.Writer
+	names *strings.Replacer
+	mysql bool   // from MariaDB to MySQL
+	line  []byte // the start of a line, or all of one that is changed
+	pass  bool   // the rest of this line goes on as it is
 }
 
-func (d *xferDefiner) Write(p []byte) (int, error) {
+func newXferRewrite(w io.Writer, d *xferDB, mysql bool) *xferRewrite {
+	return &xferRewrite{w: w, mysql: mysql, names: strings.NewReplacer("DEFINER=`"+d.user+"`@", "DEFINER=`"+d.newUser+"`@", "ALTER DATABASE `"+d.name+"`", "ALTER DATABASE `"+d.newName+"`")}
+}
+
+var (
+	xferDumpLines = []string{"CREATE ", "ALTER DATABASE ", "/*", ") ", "  "}
+	xferUCA1400   = regexp.MustCompile(`\butf8mb4_uca1400_(?:[a-z0-9]+_)*?(ai_ci|as_ci|as_cs|ai_cs)\b`)
+)
+
+// xferCollation is the closest one MySQL has, MariaDB's default isn't known there
+func xferCollation(s string) string {
+	return xferUCA1400.ReplaceAllStringFunc(s, func(c string) string {
+		switch {
+		case strings.HasSuffix(c, "as_cs"), strings.HasSuffix(c, "ai_cs"):
+			return "utf8mb4_0900_as_cs"
+		case strings.HasSuffix(c, "as_ci"):
+			return "utf8mb4_0900_as_ci"
+		}
+		return "utf8mb4_0900_ai_ci"
+	})
+}
+
+func xferDumpLine(b []byte) bool {
+	for _, p := range xferDumpLines {
+		if n := min(len(p), len(b)); string(b[:n]) == p[:n] {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *xferRewrite) Write(p []byte) (int, error) {
 	n := len(p)
 	for len(p) > 0 {
 		part, eol := p, false
@@ -116,14 +149,17 @@ func (d *xferDefiner) Write(p []byte) (int, error) {
 		p = p[len(part):]
 		if !d.pass {
 			d.line = append(d.line, part...)
-			head := d.line[:min(len(d.line), 7)]
-			candidate := bytes.HasPrefix([]byte("CREATE "), head) || bytes.HasPrefix([]byte("/*"), head[:min(len(head), 2)])
+			candidate := xferDumpLine(d.line)
 			if candidate && !eol {
 				continue
 			}
 			part = d.line
 			if candidate {
-				part = bytes.ReplaceAll(part, []byte("DEFINER=`"+d.old+"`@"), []byte("DEFINER=`"+d.now+"`@"))
+				s := d.names.Replace(string(part))
+				if d.mysql {
+					s = xferCollation(s)
+				}
+				part = []byte(s)
 			}
 			d.line = nil
 		}
@@ -135,14 +171,14 @@ func (d *xferDefiner) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (d *xferDefiner) flush() error {
+func (d *xferRewrite) flush() error {
 	_, err := d.w.Write(d.line)
 	d.line = nil
 	return err
 }
 
 // xferPipe streams a dump into the import, both have to finish and the dump has to be whole
-func xferPipe(from, to *sh.Cmd, user, newUser string) error {
+func xferPipe(from, to *sh.Cmd, d *xferDB, mysql bool) error {
 	pr, pw := io.Pipe()
 	res := make(chan error, 1)
 	var msg, dmsg strings.Builder
@@ -151,11 +187,11 @@ func xferPipe(from, to *sh.Cmd, user, newUser string) error {
 		pr.CloseWithError(io.ErrClosedPipe)
 		res <- err
 	}()
-	def := &xferDefiner{w: pw, old: user, now: newUser}
-	end := &xferTail{w: def}
+	rw := newXferRewrite(pw, d, mysql)
+	end := &xferTail{w: rw}
 	err := from.Stdout(end).Stderr(&dmsg).Run()
 	if err == nil {
-		err = def.flush()
+		err = rw.flush()
 	}
 	if err == nil && !xferDumpEnd.Match(end.b) {
 		err = errors.New("the dump is incomplete")
@@ -261,6 +297,10 @@ func (r *xferRun) copyDatabase(d *xferDB) error {
 	if charset == "" {
 		return fmt.Errorf("the database %s does not exist", d.name)
 	}
+	mysql := xferMySQL(r.p.from) == "mariadb" && xferMySQL(r.p.to) == "mysql"
+	if mysql {
+		charset = xferCollation(charset)
+	}
 	// _ and % are wildcards in a grant
 	grant := strings.NewReplacer("_", `\_`, "%", `\%`).Replace(d.newName)
 	if _, err := xferSQL(r.p.to, "DROP DATABASE IF EXISTS `"+d.newName+"`; CREATE DATABASE `"+d.newName+"` CHARACTER SET "+charset+
@@ -268,7 +308,7 @@ func (r *xferRun) copyDatabase(d *xferDB) error {
 		return fmt.Errorf("the database %s was not created: %v", d.newName, err)
 	}
 	if err := xferPipe(xferPodman(r.p.from.ctx, "exec", xferMySQL(r.p.from), "sh", "-c", xferDBDump, "sh", d.name),
-		xferPodman(r.p.to.ctx, "exec", "-i", xferMySQL(r.p.to), "sh", "-c", xferDBQuery, "sh", d.newName), d.user, d.newUser); err != nil {
+		xferPodman(r.p.to.ctx, "exec", "-i", xferMySQL(r.p.to), "sh", "-c", xferDBQuery, "sh", d.newName), d, mysql); err != nil {
 		return fmt.Errorf("the database %s was not copied: %v", d.name, err)
 	}
 	return nil
