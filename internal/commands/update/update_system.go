@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 21.12.2026
+// Last Modified: 28.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -193,14 +193,20 @@ func (u *updater) removeOldKernels() {
 }
 
 // ---------------------- RUNS ONLY ON MAJOR ---------------------- #
-func (u *updater) updateSystemPackages() {
+func (u *updater) updateSystemPackages() bool {
 	distro := u.detectSystem()
 	u.info("Updating system packages")
 	switch distro {
 	case "debian":
-		u.apt("update").Run()
+		// one broken third-party repo fails this, the packages from the others can still be updated
+		if u.apt("update").Run() != nil {
+			u.updateError("Failed to refresh the package lists (apt-get update), see " + u.logFile)
+		}
 		u.apt("upgrade").Run()
-		u.apt("full-upgrade").Run()
+		// full-upgrade covers everything upgrade does, so only this one counts
+		if u.apt("full-upgrade").Run() != nil {
+			return u.systemUpdateFailed("apt-get full-upgrade")
+		}
 
 		u.info("Cleaning up packages")
 		u.apt("autoremove").Run()
@@ -225,12 +231,20 @@ func (u *updater) updateSystemPackages() {
 			u.apt(append([]string{"purge"}, rc...)...).Run()
 		}
 	case "dnf", "yum":
-		u.toLog(sh.C(distro, "-y", "update")).Run()
+		if u.toLog(sh.C(distro, "-y", "update")).Run() != nil {
+			return u.systemUpdateFailed(distro + " update")
+		}
 		// only autoremove, package-cleanup --leaves --all also lists podman, sshd and anything else nothing depends on
 		u.info("Cleaning up packages")
 		u.toLog(sh.C(distro, "-y", "autoremove")).Run()
 		u.toLog(sh.C(distro, "clean", "all")).Run()
 	}
+	return true
+}
+
+func (u *updater) systemUpdateFailed(cmd string) bool {
+	u.updateError("Failed to update system packages (" + cmd + "), see " + u.logFile + " and run: opencli update --system")
+	return false
 }
 
 // ---------------------- RUNS ONLY ON MAJOR ---------------------- #
@@ -353,8 +367,11 @@ func (u *updater) updateSystem(yes string) bool {
 	}
 
 	u.installRequiredTools()
-	u.updateSystemPackages()
-	u.removeOldKernels()
+	ok := u.updateSystemPackages()
+	// nothing is removed after a failed upgrade, packages can be half installed
+	if ok {
+		u.removeOldKernels()
+	}
 	u.checkRebootRequired()
-	return true
+	return ok
 }
