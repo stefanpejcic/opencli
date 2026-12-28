@@ -510,5 +510,7 @@ func invoke(fn func() int) int {
 }
 
 func main() {
+	// left exported in a shell, sentinel would look for the server's containers in that account and start them there
+	os.Unsetenv("CONTAINER_HOST")
 	os.Exit(run(os.Args[1:]))
 }
