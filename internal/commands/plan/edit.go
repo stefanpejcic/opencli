@@ -1,10 +1,10 @@
 // ##############################################################################
 // Script Name: internal/commands/plan/edit.go
 // Description: Edit an existing hosting plan (Package) and modify its parameters.
-// Usage: opencli plan-edit id=<ID> name="<TEXT>" description="<TEXT>" emails=<COUNT> ftp=<COUNT> domains=<COUNT> websites=<COUNT> disk=<COUNT> inodes=<COUNT> databases=<COUNT> cpu=<COUNT> ram=<COUNT> bandwidth=<COUNT> feature_set=<NAME> max_email_quota=<COUNT> max_hourly_email=<COUNT> [--debug]
+// Usage: opencli plan-edit id=<ID> name="<TEXT>" description="<TEXT>" emails=<COUNT> ftp=<COUNT> domains=<COUNT> websites=<COUNT> disk=<COUNT> inodes=<COUNT> databases=<COUNT> cpu=<COUNT> ram=<COUNT> bandwidth=<COUNT> feature_set=<NAME> max_email_quota=<COUNT> max_hourly_email=<COUNT> [--no-apply] [--debug]
 // Author: Stefan Pejcic
 // Created: 10.04.2024
-// Last Modified: 20.11.2026
+// Last Modified: 28.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -46,7 +46,7 @@ func init() {
 	cli.Register(&cli.Command{
 		Name:  "plan-edit",
 		Desc:  "Edit an existing hosting plan (Package) and modify its parameters.",
-		Usage: `opencli plan-edit id=<ID> name="<TEXT>" description="<TEXT>" emails=<COUNT> ftp=<COUNT> domains=<COUNT> websites=<COUNT> disk=<COUNT> inodes=<COUNT> databases=<COUNT> cpu=<COUNT> ram=<COUNT> bandwidth=<COUNT> feature_set=<NAME> max_email_quota=<COUNT> max_hourly_email=<COUNT> [--debug]`,
+		Usage: `opencli plan-edit id=<ID> name="<TEXT>" description="<TEXT>" emails=<COUNT> ftp=<COUNT> domains=<COUNT> websites=<COUNT> disk=<COUNT> inodes=<COUNT> databases=<COUNT> cpu=<COUNT> ram=<COUNT> bandwidth=<COUNT> feature_set=<NAME> max_email_quota=<COUNT> max_hourly_email=<COUNT> [--no-apply] [--debug]`,
 		Run:   edit,
 	})
 }
@@ -71,6 +71,7 @@ Options:
   ram=<num>              Set the RAM limit (in GB)
   bandwidth=<num>        Set the bandwidth limit (in Mbps)
   feature_set=<name>     Name of the feature set to be used
+  --no-apply             Don't change limits of users already on the plan
   --debug                Enable debug mode
 
 Example:
@@ -86,7 +87,7 @@ func edit(args []string) int {
 	if len(args) < 13 {
 		return editUsage()
 	}
-	debug := false
+	debug, noApply := false, false
 	var id, name, description, emails, ftp, domains, websites, disk, inodes, databases, cpu, ram, bandwidth, quota, hourly string
 	feature := "default"
 	quota = "0"
@@ -99,6 +100,8 @@ func edit(args []string) int {
 		switch {
 		case a == "--debug":
 			debug = true
+		case a == "--no-apply":
+			noApply = true
 		case !has:
 			fmt.Println("Unknown argument: " + a)
 			return editUsage()
@@ -164,7 +167,7 @@ func edit(args []string) int {
 		fmt.Printf("Error: Plan name '%s' already exists. Please choose another name.\n", name)
 		return 1
 	}
-	if !editUpdate(id, name, description, ftp, emails, domains, websites, disk, inodes, databases, cpu, ram, bandwidth, feature, quota, hourly, debug) {
+	if !editUpdate(id, name, description, ftp, emails, domains, websites, disk, inodes, databases, cpu, ram, bandwidth, feature, quota, hourly, noApply, debug) {
 		return 1
 	}
 	// only what a plan edit can change, never flush the whole cache
@@ -182,7 +185,7 @@ func edit(args []string) int {
 	return 0
 }
 
-func editUpdate(id, newName, description, ftp, emails, domains, websites, intDisk, inodes, databases, cpu, intRAM, bandwidth, feature, quota, hourly string, debug bool) bool {
+func editUpdate(id, newName, description, ftp, emails, domains, websites, intDisk, inodes, databases, cpu, intRAM, bandwidth, feature, quota, hourly string, noApply, debug bool) bool {
 	result := db.Cmd("SELECT name, disk_limit, inodes_limit, cpu, ram, bandwidth, max_hourly_email, feature_set FROM plans WHERE id='"+id+"'", "-N").Str()
 	// split on tabs only, name can have spaces and disk_limit is "10 GB"
 	f := strings.Split(result, "\t")
@@ -287,6 +290,11 @@ func editUpdate(id, newName, description, ftp, emails, domains, websites, intDis
 
 	if len(flags) == 0 {
 		fmt.Printf("Successfully updated plan id %s. You currently have %d users on this plan. New limits have been applied.\n", id, count)
+		return true
+	}
+	if noApply {
+		fmt.Printf("Plan ID %s updated successfully. New limits are not applied to %d users already on this plan.\n", id, count)
+		fmt.Println("To apply them later run: opencli plan-apply " + id + " " + strings.Join(flags, " ") + " --all")
 		return true
 	}
 	fmt.Printf("Plan ID %s updated successfully. Applying new limits to %d users on this plan..\n", id, count)
