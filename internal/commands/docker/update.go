@@ -1112,6 +1112,11 @@ func (u *updState) recreate(j updJob) bool {
 		podman.Ctx(ctx, "stop", "-t", "60", cname).Timeout(90 * time.Second).Quiet().Run()
 	}
 	podman.Ctx(ctx, "rm", "-f", "-t", "10", "--depend", cname).Quiet().Run()
+	if ctx == "root" {
+		if id, err := podman.RemoveLeftover(cname); err != nil {
+			u.log(fmt.Sprintf("  WARNING: could not remove what is left of the old %s container (%s): %s", cname, id, err))
+		}
+	}
 	// an empty list after the rm is a failed podman ps, not an account without containers
 	if after := updServices(ctx); len(after) > 0 || len(before) <= 2 {
 		if all := updAddRemoved(dependents, svc, cname, before, after); all != dependents {

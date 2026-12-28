@@ -173,41 +173,17 @@ func dockerLog(name string) string {
 	return s
 }
 
-// removes a storage-only leftover holding the name, rm --storage refuses a non-empty merged/ so clear 0-byte bind stubs and empty dirs and retry, never real files or a mounted dir
+// the name stays taken by a storage-only leftover and compose can't create the container again
 func (r *run) rmStorageLeftover(name string) bool {
-	id := ""
-	// --filter name is ignored for storage-only rows, so match the name ourselves
-	for _, l := range strings.Split(tmo(20, "podman", "ps", "-a", "--external", "--filter", "name=^"+name+"$", "--format", "{{.ID}} {{.Names}} {{.Status}}").NoErr().Str(), "\n") {
-		if field(l, 2) == name && field(l, 3) == "Storage" {
-			id = field(l, 1)
-			break
-		}
+	id, err := podman.RemoveLeftover(name)
+	if err != nil {
+		r.printf("  - Could not remove storage-only %s (%s): %s\n", name, id, err)
+		return false
 	}
-	if id == "" {
-		return true
+	if id != "" {
+		r.printf("  - Removed storage-only leftover of %s (%s)\n", name, id)
 	}
-	r.printf("  - Removing storage-only leftover of %s (%s)\n", name, id)
-	out, err := tmo(30, "podman", "rm", "--storage", "--force", id).Combined()
-	if err == nil {
-		return true
-	}
-	if m := regexp.MustCompile(`mount point "(/var/lib/containers/storage/overlay/[0-9a-f]{64}/merged)": directory not empty`).FindStringSubmatch(out); m != nil {
-		merged := m[1]
-		if isDir(merged) && !strings.Contains(conf.Read("/proc/mounts"), " "+merged+" ") {
-			sh.C("find", merged, "-mindepth", "1", "-xdev", "-type", "f", "-empty", "-delete").Quiet().Run()
-			sh.C("find", merged, "-mindepth", "1", "-depth", "-type", "d", "-empty", "-delete").Quiet().Run()
-			if tmo(30, "podman", "rm", "--storage", "--force", id).Quiet().Run() == nil {
-				return true
-			}
-		}
-	}
-	ls := lines(out)
-	last := ""
-	if len(ls) > 0 {
-		last = ls[len(ls)-1]
-	}
-	r.printf("  - Could not remove storage-only %s (%s): %s\n", name, id, last)
-	return false
+	return true
 }
 
 func httpCode(url string, connect, total time.Duration, insecure bool) string {
@@ -321,6 +297,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 			r.printf("%s caddy running but unresponsive — restarting.\n", cWarn)
 			tmo(30, "podman", "restart", "caddy").Quiet().Run()
 			rmContainer("caddy")
+			r.rmStorageLeftover("caddy")
 			composeUp("caddy", 120)
 			time.Sleep(2 * time.Second)
 			dockerPSRefresh()
@@ -446,6 +423,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 	case "caddy":
 		if exists("/etc/openpanel/caddy/domains") {
 			rmContainer("caddy")
+			r.rmStorageLeftover("caddy")
 			composeUp("caddy", 120)
 			r.dockerCheckAfterRestart(svc, title, "")
 		} else {
