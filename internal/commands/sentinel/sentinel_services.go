@@ -173,41 +173,17 @@ func dockerLog(name string) string {
 	return s
 }
 
-// removes a storage-only leftover holding the name, rm --storage refuses a non-empty merged/ so clear 0-byte bind stubs and empty dirs and retry, never real files or a mounted dir
+// the name stays taken by a storage-only leftover and compose can't create the container again
 func (r *run) rmStorageLeftover(name string) bool {
-	id := ""
-	// --filter name is ignored for storage-only rows, so match the name ourselves
-	for _, l := range strings.Split(tmo(20, "podman", "ps", "-a", "--external", "--filter", "name=^"+name+"$", "--format", "{{.ID}} {{.Names}} {{.Status}}").NoErr().Str(), "\n") {
-		if field(l, 2) == name && field(l, 3) == "Storage" {
-			id = field(l, 1)
-			break
-		}
+	id, err := podman.RemoveLeftover(name)
+	if err != nil {
+		r.printf("  - Could not remove storage-only %s (%s): %s\n", name, id, err)
+		return false
 	}
-	if id == "" {
-		return true
+	if id != "" {
+		r.printf("  - Removed storage-only leftover of %s (%s)\n", name, id)
 	}
-	r.printf("  - Removing storage-only leftover of %s (%s)\n", name, id)
-	out, err := tmo(30, "podman", "rm", "--storage", "--force", id).Combined()
-	if err == nil {
-		return true
-	}
-	if m := regexp.MustCompile(`mount point "(/var/lib/containers/storage/overlay/[0-9a-f]{64}/merged)": directory not empty`).FindStringSubmatch(out); m != nil {
-		merged := m[1]
-		if isDir(merged) && !strings.Contains(conf.Read("/proc/mounts"), " "+merged+" ") {
-			sh.C("find", merged, "-mindepth", "1", "-xdev", "-type", "f", "-empty", "-delete").Quiet().Run()
-			sh.C("find", merged, "-mindepth", "1", "-depth", "-type", "d", "-empty", "-delete").Quiet().Run()
-			if tmo(30, "podman", "rm", "--storage", "--force", id).Quiet().Run() == nil {
-				return true
-			}
-		}
-	}
-	ls := lines(out)
-	last := ""
-	if len(ls) > 0 {
-		last = ls[len(ls)-1]
-	}
-	r.printf("  - Could not remove storage-only %s (%s): %s\n", name, id, last)
-	return false
+	return true
 }
 
 func httpCode(url string, connect, total time.Duration, insecure bool) string {
@@ -253,12 +229,21 @@ func rmContainer(name string) {
 	tmo(30, "podman", "rm", "-f", "--storage", name).Quiet().Run()
 }
 
-func composeUp(svc string, secs int) error {
+// containerOf is the container of a service in /root/docker-compose.yml, only dns has another name
+func containerOf(svc string) string {
+	if svc == "bind9" {
+		return "openpanel_dns"
+	}
+	return svc
+}
+
+func (r *run) composeUp(svc string, secs int) error {
+	r.rmStorageLeftover(containerOf(svc))
 	return tmo(secs, "podman-compose", "up", "-d", svc).Dir("/root").Quiet().Run()
 }
 
 // recreating openpanel needs clamav and phpmyadmin removed, only the ones that were running come back
-func openpanelRecreate() {
+func (r *run) openpanelRecreate() {
 	var running []string
 	for _, svc := range []string{"clamav", "phpmyadmin"} {
 		if sh.C("podman", "inspect", "--format", "{{.State.Running}}", svc).NoErr().Str() == "true" {
@@ -266,9 +251,9 @@ func openpanelRecreate() {
 		}
 		tmo(30, "podman", "rm", "-f", svc).Quiet().Run()
 	}
-	composeUp("openpanel", 120)
+	r.composeUp("openpanel", 120)
 	for _, svc := range running {
-		composeUp(svc, 180)
+		r.composeUp(svc, 180)
 	}
 }
 
@@ -321,7 +306,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 			r.printf("%s caddy running but unresponsive — restarting.\n", cWarn)
 			tmo(30, "podman", "restart", "caddy").Quiet().Run()
 			rmContainer("caddy")
-			composeUp("caddy", 120)
+			r.composeUp("caddy", 120)
 			time.Sleep(2 * time.Second)
 			dockerPSRefresh()
 			if httpOKRetry(caddyHTTPOK) {
@@ -349,7 +334,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 			rmContainer("openpanel")
 			r.rmStorageLeftover("openpanel")
 			r.rmStorageLeftover("openpanel_redis")
-			openpanelRecreate()
+			r.openpanelRecreate()
 			time.Sleep(2 * time.Second)
 			dockerPSRefresh()
 			time.Sleep(2 * time.Second)
@@ -408,14 +393,14 @@ func (r *run) dockerContainersStatus(svc, title string) {
 			rmContainer("openpanel")
 			r.rmStorageLeftover("openpanel")
 			r.rmStorageLeftover("openpanel_redis")
-			openpanelRecreate()
+			r.openpanelRecreate()
 			r.dockerCheckAfterRestart(svc, title, "")
 		}
 	case "openpanel_dns":
 		if strings.Contains(modules, "dns") {
 			if globAny("/etc/bind/zones/*.zone") {
-				rmContainer("bind9")
-				composeUp("bind9", 120)
+				rmContainer("openpanel_dns")
+				r.composeUp("bind9", 120)
 				r.dockerCheckAfterRestart(svc, title, "")
 			} else {
 				r.warn--
@@ -431,7 +416,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 		if strings.Contains(modules, "phpmyadmin") {
 			if globAny("/home/*/sockets/mysqld/mysqld.sock") {
 				rmContainer("phpmyadmin")
-				composeUp("phpmyadmin", 120)
+				r.composeUp("phpmyadmin", 120)
 				r.dockerCheckAfterRestart(svc, title, "")
 			} else {
 				r.warn--
@@ -446,7 +431,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 	case "caddy":
 		if exists("/etc/openpanel/caddy/domains") {
 			rmContainer("caddy")
-			composeUp("caddy", 120)
+			r.composeUp("caddy", 120)
 			r.dockerCheckAfterRestart(svc, title, "")
 		} else {
 			r.warn--
@@ -477,7 +462,7 @@ func (r *run) removeDependentOpenpanel() {
 func (r *run) recreateMysql() bool {
 	r.removeDependentOpenpanel()
 	rmContainer("openpanel_mysql")
-	composeUp("openpanel_mysql", 120)
+	r.composeUp("openpanel_mysql", 120)
 	for i := 0; i < 6; i++ {
 		time.Sleep(5 * time.Second)
 		if mariadbPong() {
@@ -555,8 +540,7 @@ func (r *run) redisDockerContainerStatus() {
 	if tmo(30, "podman", "inspect", c).Quiet().Run() != nil {
 		r.warn++
 		r.printf("%s Redis container not found — starting.\n", cFail)
-		r.rmStorageLeftover(c)
-		composeUp(c, 120)
+		r.composeUp(c, 120)
 		time.Sleep(2 * time.Second)
 		r.dockerCheckAfterRestart(c, title, "did not exist")
 		return
@@ -576,16 +560,14 @@ func (r *run) redisDockerContainerStatus() {
 			r.printf("%s Redis running but not responding — restarting.\n", cFail)
 			r.removeDependentOpenpanel()
 			rmContainer(c)
-			r.rmStorageLeftover(c)
-			composeUp(c, 120)
+			r.composeUp(c, 120)
 			r.dockerCheckAfterRestart(c, title, "was running but not responding to PING")
 		}
 	case "exited", "stopped":
 		os.Remove(lockFileForRedisStuck)
 		r.warn++
 		r.printf("%s Redis container is %s — restarting.\n", cWarn, state)
-		r.rmStorageLeftover(c)
-		composeUp(c, 120)
+		r.composeUp(c, 120)
 		r.dockerCheckAfterRestart(c, title, "had stopped (state: "+state+")")
 	default:
 		// anything else is treated as wedged, only force-recreate once the same stuck state shows up on two consecutive runs, to avoid nuking a container that's simply mid-startup
@@ -616,8 +598,7 @@ func (r *run) redisDockerContainerStatus() {
 		r.removeDependentOpenpanel()
 		tmo(30, "podman", "kill", c).Quiet().Run()
 		rmContainer(c)
-		r.rmStorageLeftover(c)
-		composeUp(c, 120)
+		r.composeUp(c, 120)
 		time.Sleep(2 * time.Second)
 		r.dockerCheckAfterRestart(c, title, fmt.Sprintf("was stuck in state '%s' for %ds", state, stuckAge))
 	}

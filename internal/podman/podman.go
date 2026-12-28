@@ -172,7 +172,7 @@ func ForceRemove(container string, dependents ...string) bool {
 	for _, c := range append(dependents, container) {
 		sh.Quiet("podman", "kill", c)
 		sh.Quiet("podman", "rm", "-f", c)
-		sh.Quiet("podman", "rm", "-f", "--storage", c)
+		RemoveLeftover(c)
 	}
 	return !sh.OK("podman", "container", "exists", container)
 }
@@ -196,8 +196,8 @@ func EnsureRunning(container, composeDir, service string, timeout int) bool {
 	if state != "" && state != "exited" && state != "stopped" {
 		sh.Quiet("podman", "kill", container)
 		sh.Quiet("podman", "rm", "-f", container)
-		sh.Quiet("podman", "rm", "-f", "--storage", container)
 	}
+	RemoveLeftover(container)
 	// --no-deps: without it podman-compose 1.0.6 can remove other services of the stack and not start them again
 	sh.C("podman-compose", "up", "-d", "--no-deps", service).Dir(composeDir).Timeout(time.Duration(timeout) * time.Second).Quiet().Run()
 	if IsRunning(container) {
@@ -358,6 +358,7 @@ func ReloadWebserver(ctx, ws string, wait ...string) bool {
 // CaddyReload applies caddy changes without dropping connections, an invalid config keeps the running one
 func CaddyReload() bool {
 	if !IsRunning("caddy") {
+		RemoveLeftover("caddy")
 		sh.C("podman-compose", "up", "-d", "caddy").Dir("/root").Quiet().Run()
 		return true
 	}
