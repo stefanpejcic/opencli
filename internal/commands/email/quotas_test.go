@@ -4,7 +4,7 @@
 // Usage: go test ./...
 // Author: Stefan Pejcic
 // Created: 27.12.2026
-// Last Modified: 27.12.2026
+// Last Modified: 28.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -166,6 +166,9 @@ func TestQuotasFix(t *testing.T) {
 
 func TestQuotasFixReportsErrors(t *testing.T) {
 	store, _ := quotasFixture(t)
+	if out, _ := quotasOut(t, func() int { return quotasFix(store, []string{"gone.com"}, quotasAcc(t)) }); !strings.Contains(out, "Error: No owner detected for domain: gone.com") {
+		t.Errorf("OpenAdmin shows the line with Error: %s", out)
+	}
 	fix := func(targets ...string) (string, int) {
 		return quotasOut(t, func() int { return quotasFix(store, targets, quotasAcc(t)) })
 	}
@@ -218,5 +221,10 @@ func TestQuotasUserDir(t *testing.T) {
 	}
 	if uidOf(outside) != 0 || uidOf(outside+"/keep") != 0 {
 		t.Fatal("followed a link out of the home")
+	}
+	// the same folders written as a path
+	out, code = quotasOut(t, func() int { return quotasFix(quotasHomes+"/*/mail/", nil, quotasAcc(t)) })
+	if code != 1 || !strings.Contains(out, "is a symlink, not followed") || uidOf(outside) != 0 || uidOf(outside+"/keep") != 0 {
+		t.Fatalf("followed a link out of the home: %d %s", code, out)
 	}
 }

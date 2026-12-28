@@ -4,7 +4,7 @@
 // Usage: opencli email-quotas [<EMAIL|DOMAIN>...] [--check [--json]]
 // Author: Stefan Pejcic
 // Created: 03.12.2025
-// Last Modified: 27.12.2026
+// Last Modified: 28.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -219,10 +219,15 @@ func quotasBoxes(store string, targets []string, accounts map[string]string) []*
 	return out
 }
 
+// quotasServerStore is whether mail is in one place for the whole server, a path with * can lead into the homes of users
+func quotasServerStore(store string) bool {
+	return strings.HasPrefix(store, "/") && !strings.Contains(store, "*")
+}
+
 // quotasOpen opens the mail folder of a domain. A folder moved elsewhere with a symlink is followed only in the
 // server's own storage, in a home the user could point it at anything.
 func quotasOpen(store, ctx, dir string) (*os.Root, error) {
-	if strings.HasPrefix(store, "/") {
+	if quotasServerStore(store) {
 		return os.OpenRoot(dir)
 	}
 	home := quotasHomes + "/" + ctx
@@ -297,7 +302,10 @@ func quotasCheck(store string, targets []string, accounts map[string]string, asJ
 			checked++
 			reason := ""
 			if have != strconv.Itoa(uid) {
-				reason = fmt.Sprintf("the mail server delivers as UID %s, should be %d", quotasOr(have, "default"), uid)
+				reason = fmt.Sprintf("the mail server delivers as UID %s, should be %d", have, uid)
+				if have == "" {
+					reason = fmt.Sprintf("the mail server has no UID for it, should be %d", uid)
+				}
 			}
 			user, _, _ := strings.Cut(email, "@")
 			for _, r := range roots {
@@ -336,13 +344,6 @@ func quotasCheck(store string, targets []string, accounts map[string]string, asJ
 	return 0
 }
 
-func quotasOr(s, def string) string {
-	if s == "" {
-		return def
-	}
-	return s
-}
-
 func quotasFix(store string, targets []string, accounts map[string]string) int {
 	folder := quotasHomes + "/*/mail/"
 	if strings.HasPrefix(store, "/") {
@@ -367,9 +368,10 @@ func quotasFix(store string, targets []string, accounts map[string]string) int {
 		quotasLogf("[*] DOMAIN: %s [%d/%d]", b.domain, i+1, total)
 		username, ctx, uid, err := quotasOwner(b.domain)
 		if err != nil {
-			quotasLogf("%s skipped - %v", b.domain, err)
 			if len(targets) > 0 {
-				failures++
+				fail("%v", err)
+			} else {
+				quotasLogf("%s skipped - %v", b.domain, err)
 			}
 			continue
 		}
