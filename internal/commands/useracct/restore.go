@@ -88,6 +88,7 @@ type restoreJob struct {
 	origUsername, origContext string
 	usernameExists            string
 	resellerFile              string
+	notRunning                int
 	unlockReseller            func()
 	srcSubUID, dstSubUID      string
 	srcSubGID, dstSubGID      string
@@ -333,7 +334,9 @@ func restore(args []string) int {
 	}
 
 	r.restoreSystemUser()
+	r.keepPorts()
 	r.restoreHome()
+	r.freePorts()
 	r.restoreDatabase()
 	if r.unlockReseller != nil {
 		r.unlockReseller()
@@ -413,9 +416,15 @@ func restore(args []string) int {
 	r.slog("══════════════════════════════════════════════════════════")
 	r.slog("")
 	r.log(fmt.Sprintf("Elapsed time: %dh %dm %ds", h, mi, s))
-	r.log("SUCCESS: Import for user " + r.username + " completed successfully.")
+	done := "User account '" + r.username + "' has been successfully restored from backup file '" + filepath.Base(r.archive) + "'"
+	if r.notRunning > 0 {
+		done = fmt.Sprintf("User account '%s' was restored from backup file '%s', but %d container(s) are not running, see %s", r.username, filepath.Base(r.archive), r.notRunning, r.logFile)
+		r.log(fmt.Sprintf("WARNING: Import for user %s is done, but %d container(s) are not running, see the warnings above.", r.username, r.notRunning))
+	} else {
+		r.log("SUCCESS: Import for user " + r.username + " completed successfully.")
+	}
 
-	sh.Opencli("sentinel", "--action=user_create", "--title=User account '"+r.username+"' restored from OpenPanel backup", "--message=User account '"+r.username+"' has been successfully restored from backup file '"+filepath.Base(r.archive)+"'").Quiet().Background()
+	sh.Opencli("sentinel", "--action=user_create", "--title=User account '"+r.username+"' restored from OpenPanel backup", "--message="+done).Quiet().Background()
 	return 0
 }
 
@@ -829,10 +838,40 @@ func (r *restoreJob) restoreHome() {
 		})
 	}
 
+	if r.origContext != r.context {
+		if err := renameRestoredHome(home, r.origContext, r.context); err != nil {
+			r.warn("Could not change all files of '" + r.origContext + "' to the new username, its containers may not start: " + err.Error())
+		}
+	}
 	cleanRestoredHome(home, r.context)
 	r.remapIDs(home)
 	tenantfs.LockDockerData(r.context)
 	tenantfs.LockSockets(r.context)
+}
+
+// keepPorts saves the ports an overwritten account has here, its domains that stay already use them in Caddy
+func (r *restoreJob) keepPorts() {
+	prev := "/run/openpanel_ports_" + r.context
+	os.Remove(prev)
+	if env := "/home/" + r.context + "/.env"; restoreRegular(env) {
+		os.WriteFile(prev, []byte(conf.Read(env)), 0o600)
+	}
+}
+
+// freePorts runs before the domains are added, domains-add writes the ports from .env in their Caddy files
+func (r *restoreJob) freePorts() {
+	if !restoreRegular("/home/" + r.context + "/.env") {
+		return
+	}
+	out, err := sh.C("bash", "-s").Stdin("CONTEXT=" + bashQuote(r.context) + "\n" + trPorts).Out()
+	if err != nil {
+		r.warn("Could not check if the ports of the account are free, its containers may not start.")
+	}
+	for _, l := range text.Lines(out) {
+		if f := strings.Fields(l); len(f) == 2 {
+			r.log("Port " + f[0] + " from the archive is changed to " + f[1] + ".")
+		}
+	}
 }
 
 // 3) Panel DB: the archive's rows are parsed as values and written again, its SQL never runs as written
@@ -1615,6 +1654,7 @@ func (r *restoreJob) restoreDocker() {
 
 	// compose up pulls missing images and skips a service quietly when it can't (no network, image gone), so check what actually runs
 	started := 0
+	answers := podman.User(ctx, "ps", "-q").Quiet().OK()
 	for _, n := range names {
 		running := false
 		for w := 0; w < 10 && !running; w++ {
@@ -1626,14 +1666,25 @@ func (r *restoreJob) restoreDocker() {
 			started++
 			continue
 		}
-		img := composeServiceImage(cf, "/home/"+ctx+"/.env", n)
-		why := "image " + img + " is not available, the backup doesn't include images and pulling it failed"
-		if img == "" {
-			why = "it did not start"
-		}
-		r.warn(fmt.Sprintf("Container '%s' is not running (%s). Once the image is available, start it with: cd /home/%s && opencli podman %s compose up -d %s", n, why, ctx, ctx, n))
+		// a container that was created has its image, podman knows why it didn't start
+		state, err := podman.User(ctx, "inspect", "-f", "{{.State.Error}}", n).NoErr().Out()
+		why, then := restoreNotRunning(answers, err == nil, strings.TrimSpace(state), composeServiceImage(cf, "/home/"+ctx+"/.env", n))
+		r.warn(fmt.Sprintf("Container '%s' is not running (%s). %s, start it with: cd /home/%s && opencli podman %s compose up -d %s", n, why, then, ctx, ctx, n))
 	}
+	r.notRunning = len(names) - started
 	r.log(fmt.Sprintf("Started %d of %d container(s) for %s.", started, len(names), ctx))
+}
+
+func restoreNotRunning(answers, created bool, state, image string) (why, then string) {
+	switch {
+	case !answers:
+		return "Podman of the account doesn't answer", "Once that is fixed"
+	case created && state != "":
+		return strings.Join(strings.Fields(state), " "), "Once that is fixed"
+	case created || image == "":
+		return "it did not start", "Once that is fixed"
+	}
+	return "image " + image + " is not available, the backup doesn't include images and pulling it failed", "Once the image is available"
 }
 
 // composeServiceImage is the image of the service whose key or container_name is name, ${VAR} and ${VAR:-default} filled in from the account's .env
