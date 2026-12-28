@@ -149,6 +149,51 @@ func cleanRestoredHome(home, ctx string) {
 	}
 }
 
+// renameRestoredHome changes the account name in the files podman and the panel read, volumes have it in their names too
+func renameRestoredHome(home, from, to string) error {
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var errs []error
+	vols := "docker-data/volumes"
+	ents, _ := fs.ReadDir(root.FS(), vols)
+	for _, e := range ents {
+		if n, ok := strings.CutPrefix(e.Name(), from+"_"); ok {
+			errs = append(errs, root.Rename(vols+"/"+e.Name(), vols+"/"+to+"_"+n))
+		}
+	}
+	old, dir := "/home/"+from+"/", "/home/"+to+"/"
+	edit := func(name string, fn func(string) string) {
+		st, err := root.Lstat(name)
+		if err != nil || !st.Mode().IsRegular() {
+			return
+		}
+		b, err := root.ReadFile(name)
+		if err == nil {
+			// written in place, the owner stays
+			err = root.WriteFile(name, []byte(fn(string(b))), st.Mode().Perm())
+		}
+		errs = append(errs, err)
+	}
+	edit(".config/containers/storage.conf", func(s string) string { return strings.ReplaceAll(s, old, dir) })
+	edit(".env", func(s string) string {
+		for _, k := range []string{"USERNAME", "CONTEXT"} {
+			s = strings.ReplaceAll("\n"+s, "\n"+k+`="`+from+`"`, "\n"+k+`="`+to+`"`)[1:]
+		}
+		return s
+	})
+	if l, err := root.Readlink("files"); err == nil && strings.HasPrefix(l, old) {
+		st, _ := root.Lstat("files")
+		sys := st.Sys().(*syscall.Stat_t)
+		root.Remove("files")
+		errs = append(errs, root.Symlink(strings.ReplaceAll(strings.Replace(l, old, dir, 1), "/volumes/"+from+"_", "/volumes/"+to+"_"), "files"),
+			root.Lchown("files", int(sys.Uid), int(sys.Gid)))
+	}
+	return errors.Join(errs...)
+}
+
 // restoreReserveKB stays free while an archive is extracted
 var restoreReserveKB int64 = 1 << 20
 
