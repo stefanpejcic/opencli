@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 23.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -623,8 +623,10 @@ func (j *addJob) insertDomain() {
 func (j *addJob) clearOldDefaultAddress() {
 	file := "/usr/local/mail/openmail/docker-data/dms/config/postfix-regex.cf"
 	re := regexp.MustCompile(`(?m)^/\*@` + strings.ReplaceAll(regexp.QuoteMeta(j.domain), `\.`, `[.]`) + `/[[:space:]]`)
+	unlock := conf.Lock(file)
 	b, err := os.ReadFile(file)
 	if err != nil || !re.Match(b) {
+		unlock()
 		return
 	}
 	lines := strings.Split(string(b), "\n")
@@ -634,7 +636,9 @@ func (j *addJob) clearOldDefaultAddress() {
 			keep = append(keep, l)
 		}
 	}
-	if conf.WriteFileKeep(file, strings.Join(keep, "\n"), false) == nil {
+	err = conf.WriteFileKeep(file, strings.Join(keep, "\n"), false)
+	unlock()
+	if err == nil {
 		sh.Opencli("email-default_sync").Run()
 	}
 }

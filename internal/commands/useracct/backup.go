@@ -4,7 +4,7 @@
 // Usage: opencli user-backup --account <USER> [--output <DIR>] [--quiet] [--no-throttle]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 16.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -110,6 +110,27 @@ func backupQ(q string) string {
 	return out
 }
 
+// more archives at once only fight over the same disk
+const backupSlots = 2
+
+// a var for tests
+var backupSlotPoll = 2 * time.Second
+
+// waitBackupSlot lets backupSlots backups run and holds the rest, waiting is called once when there is no free slot
+func waitBackupSlot(waiting func()) (free func()) {
+	for told := false; ; time.Sleep(backupSlotPoll) {
+		for i := range backupSlots {
+			if free, ok := conf.TryLock(fmt.Sprintf("account-backup-slot%d", i)); ok {
+				return free
+			}
+		}
+		if !told {
+			told = true
+			waiting()
+		}
+	}
+}
+
 func backup(args []string) int {
 	start := time.Now()
 	b := &backupJob{throttle: true}
@@ -142,6 +163,11 @@ func backup(args []string) int {
 		cli.Fail("[ERROR] A backup of %s is already running, try again when it's done.", b.username)
 	}
 	defer free()
+	freeSlot := waitBackupSlot(func() {
+		b.log("Waiting for other account backups to finish...")
+	})
+	defer freeSlot()
+	start = time.Now()
 
 	// Resolve account identity
 	userID := backupQ("SELECT id FROM users WHERE username = '" + db.Escape(b.username) + "';")

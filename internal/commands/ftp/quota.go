@@ -4,7 +4,7 @@
 // Usage: opencli ftp-quota <username> [<quota>] <openpanel_username> [--debug]
 // Author: Stefan Pejcic
 // Created: 14.10.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -168,6 +168,7 @@ func quotaShow(list, usage, user string) {
 }
 
 func quotaSet(ctx, list, user string, mb int, debug bool) {
+	unlock := conf.Lock(list)
 	b, _ := os.ReadFile(list)
 	var out strings.Builder
 	for _, l := range splitLines(string(b)) {
@@ -190,7 +191,9 @@ func quotaSet(ctx, list, user string, mb int, debug bool) {
 		}
 		out.WriteString(l + "\n")
 	}
-	if err := conf.WriteInPlace(list, out.String()); err != nil {
+	err := conf.WriteInPlace(list, out.String())
+	unlock()
+	if err != nil {
 		cli.Fail("ERROR: Failed to update %s", list)
 	}
 

@@ -4,7 +4,7 @@
 // Usage: -
 // Author: Stefan Pejcic
 // Created: 16.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -38,6 +38,7 @@ import (
 	"syscall"
 	"unsafe"
 
+	"opencli/internal/caddy"
 	"opencli/internal/color"
 	"opencli/internal/db"
 	"opencli/internal/sh"
@@ -86,9 +87,9 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, b, st.Mode().Perm())
 }
 
-// reloadCaddyBg is the `nohup podman exec caddy sh -c "caddy validate && caddy reload" &` bit
+// reloadCaddyBg doesn't wait for the reload
 func reloadCaddyBg() {
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+	caddy.ReloadBackground()
 }
 
 // forEachPar runs fn for every item with at most n at a time, like xargs -P

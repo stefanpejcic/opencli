@@ -4,7 +4,7 @@
 // Usage: opencli domains-delete <DOMAIN_NAME> [--debug]
 // Author: Stefan Pejcic
 // Created: 07.11.2024
-// Last Modified: 16.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"opencli/internal/backups"
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/commands/domains"
 	"opencli/internal/conf"
@@ -269,7 +270,7 @@ func (j *delJob) deleteCaddyFiles() {
 	if podman.IsRunning("caddy") {
 		j.log("Caddy is running, reloading configuration")
 		// waited for: until it's done Caddy still writes to the domain's log
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload ").Timeout(90 * time.Second).Quiet().Run()
+		caddy.Reload(90 * time.Second)
 	}
 	domlog.Remove(j.domain)
 	os.Remove("/var/log/caddy/stats/" + j.user + "/" + j.domain + ".html")
@@ -449,6 +450,7 @@ func (j *delJob) deleteEmails() {
 	regexFile := "/usr/local/mail/openmail/docker-data/dms/config/postfix-regex.cf"
 	if conf.IsFile(regexFile) {
 		j.log("Removing default email address for this domain")
+		unlock := conf.Lock(regexFile)
 		var buf bytes.Buffer
 		changed := false
 		for _, l := range readLoopLines(regexFile) {
@@ -478,8 +480,11 @@ func (j *delJob) deleteEmails() {
 				if os.Rename(tmp.Name(), regexFile) != nil {
 					sh.C("mv", tmp.Name(), regexFile).Quiet().Run()
 				}
-				sh.Opencli("email-default_sync").Run()
 			}
+		}
+		unlock()
+		if changed {
+			sh.Opencli("email-default_sync").Run()
 		}
 	}
 }

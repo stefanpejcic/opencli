@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 20.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -51,10 +51,30 @@ func DropKey(keys ...string) {
 	if len(keys) == 0 {
 		return
 	}
-	CLI(append([]string{"DEL"}, keys...)...).Quiet().Run()
+	run(append([]string{"DEL"}, keys...))
 }
 
-func scan(pattern string) []string {
+// run sends one command nobody reads the answer of, through the container when the socket can't be used from here
+func run(args []string) {
+	if c, err := dial(); err == nil {
+		_, err = c.do(args...)
+		c.c.Close()
+		if err == nil {
+			return
+		}
+	}
+	CLI(args...).Quiet().Run()
+}
+
+// Keys lists the keys that match pattern
+func Keys(pattern string) []string {
+	if c, err := dial(); err == nil {
+		keys, err := c.keys(pattern)
+		c.c.Close()
+		if err == nil {
+			return keys
+		}
+	}
 	out := CLI("--scan", "--pattern", pattern).NoErr().Str()
 	var keys []string
 	for _, k := range strings.Split(out, "\n") {
@@ -68,14 +88,14 @@ func scan(pattern string) []string {
 // DropPattern unlinks the panel cache keys matching each pattern, keep patterns targeted
 func DropPattern(patterns ...string) {
 	for _, p := range patterns {
-		unlink(scan(p))
+		unlink(Keys(p))
 	}
 }
 
-// unlink sends many keys at once, every CLI call is a whole podman exec
+// unlink sends many keys at once
 func unlink(keys []string) {
 	for batch := range slices.Chunk(keys, 500) {
-		CLI(append([]string{"UNLINK"}, batch...)...).Quiet().Run()
+		run(append([]string{"UNLINK"}, batch...))
 	}
 }
 
@@ -100,5 +120,5 @@ func DropUserSessions(userID string) {
 	if userID == "" {
 		return
 	}
-	unlink(scan("session:" + userID + ":*"))
+	unlink(Keys("session:" + userID + ":*"))
 }

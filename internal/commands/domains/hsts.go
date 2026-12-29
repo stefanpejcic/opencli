@@ -4,7 +4,7 @@
 // Usage: opencli domains-hsts <domain> [enable|disable]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -34,6 +34,7 @@ import (
 	"os"
 	"strings"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
@@ -155,7 +156,7 @@ func hsts(args []string) int {
 		fmt.Println("HSTS disabled for " + domain)
 	}
 	if changed {
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+		caddy.ReloadBackground()
 	}
 	sh.Opencli("sentinel", "--action=domains_hsts", "--title=HSTS "+action+"d for domain "+domain, "--message=HSTS status has been changed to:'"+action+"d' for domain: '"+domain+"'.").Quiet().Background()
 	return 0

@@ -4,7 +4,7 @@
 // Usage: opencli php-listen <USERNAME> [port|socket]
 // Author: Stefan Pejcic
 // Created: 01.11.2026
-// Last Modified: 18.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -35,14 +35,15 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
-	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"strconv"
 )
@@ -367,7 +368,7 @@ parse:
 		podman.SyncVarnish(context)
 	}
 	if current == "caddy" {
-		sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().Run()
+		caddy.Reload(10 * time.Minute)
 	}
 	fmt.Printf("Done, %s now reaches php-fpm over %s for %s\n", webServer, target, username)
 	return 0

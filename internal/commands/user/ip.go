@@ -4,7 +4,7 @@
 // Usage: opencli user-ip <USERNAME> <IP | DELETE> [-y] [--debug]
 // Author: Stefan Pejcic
 // Created: 23.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/dnszone"
@@ -326,7 +327,7 @@ func (c *ipCtx) editDomains(domains []string, ip string) {
 		}
 	}
 	if caddyChanged {
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Run()
+		caddy.Reload(10 * time.Minute)
 		if c.debug {
 			fmt.Println("- Reloaded webserver")
 		}

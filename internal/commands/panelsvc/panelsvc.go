@@ -4,7 +4,7 @@
 // Usage: opencli panel-svc <action> [args]
 // Author: Stefan Pejcic
 // Created: 21.12.2026
-// Last Modified: 21.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -47,12 +47,25 @@ import (
 	"time"
 
 	"opencli/internal/broker"
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/commands/email"
 	"opencli/internal/dnssec"
 )
 
 func init() {
+	cli.Register(&cli.Command{
+		Name:   "caddy-reload",
+		Desc:   "Reload Caddy, commands that wait for it share one reload.",
+		Usage:  "opencli caddy-reload",
+		Hidden: true,
+		Run: func([]string) int {
+			if _, err := caddy.Reload(10 * time.Minute); err != nil {
+				return 1
+			}
+			return 0
+		},
+	})
 	cli.Register(&cli.Command{
 		Name:   "panel-svc",
 		Desc:   "Actions on the shared containers for the OpenPanel container, run through the broker.",

@@ -4,7 +4,7 @@
 // Usage: opencli email-setup-bg (internal)
 // Author: Stefan Pejcic
 // Created: 21.11.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -64,6 +64,8 @@ func setupBg(args []string) int {
 		}
 		sh.C("podman", "exec", container, "chown", "-R", uid+":"+uid, "/var/mail/"+domain+"/"+user).Timeout(300 * time.Second).Quiet().Run()
 		suWaitOwner(user+"@"+domain, uid)
+	case "uids":
+		suWaitOwners(args[1:])
 	case "welcome":
 		suWelcome(cli.Arg(args, 1), cli.Arg(args, 2))
 	case "domain-lock":

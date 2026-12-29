@@ -4,7 +4,7 @@
 // Usage: opencli user-suspend <USERNAME> [-y] [--keep-vhosts] [--debug]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 27.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -257,8 +257,7 @@ func (s *suspendCtx) renameInDB() {
 	fmt.Printf("User '%s' suspended successfully.\n", s.username)
 	redis.DropUserCache(s.userID, s.username, newName)
 	if s.userID != "" {
-		scan, _ := redis.CLI("--scan", "--pattern", "session:"+s.userID+":*").Out()
-		sessions = countLines(scan)
+		sessions = len(redis.Keys("session:" + s.userID + ":*"))
 		redis.DropUserSessions(s.userID)
 		grant.RevokeLogins(s.username)
 	}

@@ -4,7 +4,7 @@
 // Usage: opencli domains-unsuspend <DOMAIN-NAME> [--by=admin|user]
 // Author: Stefan Pejcic
 // Created: 04.11.2024
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -34,6 +34,7 @@ import (
 	"os"
 	"strings"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/domainlock"
@@ -124,7 +125,7 @@ func unsuspend(args []string) int {
 	// moved so the next suspend doesn't think it's still suspended
 	os.Rename(suspendedVhost, vhost)
 
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+	caddy.ReloadBackground()
 
 	notifyUnsuspended(domain)
 	return 0

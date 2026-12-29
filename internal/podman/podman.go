@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 10.07.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -292,7 +293,8 @@ func ReloadWebserver(ctx, ws string, wait ...string) bool {
 				time.Sleep(2 * time.Second)
 			}
 		}
-		return sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().OK()
+		_, err := caddy.Reload(10 * time.Minute)
+		return err == nil
 	}
 
 	if len(wait) > 0 {

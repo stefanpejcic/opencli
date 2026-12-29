@@ -4,7 +4,7 @@
 // Usage: opencli email-setup <COMMAND> <ATTRIBUTES>
 // Author: Stefan Pejcic
 // Created: 18.08.2024
-// Last Modified: 10.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -240,15 +240,20 @@ func (s *suState) reloadEmailsFile() {
 	if s.owner == "" {
 		return
 	}
-	// the panel keeps its files by username, the owner here is the context
-	name := db.NameOf(s.owner)
-	file := conf.UsersDir + "/" + name + "/emails.yml"
-	domains, _ := sh.Opencli("domains-user", name).Out()
 	// a failed list must not wipe the file
 	allEmails, err := sh.Opencli("email-setup", "email", "list").NoErr().Out()
 	if err != nil {
 		return
 	}
+	s.saveEmailsFile(allEmails)
+}
+
+// saveEmailsFile takes the list of all mailboxes, a bulk change reads it once for all accounts
+func (s *suState) saveEmailsFile(allEmails string) {
+	// the panel keeps its files by username, the owner here is the context
+	name := db.NameOf(s.owner)
+	file := conf.UsersDir + "/" + name + "/emails.yml"
+	domains, _ := sh.Opencli("domains-user", name).Out()
 	// a suspended account isn't found by its name
 	if !slices.Contains(strings.Fields(domains), s.domain) {
 		var list []string

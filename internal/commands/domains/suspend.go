@@ -4,7 +4,7 @@
 // Usage: opencli domains-suspend <DOMAIN-NAME> [--comment="<COMMENT>"] [--by=admin|user] [--template=<NAME>]
 // Author: Stefan Pejcic
 // Created: 04.11.2024
-// Last Modified: 27.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -36,6 +36,7 @@ import (
 	"slices"
 	"strings"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -216,7 +217,7 @@ func suspend(args []string) int {
 	conf.WriteInPlace(vhost, b.String())
 	stopSite(domain, by)
 
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+	caddy.ReloadBackground()
 
 	notifySuspended(domain, what, by, reason, comment)
 

@@ -4,7 +4,7 @@
 // Usage: opencli domains-cloudflare <enable|disable|status> <DOMAIN_NAME [DOMAIN_NAME...]|--all> [-y]
 // Author: Stefan Pejcic
 // Created: 30.09.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
@@ -211,7 +212,7 @@ func cfRemove(file string) {
 // every file it changes is in /etc/openpanel/caddy, mounted as a folder, so a reload sees them; caddy validates first and keeps the running config if it's invalid
 func cfReload() bool {
 	fmt.Println("Reloading Caddy to apply the setting...")
-	out, err := sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Combined()
+	out, err := caddy.Reload(10 * time.Minute)
 	if err == nil {
 		fmt.Println("SUCCESS: Caddy reloaded successfully.")
 		return true

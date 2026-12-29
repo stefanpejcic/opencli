@@ -4,7 +4,7 @@
 // Usage: opencli domains-ssl <DOMAIN_NAME> [status|info|logs|auto|selfsigned|custom] [path/to/fullchain.pem path/to/key.pem] | opencli domains-ssl --notify
 // Author: Stefan Pejcic
 // Created: 22.03.2025
-// Last Modified: 11.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -48,6 +48,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
@@ -158,7 +159,7 @@ func ssl(args []string) int {
 			return 1
 		}
 		// waited for: a reload another domain started may have read the old tls line, without the files it fails and that domain's change is lost
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Timeout(90 * time.Second).Quiet().Run()
+		caddy.Reload(90 * time.Second)
 		s.removeCustomFiles()
 		sh.Opencli("sentinel", "--action=domains_ssl", "--title=AutoSSL set for domain", "--message=AutoSSL is set for domain name: '"+domain+"' owned by OpenPanel user '"+s.user+"'.").Quiet().Background()
 		fmt.Printf("Updated %s to use AutoSSL.\n", domain)
@@ -168,7 +169,7 @@ func ssl(args []string) int {
 		if !s.setTLSBlock("on_demand\nissuer acme\nissuer internal") {
 			return 1
 		}
-		sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate --config /etc/caddy/Caddyfile && caddy reload --config /etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
+		caddy.Reload(90 * time.Second)
 		s.removeCustomFiles()
 		s.triggerCertificate()
 		sh.Opencli("sentinel", "--action=domains_ssl", "--title=Self-signed SSL fallback set for domain", "--message=AutoSSL with a self-signed fallback is set for domain name: '"+domain+"' owned by OpenPanel user '"+s.user+"'.").Quiet().Background()
@@ -448,7 +449,7 @@ func (s *sslJob) applyCustom() int {
 	}
 
 	// 5. reload caddy
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+	caddy.ReloadBackground()
 
 	// 6. notify
 	sh.Opencli("sentinel", "--action=domains_ssl", "--title=Custom SSL set for domain", "--message=Custom SSL is set for domain name: '"+s.domain+"' owned by OpenPanel user '"+s.user+"'.").Quiet().Background()

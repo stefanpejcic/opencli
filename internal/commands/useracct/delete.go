@@ -4,7 +4,7 @@
 // Usage: opencli user-delete <username> [-y]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 18.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -44,6 +44,7 @@ import (
 	"unsafe"
 
 	"opencli/internal/bandwidth"
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -246,7 +247,7 @@ func (j *delJob) deleteDomains() {
 		os.RemoveAll(p)
 	}
 	// reload webserver and dns; the domain logs go only after the reload, until then Caddy still writes to them
-	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(90 * time.Second).Quiet().Run()
+	caddy.Reload(90 * time.Second)
 	domlog.Remove(domains...)
 	for _, d := range domains {
 		mail.RemoveDKIM(d)
@@ -398,6 +399,7 @@ func (j *delJob) deleteEmails() {
 	// regex aliases (default email address / catch-all)
 	regexFile := "/usr/local/mail/openmail/docker-data/dms/config/postfix-regex.cf"
 	if conf.IsFile(regexFile) && len(domains) > 0 {
+		unlock := conf.Lock(regexFile)
 		var keep []string
 		changed := false
 		for _, l := range conf.Lines(regexFile) {
@@ -426,9 +428,11 @@ func (j *delJob) deleteEmails() {
 				out += k + "\n"
 			}
 			tmp := regexFile + ".opencli-tmp"
-			if os.WriteFile(tmp, []byte(out), 0o600) == nil && os.Rename(tmp, regexFile) == nil {
-				sh.Opencli("email-default_sync").Run()
-			}
+			changed = os.WriteFile(tmp, []byte(out), 0o600) == nil && os.Rename(tmp, regexFile) == nil
+		}
+		unlock()
+		if changed {
+			sh.Opencli("email-default_sync").Run()
 		}
 	}
 }

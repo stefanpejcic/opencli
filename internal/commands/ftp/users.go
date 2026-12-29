@@ -4,7 +4,7 @@
 // Usage: /usr/local/opencli/ftp/users.sh (internal helper, not exposed as an opencli subcommand)
 // Author: Stefan Pejcic
 // Created: 10.09.2024
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -37,6 +37,7 @@ import (
 	"strings"
 
 	"opencli/internal/cli"
+	"opencli/internal/conf"
 )
 
 func init() {
@@ -50,6 +51,8 @@ func init() {
 }
 
 func users(args []string) int {
+	// whoever waits reads the lists again, or an older read would win
+	defer conf.Lock(allUsers)()
 	all := ""
 	dirs, _ := filepath.Glob(usersDir + "*")
 	sort.Strings(dirs)

@@ -4,7 +4,7 @@
 // Usage: opencli domains-add <DOMAIN_NAME|.onion> <USERNAME> [--docroot DOCUMENT_ROOT] [--php_version N.N] [--skip_caddy] [--skip_vhost] [--skip_containers] [--skip_dns] [--skip-sentinel] [--keep-permissions] [--with-www] [--debug] [--hs_ed25519_public_key KEY --hs_ed25519_secret_key KEY]
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 16.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/backups"
+	"opencli/internal/caddy"
 	"opencli/internal/conf"
 	"opencli/internal/dnszone"
 	"opencli/internal/phplisten"
@@ -315,7 +316,7 @@ func (j *addJob) caddyTask(t addTask) {
 	}
 	if podman.IsRunning("caddy") {
 		t.log("Reloading Caddy")
-		if sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().OK() {
+		if _, err := caddy.Reload(10 * time.Minute); err == nil {
 			t.log("Caddy reloaded successfully")
 		} else {
 			t.log("Caddy reload failed — check config")

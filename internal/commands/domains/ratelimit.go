@@ -4,7 +4,7 @@
 // Usage: opencli domains-ratelimit [status|stats|default|trusted|<targets>] [--json]
 // Author: Stefan Pejcic
 // Created: 15.10.2026
-// Last Modified: 16.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,6 +43,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/extdata"
@@ -501,7 +502,7 @@ func rlApply() {
 		os.RemoveAll(rlBackupDir)
 		cli.Exit(1)
 	}
-	out, err = sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", rlCaddyfileCnt).Combined()
+	out, err = caddy.Reload(10 * time.Minute)
 	if err == nil {
 		fmt.Println("SUCCESS: Caddy reloaded.")
 	} else {

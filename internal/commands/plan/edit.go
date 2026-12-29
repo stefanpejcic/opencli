@@ -4,7 +4,7 @@
 // Usage: opencli plan-edit id=<ID> name="<TEXT>" description="<TEXT>" emails=<COUNT> ftp=<COUNT> domains=<COUNT> websites=<COUNT> disk=<COUNT> inodes=<COUNT> databases=<COUNT> cpu=<COUNT> ram=<COUNT> bandwidth=<COUNT> feature_set=<NAME> max_email_quota=<COUNT> max_hourly_email=<COUNT> [--no-apply] [--debug]
 // Author: Stefan Pejcic
 // Created: 10.04.2024
-// Last Modified: 28.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -32,13 +32,13 @@ package plan
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/redis"
-	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
 
@@ -79,8 +79,6 @@ Example:
 `)
 	return 1
 }
-
-var usernameRe = rx.New(`"username": "[^"]*`)
 
 func edit(args []string) int {
 	db.Require()
@@ -240,9 +238,7 @@ func editUpdate(id, newName, description, ftp, emails, domains, websites, intDis
 		fmt.Printf("ERROR: Failed to update plan id '%s'\n", id)
 		return false
 	}
-	planName := db.Cmd("SELECT name FROM plans WHERE id='"+id+"'", "-N").Str()
-	out, _ := sh.Opencli("plan-usage", planName, "--json").Out()
-	count := len(usernameRe.FindAllString(out, -1))
+	count, _ := strconv.Atoi(db.Value("SELECT COUNT(*) FROM users WHERE plan_id='" + id + "'"))
 	if count == 0 {
 		fmt.Printf("Successfully updated plan id %s\n", id)
 		return true
@@ -300,7 +296,7 @@ func editUpdate(id, newName, description, ftp, emails, domains, websites, intDis
 	fmt.Printf("Plan ID %s updated successfully. Applying new limits to %d users on this plan..\n", id, count)
 	fmt.Println("")
 	fmt.Println("You can track progress using the command:")
-	logPath := "/tmp/opencli_plan_apply_" + time.Now().Format("20060102_150405") + ".log"
+	lf, logPath := applyLog(time.Now())
 	fmt.Println("tail -f " + logPath)
 	applyArgs := append([]string{"plan-apply", id}, flags...)
 	applyArgs = append(applyArgs, "--all")
@@ -308,9 +304,25 @@ func editUpdate(id, newName, description, ftp, emails, domains, websites, intDis
 		fmt.Println("DEBUG: Running command: opencli plan-apply " + id + " " + strings.Join(flags, " ") + " --all --debug")
 		applyArgs = append(applyArgs, "--debug")
 	}
-	if lf, err := os.Create(logPath); err == nil {
+	if lf != nil {
 		sh.Opencli(applyArgs...).Stdout(lf).Stderr(lf).Background()
 		lf.Close()
 	}
 	return true
+}
+
+// applyLog makes a new log, two plans edited in the same second would write into one
+func applyLog(at time.Time) (*os.File, string) {
+	path := ""
+	for i := range 60 {
+		path = "/tmp/opencli_plan_apply_" + at.Add(time.Duration(i)*time.Second).Format("20060102_150405") + ".log"
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			return f, path
+		}
+		if !os.IsExist(err) {
+			break
+		}
+	}
+	return nil, path
 }

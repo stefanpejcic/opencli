@@ -4,7 +4,7 @@
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 24.12.2026
-// Last Modified: 24.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -52,8 +52,10 @@ func RemoveDKIM(domain string) {
 	os.RemoveAll(dkimDir + "/keys/" + domain)
 	for _, table := range []string{"KeyTable", "SigningTable"} {
 		p := dkimDir + "/" + table
+		unlock := conf.Lock(p)
 		b, err := os.ReadFile(p)
 		if err != nil {
+			unlock()
 			continue
 		}
 		var out strings.Builder
@@ -69,5 +71,6 @@ func RemoveDKIM(domain string) {
 			out.WriteString(l + "\n")
 		}
 		conf.WriteInPlace(p, out.String())
+		unlock()
 	}
 }

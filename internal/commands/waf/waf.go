@@ -4,7 +4,7 @@
 // Usage: opencli waf <status|enable|disable|domain|user|plugins|ruleset|tags|ids|update|reload|stats|count> [options]
 // Author: Stefan Pejcic
 // Created: 22.05.2025
-// Last Modified: 16.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -39,6 +39,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
@@ -102,6 +103,7 @@ Examples:
   opencli waf domain pcx3.com
   opencli waf domain pcx3.com enable
   opencli waf domain pcx3.com disable
+  opencli waf domain pcx3.com example.com disable
   opencli waf domain pcx3.com monitor
   opencli waf domain pcx3.com plugins
   opencli waf user stefan
@@ -176,7 +178,7 @@ func checkStatus() {
 }
 
 func reloadCaddyNow() {
-	sh.C("podman", "exec", "caddy", "sh", "-c", "caddy validate && caddy reload").Quiet().Background()
+	caddy.ReloadBackground()
 }
 
 // caddy keeps the running config when it refuses the new one, a stopped caddy reads the files when it starts
@@ -184,7 +186,7 @@ var reloadCaddyWait = func() error {
 	if !podman.IsRunning("caddy") {
 		return nil
 	}
-	out, err := sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Timeout(10 * time.Minute).Combined()
+	out, err := caddy.Reload(10 * time.Minute)
 	if err == nil {
 		return nil
 	}
@@ -252,28 +254,52 @@ func setEngine(file, value string) bool {
 	})
 }
 
-func setDomain(domain, action string) {
-	file := domainFile(domain)
-	if !conf.IsFile(file) {
-		fmt.Println("Domain not found!")
-		cli.Exit(1)
-	}
+func setDomains(domains []string, action string) {
 	value := map[string]string{"enable": "On", "disable": "Off", "monitor": "DetectionOnly"}[action]
 	if value == "" {
 		fmt.Printf("Invalid action: %s. Use 'enable', 'disable' or 'monitor'.\n", action)
 		cli.Exit(1)
 	}
-	if err := switchEngine([]string{file}, value); err != nil {
-		fmt.Printf("Failed setting SecRuleEngine %s for domain %s. %s: %v\n", value, domain, notApplied, err)
+	var found, files []string
+	for _, d := range domains {
+		switch {
+		case domainRe.MatchString(d) && !strings.Contains(d, "..") && conf.IsFile(domainFile(d)):
+			found = append(found, d)
+			files = append(files, domainFile(d))
+		case len(domains) == 1:
+			fmt.Println("Domain not found!")
+		default:
+			fmt.Printf("Domain %s not found!\n", d)
+		}
+	}
+	if len(found) == 0 {
 		cli.Exit(1)
 	}
-	fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, domain)
+	if err := switchEngine(files, value); err != nil {
+		for _, d := range found {
+			fmt.Printf("Failed setting SecRuleEngine %s for domain %s. %s: %v\n", value, d, notApplied, err)
+		}
+		cli.Exit(1)
+	}
 	done := action + "d"
 	if action == "monitor" {
 		done = "set to monitor only"
 	}
-	sentinel("waf_domain", "WAF "+action+" for domain", "CorazaWAF has been "+done+" for domain '"+domain+"'.")
+	for _, d := range found {
+		fmt.Printf("SecRuleEngine %s is now set for domain %s\n", value, d)
+	}
+	what := "domain '" + found[0] + "'"
+	if len(found) > 1 {
+		what = fmt.Sprintf("%d domains: %s", len(found), strings.Join(found, ", "))
+	}
+	sentinel("waf_domain", "WAF "+action+" for domain", "CorazaWAF has been "+done+" for "+what+".")
+	if len(found) < len(domains) {
+		cli.Exit(1)
+	}
 }
+
+// the name goes straight into a file path
+var domainRe = rx.New(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
 
 // userContext returns id and context, suspended accounts included
 func userContext(username string) (string, string) {
@@ -395,9 +421,14 @@ func waf(args []string) int {
 			fmt.Println("Domain name is required.")
 			usage()
 		}
+		// any number of domains before the action, caddy reloads once for all of them
+		if len(args) > 3 {
+			setDomains(args[1:len(args)-1], args[len(args)-1])
+			return 0
+		}
 		switch a3 {
 		case "enable", "disable", "monitor":
-			setDomain(a2, a3)
+			setDomains([]string{a2}, a3)
 		case "plugins":
 			listDomainPlugins(a2)
 		case "":

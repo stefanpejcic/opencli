@@ -4,7 +4,7 @@
 // Usage: opencli websites-secure <DOMAIN> [--rules='RULE1 RULE2' | --disable-all | --list-active-rules]
 // Author: Stefan Pejcic
 // Created: 13.03.2026
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -37,10 +37,10 @@ import (
 	"slices"
 	"strings"
 
+	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
-	"opencli/internal/sh"
 	"opencli/internal/text"
 )
 
@@ -135,7 +135,7 @@ func secActive(file string) []string {
 }
 
 func secReload() {
-	sh.C("podman", "exec", "caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile").Quiet().Background()
+	caddy.ReloadBackground()
 }
 
 func secure(args []string) int {
