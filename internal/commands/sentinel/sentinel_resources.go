@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -278,6 +278,34 @@ func (r *run) checkHTTPSTraffic() {
 	}
 }
 
+// cycleSwap turns off what is on now and turns the same back on, swapon -a would skip swap that isn't in fstab
+func cycleSwap() string {
+	type dev struct {
+		name string
+		prio int
+	}
+	var devs []dev
+	for _, l := range lines(sh.C("swapon", "--show=NAME,PRIO", "--noheadings").NoErr().Str()) {
+		if n := field(l, 1); n != "" {
+			devs = append(devs, dev{n, atoi(field(l, 2))})
+		}
+	}
+	// the kernel gives negative priorities by order, so the highest goes first
+	sort.SliceStable(devs, func(i, j int) bool { return devs[i].prio > devs[j].prio })
+	var eb strings.Builder
+	for _, d := range devs {
+		if sh.C("swapoff", d.name).NoOut().Stderr(&eb).Code() != 0 {
+			continue
+		}
+		args := []string{d.name}
+		if d.prio >= 0 {
+			args = []string{"-p", strconv.Itoa(d.prio), d.name}
+		}
+		sh.C("swapon", args...).NoOut().Stderr(&eb).Run()
+	}
+	return strings.Join(strings.Fields(eb.String()), " ")
+}
+
 func (r *run) checkSwapUsage() {
 	title := "High SWAP usage!"
 	s := freeLine("Swap:")
@@ -308,7 +336,8 @@ func (r *run) checkSwapUsage() {
 		var eb strings.Builder
 		sh.C("swapon", "-a").NoOut().Stderr(&eb).Run()
 		swErr := strings.TrimRight(eb.String(), "\n")
-		if swErr != "" {
+		// a double fstab line fails too, but swap is on
+		if swErr != "" && freeLine("Swap:")[0] <= 0 {
 			r.warn++
 			r.printf("%s Failed to re-enable SWAP: %s\n", cFail, swErr)
 			r.writeNotification("warning", "resources", reFailed, "swapon -a failed on "+hostname+" at "+displayTime+". Error: "+swErr, "")
@@ -368,10 +397,18 @@ func (r *run) checkSwapUsage() {
 	touch(lockFileForSwapCleanup)
 	sh.C("sync").Run()
 	os.WriteFile("/proc/sys/vm/drop_caches", []byte("3\n"), 0o644)
-	sh.C("swapoff", "-a").Stdout(r.out).Stderr(r.out).Run()
-	sh.C("swapon", "-a").Stdout(r.out).Stderr(r.out).Run()
+	swErr := cycleSwap()
 	s2 := freeLine("Swap:")
 	stotal2, sused2 := s2[0], s2[1]
+	if swErr != "" {
+		r.printf("%s %s\n", cWarn, swErr)
+	}
+	if stotal2 < stotal && swErr != "" {
+		r.warn++
+		r.printf("%s SWAP was %dMB and is %dMB after clearing.\n", cFail, stotal, stotal2)
+		r.writeNotification("warning", "resources", reFailed, fmt.Sprintf("Sentinel cleared swap on %s at %s, but not all of it turned back on: it was %dMB and is %dMB now. Error: %s", hostname, displayTime, stotal, stotal2, swErr), "")
+		return
+	}
 	pct2 := 0
 	if stotal2 > 0 {
 		pct2 = sused2 * 100 / stotal2

@@ -4,7 +4,7 @@
 // Usage: opencli admin <command> [options]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 20.11.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -344,7 +344,7 @@ func updateConfig(param, value string) {
 		section = "DEFAULT"
 	case "max_total_conn", "max_conn_per_ip":
 		section = "HTTP"
-	case "smtp_block":
+	case "smtp_block", "smart":
 		section = "DEFAULT"
 	}
 	has := false

@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 18.12.2026
+// Last Modified: 29.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -118,6 +118,7 @@ var (
 	caddyIsActive                                      bool
 	dockerPSCache                                      string
 	optSMTPBlock                                       string
+	optSmart                                           string
 )
 
 // keyGet is the value of the first key= line, up to the next =
@@ -207,6 +208,8 @@ func loadConfig() {
 	optRBL = validateYesNo(iniGet("rbl"))
 	// accounts stopped by the outgoing port 25 block, only checked while CSF's SMTP_BLOCK is on
 	optSMTPBlock = validateYesNo(iniGet("smtp_block"))
+	// problems the disks of a dedicated server report
+	optSmart = validateYesNo(iniGet("smart"))
 	loadThreshold = validateNumber(iniGet("load"), 20)
 	cpuThreshold = validateNumber(iniGet("cpu"), 90)
 	ramThreshold = validateNumber(iniGet("ram"), 85)
@@ -412,6 +415,7 @@ func sentinel(args []string) int {
 		{"check_new_logins", (*run).checkNewLogins},
 		{"check_ssh_logins", (*run).checkSSHLogins},
 		{"check_disk_usage", (*run).checkDiskUsage},
+		{"check_disk_health", (*run).checkSmart},
 		{"check_system_load", (*run).checkSystemLoad},
 		{"check_ram_usage", (*run).checkRAMUsage},
 		{"check_cpu_usage", (*run).checkCPUUsage},
