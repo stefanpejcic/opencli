@@ -36,6 +36,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -244,6 +247,331 @@ func Add(dedup, status, severity, category, source, title, message, details stri
 		}
 	})
 	return added
+}
+
+// only the newest ones are listed, count still has them all
+const groupMax = 50
+
+// group folds unread entries of the same alert that only differ by IP into one, returns the lines left and the new entry
+func group(lines []line, prefix, ip, id, now string, entry func(ips []string, total int) (title, message string)) ([]line, *ojson.Object) {
+	list := []any{ojson.New().Set("ip", ip).Set("time", now)}
+	seen := map[string]bool{ip: true}
+	total := 1
+	add := func(addr, at string) {
+		if addr != "" && !seen[addr] {
+			seen[addr] = true
+			list = append(list, ojson.New().Set("ip", addr).Set("time", at))
+		}
+	}
+	var keep []line
+	// newest are last in the file
+	for i := len(lines) - 1; i >= 0; i-- {
+		o := lines[i].obj
+		if o == nil || o.Str("status") != "unread" || (o.Str("title") != prefix+"s" && !strings.HasPrefix(o.Str("title"), prefix+": ")) {
+			keep = append(keep, lines[i])
+			continue
+		}
+		had := len(seen)
+		listed := 1
+		if _, addr, ok := strings.Cut(o.Str("title"), prefix+": "); ok {
+			add(addr, o.Str("time"))
+		} else if d, ok := o.Get("details"); ok {
+			if d, ok := d.(*ojson.Object); ok {
+				ips, _ := d.Get("ips")
+				old, _ := ips.([]any)
+				listed = len(old)
+				for _, v := range old {
+					if v, ok := v.(*ojson.Object); ok {
+						add(v.Str("ip"), v.Str("time"))
+					}
+				}
+			}
+		}
+		total += len(seen) - had
+		if n, err := strconv.Atoi(o.Str("count")); err == nil && n > listed && listed > 1 {
+			total += n - listed
+		}
+	}
+	slices.Reverse(keep)
+	list = list[:min(len(list), groupMax)]
+	ips := make([]string, len(list))
+	for i, v := range list {
+		ips[i] = v.(*ojson.Object).Str("ip")
+	}
+	title, message := entry(ips, total)
+	o := ojson.New().Set("id", id).Set("time", now).Set("last_seen", now).Set("count", json.Number(strconv.Itoa(total))).Set("status", "unread").Set("title", title).Set("message", message)
+	if len(list) > 1 {
+		o.Set("details", ojson.New().Set("ips", list))
+	}
+	return keep, o
+}
+
+// AddGrouped writes one entry for an alert that differs only by IP, earlier unread ones move into it, prefix is the title up to the IP
+func AddGrouped(severity, category, source, prefix, ip string, entry func(ips []string, total int) (title, message string)) {
+	rnd := make([]byte, 3)
+	rand.Read(rnd)
+	id := fmt.Sprintf("%d%s", time.Now().Unix(), hex.EncodeToString(rnd))
+	initLog()
+	withLock(func() {
+		keep, o := group(read(), prefix, ip, id, time.Now().Format(stamp), entry)
+		o.Set("severity", severity).Set("category", category).Set("source", source)
+		write(append(keep, line{obj: o}))
+	})
+}
+
+// SSHTitle is the alert for root logins from unknown IPs
+const SSHTitle = "Suspicious SSH login detected"
+
+var ipv4Re = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}\b`)
+
+// entryIPs are the IPs of an entry with the time each was reported, older entries only have them in the message
+func entryIPs(o *ojson.Object) []*ojson.Object {
+	var out []*ojson.Object
+	if d, _ := o.Get("details"); d != nil {
+		if d, ok := d.(*ojson.Object); ok {
+			ips, _ := d.Get("ips")
+			list, _ := ips.([]any)
+			for _, v := range list {
+				if v, ok := v.(*ojson.Object); ok {
+					out = append(out, v)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		for _, ip := range ipv4Re.FindAllString(o.Str("message"), -1) {
+			out = append(out, ojson.New().Set("ip", ip).Set("time", o.Str("time")))
+		}
+	}
+	return out
+}
+
+// mergeSSH keeps one unread entry for all unknown SSH IPs, fresh are the ones not reported in the last day
+func mergeSSH(lines []line, ips []string, id, now, since string, text func(ips []string) string) (out []line, fresh []string) {
+	reported, quiet := map[string]string{}, map[string]*ojson.Object{}
+	var olds []*ojson.Object
+	var known []*ojson.Object
+	for i := len(lines) - 1; i >= 0; i-- {
+		o := lines[i].obj
+		if o == nil || o.Str("title") != SSHTitle {
+			continue
+		}
+		if o.Str("status") == "unread" {
+			olds = append(olds, o)
+			for _, v := range entryIPs(o) {
+				if reported[v.Str("ip")] == "" {
+					known = append(known, v)
+				}
+				reported[v.Str("ip")] = max(reported[v.Str("ip")], v.Str("time"))
+			}
+		} else if muted(o, SSHTitle, now) {
+			for _, v := range entryIPs(o) {
+				quiet[v.Str("ip")] = o
+			}
+		}
+	}
+	again := map[*ojson.Object]bool{}
+	for _, ip := range ips {
+		switch {
+		case slices.Contains(fresh, ip):
+		case reported[ip] == "" && quiet[ip] != nil:
+			again[quiet[ip]] = true
+		case reported[ip] < since || reported[ip] == "":
+			fresh = append(fresh, ip)
+		default:
+			again[olds[0]] = true
+		}
+	}
+	if len(fresh) == 0 {
+		for o := range again {
+			bump(o)
+			o.Set("last_seen", now)
+		}
+		return lines, nil
+	}
+	var list []any
+	var names []string
+	for _, ip := range fresh {
+		list = append(list, ojson.New().Set("ip", ip).Set("time", now))
+		names = append(names, ip)
+	}
+	for _, v := range known {
+		if !slices.Contains(names, v.Str("ip")) {
+			list = append(list, v)
+			names = append(names, v.Str("ip"))
+		}
+	}
+	list, names = list[:min(len(list), groupMax)], names[:min(len(names), groupMax)]
+	total := 1
+	for _, l := range lines {
+		if l.obj == nil || !slices.Contains(olds, l.obj) {
+			out = append(out, l)
+			continue
+		}
+		n, _ := strconv.Atoi(l.obj.Str("count"))
+		total += max(n, 1)
+	}
+	o := ojson.New().Set("id", id).Set("time", now).Set("last_seen", now).Set("count", json.Number(strconv.Itoa(total))).
+		Set("status", "unread").Set("severity", "critical").Set("category", "security").Set("source", "sentinel").
+		Set("title", SSHTitle).Set("message", text(names)).Set("details", ojson.New().Set("ips", list))
+	return append(out, line{obj: o}), fresh
+}
+
+// AddSSH logs unknown SSH IPs in one entry, returns the ones the admin has to be told about
+func AddSSH(ips []string, text func(ips []string) string) (fresh []string) {
+	rnd := make([]byte, 3)
+	rand.Read(rnd)
+	id := fmt.Sprintf("%d%s", time.Now().Unix(), hex.EncodeToString(rnd))
+	initLog()
+	withLock(func() {
+		var out []line
+		out, fresh = mergeSSH(read(), ips, id, time.Now().Format(stamp), since(), text)
+		write(out)
+	})
+	return fresh
+}
+
+const trafficPrefix = "High traffic from "
+
+// TrafficText is the title and message for "ip (port ...)" lines
+func TrafficText(high []string) (title, message string) {
+	ips := map[string]bool{}
+	for _, l := range high {
+		ips[trafficIP(l)] = true
+	}
+	if len(ips) == 1 {
+		return trafficPrefix + trafficIP(high[0]), strings.Join(high, "\n")
+	}
+	return trafficPrefix + "multiple IPs", fmt.Sprintf("%d IPs over the limit:\n%s", len(ips), strings.Join(high, "\n"))
+}
+
+func trafficIP(l string) string { ip, _, _ := strings.Cut(l, " (port "); return ip }
+
+// trafficLines are the "ip (port ...)" lines of an entry
+func trafficLines(o *ojson.Object) []string {
+	var out []string
+	for _, l := range strings.Split(o.Str("message"), "\n") {
+		if strings.Contains(l, " (port ") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// mergeTraffic keeps one unread entry for all IPs over the limit, fresh are the lines of IPs not reported in the last day
+func mergeTraffic(lines []line, high []string, id, now, since string) (out []line, fresh []string) {
+	reported, quiet := map[string]string{}, map[string]*ojson.Object{}
+	var olds []*ojson.Object
+	for _, l := range lines {
+		o := l.obj
+		if o != nil && strings.HasPrefix(o.Str("title"), trafficPrefix) {
+			if o.Str("status") == "unread" {
+				var sent *ojson.Object
+				if d, _ := o.Get("details"); d != nil {
+					if d, ok := d.(*ojson.Object); ok {
+						v, _ := d.Get("reported")
+						sent, _ = v.(*ojson.Object)
+					}
+				}
+				for _, tl := range trafficLines(o) {
+					at := o.Str("time")
+					if sent != nil && sent.Has(trafficIP(tl)) {
+						at = sent.Str(trafficIP(tl))
+					}
+					reported[trafficIP(tl)] = max(reported[trafficIP(tl)], at)
+				}
+				olds = append(olds, o)
+				continue
+			}
+			if muted(o, o.Str("title"), now) {
+				for _, tl := range trafficLines(o) {
+					quiet[trafficIP(tl)] = o
+				}
+			}
+		}
+		out = append(out, l)
+	}
+	var list []string
+	seen, bumped := map[string]bool{}, map[*ojson.Object]bool{}
+	add := func(l string) {
+		if key, _, _ := strings.Cut(l, ": "); !seen[key] {
+			seen[key] = true
+			list = append(list, l)
+		}
+	}
+	for _, l := range high {
+		ip := trafficIP(l)
+		if o := quiet[ip]; o != nil && reported[ip] == "" {
+			if !bumped[o] {
+				bumped[o] = true
+				bump(o)
+				o.Set("last_seen", now)
+			}
+			continue
+		}
+		add(l)
+		if reported[ip] < since {
+			fresh = append(fresh, l)
+		}
+	}
+	// everything over the limit was acknowledged already
+	if len(list) == 0 {
+		return lines, nil
+	}
+	for _, l := range fresh {
+		reported[trafficIP(l)] = now
+	}
+	total := 1
+	for i := len(olds) - 1; i >= 0; i-- {
+		for _, l := range trafficLines(olds[i]) {
+			add(l)
+		}
+		n, _ := strconv.Atoi(olds[i].Str("count"))
+		total += max(n, 1)
+	}
+	list = list[:min(len(list), groupMax)]
+	title, message := TrafficText(list)
+	at := now
+	if len(fresh) == 0 {
+		// nothing new, so it keeps its date
+		at = olds[len(olds)-1].Str("time")
+		id = olds[len(olds)-1].Str("id")
+	}
+	sent := ojson.New()
+	for _, l := range list {
+		sent.Set(trafficIP(l), reported[trafficIP(l)])
+	}
+	o := ojson.New().Set("id", id).Set("time", at).Set("last_seen", now).Set("count", json.Number(strconv.Itoa(total))).
+		Set("status", "unread").Set("severity", "warning").Set("category", "traffic").Set("source", "sentinel").
+		Set("title", title).Set("message", message).Set("details", ojson.New().Set("reported", sent))
+	if len(fresh) > 0 {
+		return append(out, line{obj: o}), fresh
+	}
+	// same place in the list as before
+	out = out[:0]
+	for _, l := range lines {
+		switch {
+		case l.obj != nil && l.obj == olds[len(olds)-1]:
+			out = append(out, line{obj: o})
+		case l.obj == nil || !slices.Contains(olds, l.obj):
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+
+// AddTraffic logs the IPs over the connection limit in one entry, returns the lines the admin has to be told about
+func AddTraffic(high []string) (fresh []string) {
+	rnd := make([]byte, 3)
+	rand.Read(rnd)
+	id := fmt.Sprintf("%d%s", time.Now().Unix(), hex.EncodeToString(rnd))
+	initLog()
+	withLock(func() {
+		var out []line
+		out, fresh = mergeTraffic(read(), high, id, time.Now().Format(stamp), since())
+		write(out)
+	})
+	return fresh
 }
 
 // Merge rewrites the entry whose details.<key> matches, so a later event updates the earlier one, false when nothing matched

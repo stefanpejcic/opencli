@@ -42,6 +42,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
@@ -431,7 +432,7 @@ func (r *run) checkNewLogins() {
 				r.status = 2
 				foundNew = true
 				r.printf("%s %s logged in from new IP: %s\n", cFail, username, ip)
-				r.writeNotification("warning", "security", "Admin "+username+" accessed from new IP: "+ip, "Admin account "+username+" was accessed from new IP: "+ip+". If this wasn't you, change the password for "+username+" right away.", "")
+				r.newAdminIP(username, ip)
 			}
 			// remember it so repeat logins for this IP in the same run aren't flagged again
 			seen[pair] = true
@@ -442,6 +443,69 @@ func (r *run) checkNewLogins() {
 	if !foundNew {
 		r.pass++
 	}
+}
+
+// suspiciousSSH keeps all unknown IPs in one unread entry, an email goes out only for the ones not reported yet
+func (r *run) suspiciousSSH(ips []string) {
+	if titleSnoozed(notify.SSHTitle) {
+		r.printf("[!] This alert is snoozed: %s\n", notify.SSHTitle)
+		return
+	}
+	text := func(ips []string) string {
+		return "SSH session(s) from IP(s) that never logged into OpenAdmin and are not whitelisted: " + strings.Join(ips, " ") + ". Check with: who. If these are yours, add them to the SSH whitelist in OpenAdmin > Settings > Notifications."
+	}
+	if fresh := notify.AddSSH(ips, text); len(fresh) > 0 {
+		r.sendNotification("critical", notify.SSHTitle, text(fresh))
+	}
+}
+
+// highTraffic keeps all IPs over the limit in one unread entry, an email goes out only for the ones not reported yet
+func (r *run) highTraffic(high []string) {
+	if titleSnoozed("High traffic from multiple IPs") {
+		r.println("[!] This alert is snoozed: High traffic from multiple IPs")
+		return
+	}
+	var list []string
+	for _, l := range high {
+		title, _ := notify.TrafficText([]string{l})
+		// titles had a space at the end before 2.1.3
+		if titleSnoozed(title) || titleSnoozed(title+" ") {
+			r.printf("[!] This alert is snoozed: %s\n", title)
+			continue
+		}
+		list = append(list, l)
+	}
+	if len(list) == 0 {
+		return
+	}
+	if fresh := notify.AddTraffic(list); len(fresh) > 0 {
+		title, message := notify.TrafficText(fresh)
+		r.sendNotification("warning", title, message)
+	}
+}
+
+// newAdminIP sends every new IP on its own, but the admin's unread ones share one entry in the log
+func (r *run) newAdminIP(username, ip string) {
+	prefix := "Admin " + username + " accessed from new IP"
+	title := prefix + ": " + ip
+	for _, t := range []string{title, prefix + "s"} {
+		if titleSnoozed(t) {
+			r.printf("[!] This alert is snoozed: %s\n", t)
+			return
+		}
+	}
+	entry := func(ips []string, total int) (string, string) { return newAdminIPText(username, ips, total) }
+	notify.AddGrouped("warning", "security", "sentinel", prefix, ip, entry)
+	_, message := newAdminIPText(username, []string{ip}, 1)
+	r.sendNotification("warning", title, message)
+}
+
+func newAdminIPText(username string, ips []string, total int) (title, message string) {
+	title, from := "Admin "+username+" accessed from new IP: "+ips[0], "new IP: "+ips[0]
+	if total > 1 {
+		title, from = "Admin "+username+" accessed from new IPs", fmt.Sprintf("%d new IPs, the newest is %s", total, ips[0])
+	}
+	return title, "Admin account " + username + " was accessed from " + from + ". If this wasn't you, change the password for " + username + " right away."
 }
 
 func (r *run) checkSSHLogins() {
@@ -497,7 +561,7 @@ func (r *run) checkSSHLogins() {
 		r.fail++
 		r.status = 2
 		r.printf("%s Suspicious SSH IPs: %s\n", cFail, strings.Join(suspicious, " "))
-		r.writeNotification("critical", "security", "Suspicious SSH login detected", "Active SSH session(s) from IP(s) that never logged into OpenAdmin and are not whitelisted: "+strings.Join(suspicious, " ")+". Check with: who. If these are yours, add them to the SSH whitelist in OpenAdmin > Settings > Notifications.", "")
+		r.suspiciousSSH(suspicious)
 	} else {
 		r.pass++
 		r.printf("%s %d SSH session(s) from known IPs: %s\n", cOK, len(safe), strings.Join(safe, " "))

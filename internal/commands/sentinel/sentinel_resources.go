@@ -245,13 +245,7 @@ func (r *run) checkHTTPSTraffic() {
 	}
 
 	if len(high) > 0 {
-		body := strings.Join(high, "\n")
-		if len(high) == 1 {
-			who, _, _ := strings.Cut(high[0], "(")
-			r.writeNotification("warning", "traffic", "High traffic from "+who, body, "")
-		} else {
-			r.writeNotification("warning", "traffic", "High traffic from multiple IPs", fmt.Sprintf("%d IPs over the limit:\n%s", len(high), body), "")
-		}
+		r.highTraffic(high)
 	} else {
 		r.resolveNotification("High traffic from ", true)
 	}
