@@ -459,8 +459,9 @@ func trafficLines(o *ojson.Object) []string {
 }
 
 // mergeTraffic keeps one unread entry for all IPs over the limit, fresh are the lines of IPs not reported in the last day
-func mergeTraffic(lines []line, high []string, id, now, since string) (out []line, fresh []string) {
-	reported, quiet := map[string]string{}, map[string]*ojson.Object{}
+// info is what each IP did, the page shows it
+func mergeTraffic(lines []line, high []string, info map[string]*ojson.Object, id, now, since string) (out []line, fresh []string) {
+	reported, quiet, did := map[string]string{}, map[string]*ojson.Object{}, map[string]*ojson.Object{}
 	var olds []*ojson.Object
 	for _, l := range lines {
 		o := l.obj
@@ -471,6 +472,14 @@ func mergeTraffic(lines []line, high []string, id, now, since string) (out []lin
 					if d, ok := d.(*ojson.Object); ok {
 						v, _ := d.Get("reported")
 						sent, _ = v.(*ojson.Object)
+						if v, _ := d.Get("did"); v != nil {
+							if old, ok := v.(*ojson.Object); ok {
+								for _, ip := range old.Keys() {
+									x, _ := old.Get(ip)
+									did[ip], _ = x.(*ojson.Object)
+								}
+							}
+						}
 					}
 				}
 				for _, tl := range trafficLines(o) {
@@ -537,13 +546,21 @@ func mergeTraffic(lines []line, high []string, id, now, since string) (out []lin
 		at = olds[len(olds)-1].Str("time")
 		id = olds[len(olds)-1].Str("id")
 	}
-	sent := ojson.New()
+	sent, seenDoing := ojson.New(), ojson.New()
 	for _, l := range list {
-		sent.Set(trafficIP(l), reported[trafficIP(l)])
+		ip := trafficIP(l)
+		sent.Set(ip, reported[ip])
+		// a calm moment doesn't wipe what it did when it was reported
+		if x := info[ip]; x != nil && (did[ip] == nil || x.Str("requests") != "0") {
+			did[ip] = x
+		}
+		if did[ip] != nil && len(seenDoing.Keys()) < 10 {
+			seenDoing.Set(ip, did[ip])
+		}
 	}
 	o := ojson.New().Set("id", id).Set("time", at).Set("last_seen", now).Set("count", json.Number(strconv.Itoa(total))).
 		Set("status", "unread").Set("severity", "warning").Set("category", "traffic").Set("source", "sentinel").
-		Set("title", title).Set("message", message).Set("details", ojson.New().Set("reported", sent))
+		Set("title", title).Set("message", message).Set("details", ojson.New().Set("reported", sent).Set("did", seenDoing))
 	if len(fresh) > 0 {
 		return append(out, line{obj: o}), fresh
 	}
@@ -561,14 +578,14 @@ func mergeTraffic(lines []line, high []string, id, now, since string) (out []lin
 }
 
 // AddTraffic logs the IPs over the connection limit in one entry, returns the lines the admin has to be told about
-func AddTraffic(high []string) (fresh []string) {
+func AddTraffic(high []string, info map[string]*ojson.Object) (fresh []string) {
 	rnd := make([]byte, 3)
 	rand.Read(rnd)
 	id := fmt.Sprintf("%d%s", time.Now().Unix(), hex.EncodeToString(rnd))
 	initLog()
 	withLock(func() {
 		var out []line
-		out, fresh = mergeTraffic(read(), high, id, time.Now().Format(stamp), since())
+		out, fresh = mergeTraffic(read(), high, info, id, time.Now().Format(stamp), since())
 		write(out)
 	})
 	return fresh

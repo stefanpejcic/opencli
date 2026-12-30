@@ -255,6 +255,17 @@ func (r *run) writeNotification(severity, category, title, message, details stri
 	r.sendNotification(severity, title, message)
 }
 
+// writeAlert is writeNotification with more text for the email and webhook, OpenAdmin shows that part from details
+func (r *run) writeAlert(severity, category, title, message, more, details string) {
+	if titleSnoozed(title) {
+		r.printf("[!] This alert is snoozed: %s\n", title)
+		return
+	}
+	if notify.Add("yes", "unread", severity, category, "sentinel", title, message, details) {
+		r.sendNotification(severity, title, strings.TrimSpace(message+"\n"+more))
+	}
+}
+
 // user actions logged by other opencli commands via --action, only if the admin enabled that action
 func (r *run) writeActionNotification(action, title, message, severity, details, mergeKey, noSend string) {
 	if titleSnoozed(title) {

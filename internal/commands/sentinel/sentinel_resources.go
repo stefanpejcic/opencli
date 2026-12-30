@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/ojson"
 	"opencli/internal/requirement"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -122,7 +123,12 @@ func domainsHit(ip string) string {
 	seen := map[string]bool{}
 	var doms []string
 	for _, f := range files {
-		ls := lines(conf.Read(f))
+		st, err := os.Stat(f)
+		if err != nil {
+			continue
+		}
+		raw, _ := tailBytes(f, st.Size(), min(st.Size(), 1<<20))
+		ls := lines(string(raw))
 		if len(ls) > 200 {
 			ls = ls[len(ls)-200:]
 		}
@@ -154,6 +160,16 @@ func (r *run) checkHTTPSTraffic() {
 	}
 	alert, synAlert, synNote := false, false, ""
 	blocked := map[string]string{}
+	// the logs are read once, and only when there is something to report
+	var hits []hit
+	var owners map[string]string
+	partial := false
+	load := func() {
+		if owners == nil {
+			hits, partial = recentHits("/var/log/caddy/domlogs", time.Now().Add(-trafficMinutes*time.Minute))
+			owners = domainOwners()
+		}
+	}
 	all := lines(sh.C("ss", "-tn", "( sport = :80 or sport = :443 )").Str())
 	if len(all) > 0 {
 		all = all[1:]
@@ -161,9 +177,17 @@ func (r *run) checkHTTPSTraffic() {
 
 	// SYN flooding
 	var syn []string
+	synFrom, working := map[string]tally{}, 0
 	for _, l := range all {
 		if strings.Contains(l, "SYN-RECV") {
-			syn = append(syn, lastPort(field(l, 4)))
+			port := lastPort(field(l, 4))
+			syn = append(syn, port)
+			if synFrom[port] == nil {
+				synFrom[port] = tally{}
+			}
+			synFrom[port][peerIP(l)]++
+		} else if strings.Contains(l, "ESTAB") {
+			working++
 		}
 	}
 	for _, e := range uniqC(syn) {
@@ -180,7 +204,16 @@ func (r *run) checkHTTPSTraffic() {
 			}
 			r.printf("    %s%s\n", cArr, synNote)
 		}
-		r.writeNotification("warning", "traffic", "Possible SYN flood", fmt.Sprintf("Port %s: %d connections in SYN_RECV state.%s", port, count, synNote), "")
+		from, guess := synFrom[port], synGuess(synFrom[port], count)
+		cookies := sh.C("sysctl", "-n", "net.ipv4.tcp_syncookies").NoErr().Str() == "1"
+		var top []string
+		for _, ip := range from.top(trafficTop) {
+			top = append(top, fmt.Sprintf("%s (%d)", ip, from[ip]))
+		}
+		r.writeAlert("warning", "traffic", "Possible SYN flood", fmt.Sprintf("Port %s: %d connections in SYN_RECV state.%s", port, count, synNote),
+			strings.TrimSpace(guess+"\nMost from: "+strings.Join(top, ", ")),
+			ojson.Compact(ojson.New().Set("kind", "syn").Set("traffic", ojson.New().Set("addresses", len(from)).Set("sources", sources(from)).
+				Set("cookies", cookies).Set("working", working).Set("guess", guess))))
 		alert, synAlert = true, true
 	}
 
@@ -202,6 +235,7 @@ func (r *run) checkHTTPSTraffic() {
 		est = append(est, port+" "+peer)
 	}
 	var high []string
+	info, notes := map[string]*ojson.Object{}, map[string]string{}
 	for _, e := range uniqC(est) {
 		count := atoi(e[0])
 		port, ip, _ := strings.Cut(e[1], " ")
@@ -216,7 +250,14 @@ func (r *run) checkHTTPSTraffic() {
 			continue
 		}
 		r.printf("%s High connections from %s on port %s: %d\n", cFail, ip, port, count)
-		domains := domainsHit(ip)
+		load()
+		did := describe(hits, ip, partial)
+		info[ip] = did.object(owners).Set("guess", did.guess())
+		notes[ip] = strings.TrimSpace(did.guess() + "\n" + did.text(owners))
+		domains := strings.Join(did.sites.top(trafficTop), ",")
+		if domains == "" {
+			domains = domainsHit(ip)
+		}
 		note := ""
 		if blockIP == "yes" {
 			switch {
@@ -245,7 +286,7 @@ func (r *run) checkHTTPSTraffic() {
 	}
 
 	if len(high) > 0 {
-		r.highTraffic(high)
+		r.highTraffic(high, info, notes)
 	} else {
 		r.resolveNotification("High traffic from ", true)
 	}
@@ -257,7 +298,14 @@ func (r *run) checkHTTPSTraffic() {
 	total := len(est)
 	if total >= maxTotalConn {
 		r.printf("%s High total connections: %d\n", cFail, total)
-		r.writeNotification("warning", "traffic", "High total connections", fmt.Sprintf("%d total connections on ports 80/443", total), "")
+		load()
+		did, from := describe(hits, "", partial), tally{}
+		for _, l := range est {
+			_, ip, _ := strings.Cut(l, " ")
+			from[ip]++
+		}
+		r.writeAlert("warning", "traffic", "High total connections", fmt.Sprintf("%d total connections on ports 80/443", total), did.text(owners),
+			ojson.Compact(ojson.New().Set("kind", "traffic").Set("traffic", did.object(owners).Set("addresses", len(from)).Set("sources", sources(from)))))
 		alert = true
 	} else {
 		r.resolveNotification("High total connections", false)

@@ -123,28 +123,35 @@ func TestMergeTraffic(t *testing.T) {
 	const a, a2, b, c = "192.0.2.1 (port 443: 200 conns)", "192.0.2.1 (port 443: 300 conns)", "192.0.2.2 (port 80: 150 conns | domains: a.com)", "2001:db8::3 (port 443: 120 conns)"
 	// an entry from before, with the space at the end of its title
 	log := parse(`{"id":"1","time":"2026-12-30 10:00:00","status":"unread","count":2,"title":"High traffic from 192.0.2.1 ","message":"`+a+`"}`, `{"id":"2","time":"2026-12-30 10:05:00","status":"unread","title":"caddy down"}`)
-	out, fresh := mergeTraffic(log, []string{a2}, "x", "2026-12-30 11:00:00", "2026-12-29 11:00:00")
+	out, fresh := mergeTraffic(log, []string{a2}, nil, "x", "2026-12-30 11:00:00", "2026-12-29 11:00:00")
 	if len(fresh) != 0 || len(out) != 2 || out[0].obj.Str("message") != a2 || out[0].obj.Str("time") != "2026-12-30 10:00:00" || out[0].obj.Str("count") != "3" || out[0].obj.Str("id") != "1" {
 		t.Fatalf("a known IP only updates its line: %v %s", fresh, ojson.Compact(out[0].obj))
 	}
-	out, fresh = mergeTraffic(out, []string{b, c}, "y", "2026-12-30 12:00:00", "2026-12-29 12:00:00")
+	out, fresh = mergeTraffic(out, []string{b, c}, nil, "y", "2026-12-30 12:00:00", "2026-12-29 12:00:00")
 	last := out[len(out)-1].obj
 	if len(fresh) != 2 || len(out) != 2 || last.Str("title") != "High traffic from multiple IPs" || last.Str("time") != "2026-12-30 12:00:00" ||
 		last.Str("message") != "3 IPs over the limit:\n"+b+"\n"+c+"\n"+a2 {
 		t.Fatalf("new IPs join the entry and move it up: %v %s", fresh, ojson.Compact(last))
 	}
+	did := map[string]*ojson.Object{"192.0.2.2": ojson.New().Set("requests", 7)}
+	seen, _ := mergeTraffic(out, []string{b}, did, "y", "2026-12-30 12:05:00", "2026-12-29 12:05:00")
+	did = map[string]*ojson.Object{"192.0.2.2": ojson.New().Set("requests", 0)}
+	seen, _ = mergeTraffic(seen, []string{b}, did, "y", "2026-12-30 12:10:00", "2026-12-29 12:10:00")
+	if l := ojson.Compact(seen[len(seen)-1].obj); !strings.Contains(l, `"did":{"192.0.2.2":{"requests":7}}`) {
+		t.Fatalf("what an IP did stays: %s", l)
+	}
 	// the first one was reported more than a day ago, the others weren't
-	_, fresh = mergeTraffic(out, []string{a, b}, "z", "2026-12-31 11:00:00", "2026-12-30 11:00:00")
+	_, fresh = mergeTraffic(out, []string{a, b}, nil, "z", "2026-12-31 11:00:00", "2026-12-30 11:00:00")
 	if len(fresh) != 1 || fresh[0] != a {
 		t.Fatalf("a day later: %v", fresh)
 	}
 	// acknowledged ones stay quiet, a new IP doesn't
 	log = parse(`{"id":"1","time":"2026-12-30 10:00:00","status":"read","muted_until":"2026-12-31 10:00:00","count":1,"title":"High traffic from 192.0.2.1","message":"` + a + `"}`)
-	out, fresh = mergeTraffic(log, []string{a2}, "x", "2026-12-30 11:00:00", "2026-12-29 11:00:00")
+	out, fresh = mergeTraffic(log, []string{a2}, nil, "x", "2026-12-30 11:00:00", "2026-12-29 11:00:00")
 	if len(out) != 1 || len(fresh) != 0 || out[0].obj.Str("count") != "2" || out[0].obj.Str("status") != "read" {
 		t.Fatalf("acknowledged: %v %v", out, fresh)
 	}
-	out, fresh = mergeTraffic(out, []string{a2, b}, "x", "2026-12-30 11:05:00", "2026-12-29 11:05:00")
+	out, fresh = mergeTraffic(out, []string{a2, b}, nil, "x", "2026-12-30 11:05:00", "2026-12-29 11:05:00")
 	if len(out) != 2 || len(fresh) != 1 || out[1].obj.Str("title") != "High traffic from 192.0.2.2" {
 		t.Fatalf("new one next to an acknowledged one: %v %v", out, fresh)
 	}

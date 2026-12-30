@@ -460,7 +460,7 @@ func (r *run) suspiciousSSH(ips []string) {
 }
 
 // highTraffic keeps all IPs over the limit in one unread entry, an email goes out only for the ones not reported yet
-func (r *run) highTraffic(high []string) {
+func (r *run) highTraffic(high []string, info map[string]*ojson.Object, notes map[string]string) {
 	if titleSnoozed("High traffic from multiple IPs") {
 		r.println("[!] This alert is snoozed: High traffic from multiple IPs")
 		return
@@ -478,8 +478,16 @@ func (r *run) highTraffic(high []string) {
 	if len(list) == 0 {
 		return
 	}
-	if fresh := notify.AddTraffic(list); len(fresh) > 0 {
+	if fresh := notify.AddTraffic(list, info); len(fresh) > 0 {
 		title, message := notify.TrafficText(fresh)
+		told := map[string]bool{}
+		for _, l := range fresh {
+			ip, _, _ := strings.Cut(l, " (port ")
+			if notes[ip] != "" && !told[ip] {
+				message += "\n\n" + ip + ": " + notes[ip]
+			}
+			told[ip] = true
+		}
 		r.sendNotification("warning", title, message)
 	}
 }
