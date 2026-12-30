@@ -256,7 +256,8 @@ func statsProcess(username string, debug bool) {
 			if err == nil {
 				in, closeAll := statsReader(logs)
 				// nice and the io class carry through conmon into the goaccess container
-				runErr := sh.LowPrio("podman", "run", "--memory=256m", "--cpus=0.5",
+				// monitoring skips goaccess-*, a random name looks like a container that got removed
+				runErr := sh.LowPrio("podman", "run", "--name", fmt.Sprintf("goaccess-%d", time.Now().UnixNano()), "--memory=256m", "--cpus=0.5",
 					"-v", "/usr/local/share/GeoIP/GeoLite2-City_20231219/GeoLite2-City.mmdb:/GeoLite2-City.mmdb",
 					"-v", outputDir+":"+outputDir,
 					"--rm", "-i", "-e", "LANG=EN", "allinurl/goaccess",
