@@ -4,7 +4,7 @@
 // Usage: opencli files-fix_permissions <USERNAME|--all> [PATH] [--debug]
 // Author: Stefan Pejcic
 // Created: 15.11.2023
-// Last Modified: 11.12.2026
+// Last Modified: 30.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -33,7 +33,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -54,8 +53,6 @@ func init() {
 		Run:   fixPermissions,
 	})
 }
-
-var fixWebserver = regexp.MustCompilePOSIX(`nginx|openresty|apache|openlitespeed|litespeed`)
 
 func fixPermissions(args []string) int {
 	db.Require()
@@ -144,13 +141,10 @@ func fixApply(username, path string, verbose bool) int {
 	if st, err := os.Stat("/home/" + context); err == nil {
 		uid = strconv.Itoa(int(st.Sys().(*syscall.Stat_t).Uid))
 	}
-	gid := uid
-	if g, ok := fixLitespeedGid(context, uid); ok {
-		gid = g
-	}
 
 	root := tenantfs.Volume(context, "html_data")
-	ownerOK := tenantfs.ChownR(root, directory, uid+":"+gid) == nil
+	// OpenLiteSpeed too, its start.sh puts nobody in the root group and that's the account's group here
+	ownerOK := tenantfs.ChownR(root, directory, uid+":"+uid) == nil
 	filesOK := fixChmodWalk(root, directory, false, 0o664, verbose)
 	foldersOK := fixChmodWalk(root, directory, true, 0o775, verbose)
 	ftpOK := fixFTP(username, context, uid)
@@ -167,56 +161,6 @@ func fixApply(username, path string, verbose bool) int {
 	}
 	fmt.Println("Error applying permissions to " + fake)
 	return 1
-}
-
-// fixLitespeedGid is the nogroup workaround, ok is false when the gid stays the uid
-func fixLitespeedGid(context, uid string) (string, bool) {
-	env := "/home/" + context + "/.env"
-	raw := ""
-	if !conf.IsFile(env) {
-		fmt.Fprintf(os.Stderr, "grep: %s: No such file or directory\n", env)
-	} else {
-		raw, _ = conf.Raw(env, "WEB_SERVER")
-	}
-	// only the text up to the next =
-	if i := strings.IndexByte(raw, '='); i >= 0 {
-		raw = raw[:i]
-	}
-	raw = strings.Join(strings.Fields(raw), "")
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		raw = raw[1 : len(raw)-1]
-	}
-	ws := fixWebserver.FindString(raw)
-	if ws != "openlitespeed" && ws != "litespeed" {
-		return "", false
-	}
-	if g := fixMappedGid(ws, uid); g != "" {
-		return g, true
-	}
-	fmt.Fprintf(os.Stderr, "WARNING: could not determine %s's real nogroup gid (is the '%s' container running?) - falling back to 65534, which is likely wrong. Run 'opencli files-fix_permissions %s' again once the container is up.\n", context, ws, context)
-	return "65534", true
-}
-
-// fixMappedGid is the host gid behind nogroup (65534) in the container's gid_map
-func fixMappedGid(container, uid string) string {
-	if uid == "" {
-		return ""
-	}
-	gm, _ := sh.C("podman", "--remote", "exec", container, "cat", "/proc/self/gid_map").
-		Env("CONTAINER_HOST=unix:///hostfs/run/user/" + uid + "/podman/podman.sock").NoErr().Out()
-	for _, line := range strings.Split(gm, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 {
-			continue
-		}
-		in, _ := strconv.ParseInt(f[0], 10, 64)
-		host, _ := strconv.ParseInt(f[1], 10, 64)
-		n, _ := strconv.ParseInt(f[2], 10, 64)
-		if 65534 >= in && 65534 < in+n {
-			return strconv.FormatInt(host+(65534-in), 10)
-		}
-	}
-	return ""
 }
 
 // fixChmodWalk is find . -type f|d -execdir chmod -h <mode> inside the checked dir, true when nothing failed
