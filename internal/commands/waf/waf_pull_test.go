@@ -23,7 +23,9 @@ func TestPullRulesAfterInterruptedUpdate(t *testing.T) {
 		}
 	}
 	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
-	git(up, "init", "-q", "-b", "main")
+	// init -b needs git 2.28
+	git(up, "init", "-q")
+	git(up, "symbolic-ref", "HEAD", "refs/heads/main")
 	write(up+"/a.conf", "one\n")
 	write(up+"/b.conf", "one\n")
 	git(up, "add", ".")
