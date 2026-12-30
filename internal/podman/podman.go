@@ -76,9 +76,43 @@ func User(user string, args ...string) *sh.Cmd {
 	return sh.C("podman", append([]string{"--remote"}, args...)...).Env("CONTAINER_HOST=" + sock)
 }
 
+var defaultBackupEnv = "/etc/openpanel/backups/backup.env"
+
+// copyLinkedBackupEnv replaces root's old link to the default backup.env with a copy, the account can't read the default itself
+func copyLinkedBackupEnv(home string, gid int) {
+	path := filepath.Join(home, "backup.env")
+	st, err := os.Lstat(path)
+	if err != nil || st.Mode()&os.ModeSymlink == 0 || int(st.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
+		return
+	}
+	if target, err := os.Readlink(path); err != nil || target != defaultBackupEnv {
+		return
+	}
+	data, err := os.ReadFile(defaultBackupEnv)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(home, ".backup.env-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Chown(os.Geteuid(), gid)
+	}
+	if err == nil {
+		err = tmp.Chmod(0o640)
+	}
+	if e := tmp.Close(); err == nil && e == nil {
+		_ = os.Rename(tmp.Name(), path)
+	}
+}
+
 // shareBackupEnv lets the account's own group read its backup.env, the file stays root's
-// a symlink is the admin's shared backup config and is left alone, so is anything the account could have put there
+// anything the account could have put there is left alone
 func shareBackupEnv(home string, gid int) {
+	copyLinkedBackupEnv(home, gid)
 	f, err := os.OpenFile(filepath.Join(home, "backup.env"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return

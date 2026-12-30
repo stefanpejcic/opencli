@@ -40,6 +40,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/db"
+	"opencli/internal/grant"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
@@ -190,13 +191,44 @@ func backupRead(path string) string {
 	return string(b)
 }
 
+const backupGrantTTL = time.Hour
+
+// backupGrant lets the panel into one account for the reindex, nobody is logged in at night. end revokes it
+func backupGrant(username, ctx string, now time.Time) (g string, end func(), err error) {
+	end = func() {}
+	if !grant.Enforced() {
+		return "", end, nil
+	}
+	c := grant.New(username, 0, grant.Full, "backup", now)
+	c.Ctx, c.Exp = ctx, now.Add(backupGrantTTL).Unix()
+	if g, err = grant.Sign(grant.After(c)); err != nil {
+		return "", end, err
+	}
+	signed, err := grant.ParseSigned(g, now)
+	if err != nil {
+		return "", end, err
+	}
+	return g, func() {
+		if err := grant.RevokeSID(signed.SID, time.Now(), time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: the backup grant of '%s' could not be ended, it expires in an hour: %v\n", username, err)
+		}
+	}, nil
+}
+
 // rebuild the user's /backups/list index so the new backup shows up without a manual reindex
 func (r *backupRun) reindex(username, ctx string) {
 	if !sh.C("podman", "container", "exists", "openpanel").Quiet().OK() || sh.C("podman", "inspect", "-f", "{{.State.Running}}", "openpanel").NoErr().Str() != "true" {
 		r.log("WARNING: openpanel container is not running, skipped backups reindex for user: " + username)
 		return
 	}
-	out, err := sh.C("podman", "exec", "openpanel", "/openpanel", "backups-reindex", ctx).Combined()
+	g, end, err := backupGrant(username, ctx, time.Now())
+	if err != nil {
+		r.log("WARNING: backups reindex failed for user: " + username + " | " + err.Error())
+		return
+	}
+	defer end()
+	// over stdin, arguments and env would show in the process list
+	out, err := sh.C("podman", "exec", "-i", "openpanel", "/openpanel", "backups-reindex", ctx).Stdin(g).Combined()
 	if err == nil {
 		r.log("Backups reindexed for user: " + username)
 	} else {
