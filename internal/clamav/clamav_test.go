@@ -50,7 +50,7 @@ func tmp(t *testing.T) {
 }
 
 func TestIdleMinutes(t *testing.T) {
-	for v, want := range map[string]int{"": 10, "0": 0, `"30"`: 30, "-5": 10, "x": 10} {
+	for v, want := range map[string]int{"": 0, `""`: 0, "10": 10, "0": 0, `"30"`: 30, "-5": 10, "x": 10} {
 		if got := idleMinutes(v); got != want {
 			t.Errorf("%q: %d, want %d", v, got, want)
 		}
@@ -97,6 +97,7 @@ func TestUseLockIsShared(t *testing.T) {
 
 func TestStopIdleLeavesAScanAlone(t *testing.T) {
 	tmp(t)
+	os.WriteFile(envFile, []byte("CLAMAV_IDLE_STOP=10\n"), 0o600)
 	inspect = func() box { return box{exists: true, running: true} }
 	scan, _ := open(useLock)
 	defer scan.Close()
@@ -150,7 +151,7 @@ func TestParseBox(t *testing.T) {
 
 func TestImageAndDependency(t *testing.T) {
 	tmp(t)
-	os.WriteFile(envFile, []byte("CLAMAV_VERSION=\"1.4\"\n"), 0o600)
+	os.WriteFile(envFile, []byte("CLAMAV_VERSION=\"1.4\"\nCLAMAV_IDLE_STOP=10\n"), 0o600)
 	os.WriteFile(composeFile, []byte("services:\n  clamav:\n    image: clamav/clamav:${CLAMAV_VERSION}\n  openpanel:\n    depends_on:\n      - openpanel_mysql\n      - clamav\n      - clamav-other\n"), 0o600)
 	if got := image(); got != "docker.io/clamav/clamav:1.4" {
 		t.Error(got)

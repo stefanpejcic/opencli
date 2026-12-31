@@ -86,7 +86,12 @@ var StepText = map[string]string{
 func IdleMinutes() int { return idleMinutes(conf.Env(envFile, "CLAMAV_IDLE_STOP")) }
 
 func idleMinutes(v string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(conf.StripQuotes(v)))
+	v = strings.TrimSpace(conf.StripQuotes(v))
+	// the update to 2.1.4 adds it, panels before that can't start a stopped ClamAV
+	if v == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(v)
 	if err != nil || n < 0 {
 		return 10
 	}
