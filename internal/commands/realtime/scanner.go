@@ -35,8 +35,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -151,24 +153,45 @@ const clamContainer = "clamav"
 func (clamavScanner) name() string { return "clamav" }
 
 func (clamavScanner) ready() error {
-	out, err := sh.C("podman", "inspect", "-f", "{{.State.Running}}", clamContainer).NoErr().Out()
-	if err != nil {
-		return errors.New("the clamav container doesn't exist, enable ClamAV first")
+	// a stopped one is started by the first scan
+	return clamav.Available()
+}
+
+// clamHeld keeps ClamAV up for as long as real-time scanning uses it
+var clamHeld struct {
+	sync.Mutex
+	release func()
+}
+
+func holdClamav() error {
+	clamHeld.Lock()
+	defer clamHeld.Unlock()
+	if clamHeld.release != nil {
+		return nil
 	}
-	if strings.TrimSpace(out) != "true" {
-		return errors.New("the clamav container is not running")
+	release, err := clamav.Acquire(nil)
+	if err == nil {
+		clamHeld.release = release
 	}
-	// the container stays up when clamd inside it was killed, e.g. by the OOM killer
-	if !sh.C("podman", "--events-backend=none", "exec", clamContainer, "clamdscan", "--ping", "1").Timeout(15 * time.Second).Quiet().OK() {
-		return errors.New("clamd in the clamav container doesn't answer, restart the container")
+	return err
+}
+
+func dropClamav() {
+	clamHeld.Lock()
+	defer clamHeld.Unlock()
+	if clamHeld.release != nil {
+		clamHeld.release()
+		clamHeld.release = nil
 	}
-	return nil
 }
 
 func (clamavScanner) scan(t []target, ext extSet) ([]hit, int, error) {
 	files := expand(t, ext)
 	if len(files) == 0 {
 		return nil, 0, nil
+	}
+	if err := holdClamav(); err != nil {
+		return nil, len(files), err
 	}
 	// without the events flag every scan leaves two podman lines in the service's journal, and conmon warns about every list it can't send in one piece
 	out, err := sh.C("podman", "--events-backend=none", "--log-level=error", "exec", "-i", clamContainer, "clamdscan", "--fdpass", "--infected", "--no-summary", "--file-list=/dev/stdin").
@@ -179,6 +202,8 @@ func (clamavScanner) scan(t []target, ext extSet) ([]hit, int, error) {
 			if bad == "" {
 				bad = firstLine(out, err)
 			}
+			// the next try checks clamd again and starts it if it's gone
+			dropClamav()
 			return nil, len(files), fmt.Errorf("clamdscan: %s", bad)
 		}
 		return parseClam(out), len(files) - gone, nil

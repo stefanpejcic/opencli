@@ -4,7 +4,7 @@
 // Usage: opencli update [--check | --force [--no-restart] | --admin | --panel | --cli | --translations | --system | --modules | --compose | --env | --php | --wp | --ols | --litespeed | --apache | --clamav | --phpmyadmin | --postgres | --skeleton | --ssh | --varnish | --cron | --caddy]
 // Author: Stefan Pejcic
 // Created: 10.10.2023
-// Last Modified: 18.12.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -44,6 +44,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/completion"
@@ -1139,6 +1140,7 @@ func (u *updater) updateOpencli(noLog bool) {
 				sh.UseNewBinary = true
 				u.info("[✔] Terminal commands updated successfully")
 				cleanOpencliDir(dir)
+				u.updateFSAgent(base, dir)
 			} else {
 				u.updateError("Failed to replace " + dir + "/opencli, kept the previous version, run: opencli update --cli")
 			}
@@ -1174,9 +1176,22 @@ func (u *updater) updateOpencli(noLog bool) {
 	}
 }
 
-// cleanOpencliDir drops the old bash scripts, the binary only needs itself, aliases.txt and lib/completion.bash
+// updateFSAgent gets the small file agent binary, without it the agents run from opencli itself and only use more memory
+func (u *updater) updateFSAgent(base, dir string) {
+	tmp := dir + "/.opencli-fsagent.new"
+	defer os.Remove(tmp)
+	if code := u.fetchRelease(base, "opencli-fsagent-"+runtime.GOARCH, tmp); code != 0 {
+		u.warn(fmt.Sprintf("The file agent binary was not updated (exit code %d), run: opencli update --cli", code))
+		return
+	}
+	if err := os.Rename(tmp, dir+"/opencli-fsagent"); err != nil {
+		u.warn("The file agent binary was not replaced: " + err.Error())
+	}
+}
+
+// cleanOpencliDir drops the old bash scripts, only the two binaries, aliases.txt and lib/completion.bash are needed
 func cleanOpencliDir(dir string) {
-	keep := map[string]bool{"opencli": true, "aliases.txt": true, "lib": true}
+	keep := map[string]bool{"opencli": true, "opencli-fsagent": true, "aliases.txt": true, "lib": true}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
 		if !keep[e.Name()] {
@@ -1433,6 +1448,16 @@ func (u *updater) updateWPCli() bool {
 func (u *updater) updateClamav() bool {
 	if !u.updateConfigPath("clamav") {
 		return false
+	}
+	// stopped between scans, the next one makes the container from the new image
+	if clamav.Resting() {
+		u.info("Checking for a newer clamav image")
+		if out, err := sh.C("podman-compose", "pull", "clamav").Dir("/root").Combined(); err != nil || strings.Contains(out, "Error:") {
+			u.warn("Could not download the clamav image, it keeps the one it has")
+			return true
+		}
+		u.info("[✔] clamav is stopped, the next scan starts it with this image")
+		return true
 	}
 	return u.refreshRunningContainer("clamav")
 }

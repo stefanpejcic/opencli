@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
@@ -371,15 +372,21 @@ func secFiles(s *sec) {
 	s.subsection("MALWARE SCANNER")
 	scans := rpUsersCore + "/" + u.name + "/malware_scans.jsonl"
 	clam := r.rootState("clamav")
-	s.row("ClamAV", or(clam, "not installed"))
+	clamErr := clamav.Available()
+	switch {
+	case clam != "running" && clamErr == nil && clamav.OnDemand():
+		s.row("ClamAV", "stopped, starts when a scan needs it")
+	default:
+		s.row("ClamAV", or(clam, "not installed"))
+	}
 	sched := cronD("files-malware_scan", cronComment.Get())
 	if sched != "" {
 		s.row("Scheduled scan", cronLabel(sched))
 	} else {
 		s.row("Scheduled scan", "none")
 	}
-	if r.modulesHave("malware_scan") && clam != "running" {
-		s.warn("ClamAV isn't running, malware scans fail until it's started.")
+	if r.modulesHave("malware_scan") && clam != "running" && clamErr != nil {
+		s.warn(clamErr.Error() + ", malware scans fail until it's turned on.")
 	}
 
 	if st, err := os.Stat(scans); err == nil && st.Size() > 0 {

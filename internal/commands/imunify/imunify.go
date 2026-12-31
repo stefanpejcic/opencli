@@ -4,7 +4,7 @@
 // Usage: opencli imunify [status|start|stop|install|update|uninstall|hook]
 // Author: Stefan Pejcic
 // Created: 04.08.2025
-// Last Modified: 25.11.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -60,6 +60,7 @@ const (
 	iavUnit     = "openpanel-imunify-notify"
 	panelGUI    = "/etc/systemd/system/imunify-gui-panel.service"
 	panelGUIDir = "/etc/openpanel/imunify"
+	ignoredTxt  = "/etc/sysconfig/imunify360/malware-filters-admin-conf/ignored.txt"
 	servicesJS  = "/etc/openpanel/openadmin/config/services.json"
 )
 
@@ -147,7 +148,47 @@ func removeHook() {
 
 func av(args ...string) { sh.C("imunify-antivirus", args...).Run() }
 
-func configureLimits() {
+// addIgnorePatterns adds only the lines that are missing, install runs more than once on a server
+func addIgnorePatterns(path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	have := map[string]bool{}
+	for _, l := range strings.Split(string(raw), "\n") {
+		have[strings.TrimSpace(l)] = true
+	}
+	add := ""
+	for _, dir := range []string{"containers", "image", "overlay"} {
+		if l := "^/home/(.*)/docker-data/" + dir + "/(.*)"; !have[l] {
+			add += l + "\n"
+		}
+	}
+	if add == "" {
+		return nil
+	}
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		add = "\n" + add
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(add); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+const defaultSchedule = `{"MALWARE_SCAN_SCHEDULE": {"interval": "month", "day_of_month": 1, "hour": 3}}`
+
+// needsSchedule is false when a repeated install finds a schedule in ImunifyAV's own config, an admin or the cluster's master set it
+func needsSchedule(installedBefore bool, localConfig string) bool {
+	return !installedBefore || !strings.Contains("\n"+localConfig, "\nMALWARE_SCAN_SCHEDULE:")
+}
+
+func configureLimits(setSchedule bool) {
 	fmt.Println("Configuring ImunifyAV notifications to use 'OpenAdmin > Settings > Notifications'...")
 	configureHook()
 	// https://docs.imunifyav.com/config_file_description/
@@ -163,22 +204,20 @@ func configureLimits() {
 		`{"RESOURCE_MANAGEMENT": {"cpu_limit": 1}}`,
 		`{"RESOURCE_MANAGEMENT": {"io_limit": 1}}`,
 		`{"RESOURCE_MANAGEMENT": {"ram_limit": 500}}`,
-		// full scan on the 1st of every month at 3am
-		`{"MALWARE_SCAN_SCHEDULE": {"interval": "month", "day_of_month": 1, "hour": 3}}`,
 		`{"PERMISSIONS": {"allow_malware_scan": true}}`,
 	} {
 		av("config", "update", c)
+	}
+	if setSchedule {
+		// full scan on the 1st of every month at 3am
+		av("config", "update", defaultSchedule)
 	}
 	fmt.Println("Adding Containers, Images and writable filesystems to ignored files list..")
 	for _, p := range []string{"/home/*/docker-data/overlay", "/home/*/docker-data/containers", "/home/*/docker-data/image", "/home/*/docker-data/volumes/*_html_data/_data/.quarantine"} {
 		sh.C("imunify360-agent", "malware", "ignore", "add", p).Run()
 	}
-	f, err := os.OpenFile("/etc/sysconfig/imunify360/malware-filters-admin-conf/ignored.txt", os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err == nil {
-		f.WriteString("^/home/(.*)/docker-data/containers/(.*)\n^/home/(.*)/docker-data/image/(.*)\n^/home/(.*)/docker-data/overlay/(.*)\n")
-		f.Close()
-	} else {
-		fmt.Fprintln(os.Stderr, "/usr/local/opencli/imunify.sh: line 245: /etc/sysconfig/imunify360/malware-filters-admin-conf/ignored.txt: No such file or directory")
+	if err := addIgnorePatterns(ignoredTxt); err != nil {
+		fmt.Fprintln(os.Stderr, "[ERROR] Could not add the patterns to ignored.txt: "+err.Error())
 	}
 	sh.C("imunify360-agent", "malware", "rebuild", "patterns").Run()
 }

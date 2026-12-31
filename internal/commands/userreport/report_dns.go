@@ -43,6 +43,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
+	"opencli/internal/reseller"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/waflog"
@@ -134,10 +135,18 @@ func secDNS(s *sec) {
 	}
 
 	r.needNameservers()
-	nsConf := r.nsConf
+	nsConf, nsBroken := r.nsConf, r.nsBroken
+	if own := reseller.Nameservers(u.owner); own != nil {
+		nsConf, nsBroken = own, nil
+		for _, n := range own {
+			if pdig(n, "A") == "" {
+				nsBroken = append(nsBroken, n)
+			}
+		}
+	}
 	if len(nsConf) > 0 {
 		s.row("Nameservers", strings.Join(nsConf, " ")+" ")
-		for _, ns := range r.nsBroken {
+		for _, ns := range nsBroken {
 			s.warn("Nameserver " + ns + " doesn't resolve, domains using it won't work.")
 		}
 	} else {

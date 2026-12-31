@@ -884,14 +884,9 @@ func (j *addJob) configureEnvironment() {
 		}
 	}
 
-	// if owned by a reseller with their own logo URL set, write it into the new account's .env so its container can pick it up directly, since it only ever sees its own home directory
-	if j.reseller != "" {
-		logo, _ := jqRaw("/etc/openpanel/openadmin/resellers/"+j.reseller+".json", "logo_url", "")
-		if logo != "" && reseller.LogoURLValid(logo) {
-			if !reseller.EnvSetLogo(home+"/.env", logo) {
-				j.log("[!] Warning: could not set the reseller logo URL in .env")
-			}
-		}
+	// a new account starts with its reseller's branding, nameservers and theme, the panel only sees the account's own home
+	if j.reseller != "" && !reseller.SyncEnv(home+"/.env", j.reseller) {
+		j.log("[!] Warning: could not set the reseller's branding in .env")
 	}
 
 	j.log("Creating user files..")

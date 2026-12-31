@@ -4,7 +4,7 @@
 // Usage: opencli domains-add-bg <compose|reload|restart|ensure> ARGS...
 // Author: Stefan Pejcic
 // Created: 20.08.2024
-// Last Modified: 20.11.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -31,6 +31,7 @@ package domainsadd
 
 import (
 	"os"
+	"strings"
 
 	"opencli/internal/cli"
 	"opencli/internal/podman"
@@ -52,7 +53,11 @@ func bgRun(args []string) int {
 	case "compose":
 		ctx := cli.Arg(args, 1)
 		os.Chdir("/home/" + ctx + "/")
-		podman.ComposeUserRetry(ctx, true, append([]string{"-f", "/home/" + ctx + "/docker-compose.yml"}, args[2:]...)...)
+		flags, services := bgServices(args[2:])
+		if services = podman.StartStopped(ctx, services); len(services) == 0 {
+			return 0
+		}
+		podman.ComposeUserRetry(ctx, true, append(append([]string{"-f", "/home/" + ctx + "/docker-compose.yml"}, flags...), services...)...)
 	case "reload":
 		ctx, ws := cli.Arg(args, 1), cli.Arg(args, 2)
 		podman.ReloadWebserver(ctx, ws, args[3:]...)
@@ -75,4 +80,16 @@ func bgRun(args []string) int {
 		podman.EnsureRunning(cli.Arg(args, 1), cli.Arg(args, 2), cli.Arg(args, 3), 0)
 	}
 	return 0
+}
+
+// bgServices splits "up -d --no-deps nginx varnish" into the part for podman-compose and the services
+func bgServices(args []string) (flags, services []string) {
+	for i, a := range args {
+		if i == 0 || strings.HasPrefix(a, "-") {
+			flags = append(flags, a)
+		} else {
+			services = append(services, a)
+		}
+	}
+	return flags, services
 }

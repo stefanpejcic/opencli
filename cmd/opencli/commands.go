@@ -33,6 +33,7 @@ package main
 import (
 	_ "opencli/internal/commands/admin"
 	_ "opencli/internal/commands/brokercmd"
+	_ "opencli/internal/commands/clamav"
 	_ "opencli/internal/commands/crowdsec"
 	_ "opencli/internal/commands/docker"
 	_ "opencli/internal/commands/domaincmd"

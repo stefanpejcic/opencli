@@ -4,7 +4,7 @@
 // Usage: opencli imunify [status|start|stop|install|update|uninstall|hook]
 // Author: Stefan Pejcic
 // Created: 04.08.2025
-// Last Modified: 20.11.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -53,6 +53,7 @@ func install() {
 		fmt.Println("ABORTING: ImunifyAV does NOT support your CPU architecture, only supports: AMD/x86")
 		cli.Exit(1)
 	}
+	setSchedule := needsSchedule(sh.Has("imunify360-agent"), conf.Read("/etc/sysconfig/imunify360/imunify360.config"))
 	fmt.Println("Creating directories...")
 	os.MkdirAll("/etc/sysconfig/imunify360/", 0o755)
 
@@ -126,7 +127,7 @@ pattern_to_watch = ^/home/[^/]+/docker-data/volumes/[^/]+_html_data/_data(/.*)?$
 		sh.C("chown", "-h", "_imunify:root", layers+"/90-local.config").Run()
 	}
 
-	configureLimits()
+	configureLimits(setSchedule)
 	fmt.Println("Allowing users to initiate a scan..")
 	sh.C("imunify360-agent", "config", "update", `{"PERMISSIONS": {"allow_malware_scan": true}}`).Run()
 	av("config", "update", `{"PERMISSIONS": {"allow_malware_scan": true}}`)
@@ -149,7 +150,7 @@ pattern_to_watch = ^/home/[^/]+/docker-data/volumes/[^/]+_html_data/_data(/.*)?$
 	}
 
 	// add it to openadmin > services > status
-	addService()
+	addService(servicesJS)
 
 	moduleOn := enablePanelModule()
 	recreated := mountSocket()
@@ -166,13 +167,19 @@ pattern_to_watch = ^/home/[^/]+/docker-data/volumes/[^/]+_html_data/_data(/.*)?$
 	fmt.Println("Install completed!")
 }
 
-func addService() {
+func addService(servicesJS string) {
 	newService := `    {
         "name": "ImunifyAV",
         "type": "system",
         "real_name": "imunify-antivirus"
     }`
 	lines := conf.Lines(servicesJS)
+	// install can run again on the same server
+	for _, l := range lines {
+		if strings.Contains(l, `"imunify-antivirus"`) {
+			return
+		}
+	}
 	if len(lines) == 0 || !strings.Contains(lines[len(lines)-1], "]") {
 		if !conf.Exists(servicesJS) {
 			fmt.Fprintf(os.Stderr, "tail: cannot open '%s' for reading: No such file or directory\n", servicesJS)

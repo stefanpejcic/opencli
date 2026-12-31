@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/reseller/reseller.go
-// Description: Reseller limit files, allowed plans and logo helpers.
+// Description: Reseller limit files and allowed plans.
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 20.11.2026
@@ -34,17 +34,17 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
-	"opencli/internal/sh"
 )
+
+// Dir has the limits file of each reseller, a var for tests
+var Dir = "/etc/openpanel/openadmin/resellers"
 
 // Paths used by the reseller helpers
 const (
-	Dir      = "/etc/openpanel/openadmin/resellers"
 	Template = "/etc/openpanel/openadmin/config/reseller_template.json"
 	PlansDir = "/etc/openpanel/openadmin/reseller_plans"
 )
@@ -62,6 +62,9 @@ func LimitsFile(reseller string) string {
 	}
 	return file
 }
+
+// NotifySettings is where the reseller's contact email and notification choices are, OpenAdmin writes it
+func NotifySettings(name string) string { return Dir + "/" + name + ".notifications.ini" }
 
 // Load reads a json object file keeping key order
 func Load(file string) (*ojson.Object, error) {
@@ -232,45 +235,4 @@ func OwnPlans(file string) string {
 		}
 	}
 	return ojson.Compact(out)
-}
-
-var logoURL = rx.New(`^https?://[A-Za-z0-9._~:/?#@!&()*+,;=%\[-]+$`)
-
-// LogoURLValid only allows plain http(s) urls since they end up in every owned account's .env
-func LogoURLValid(url string) bool {
-	if url == "" {
-		return true
-	}
-	return len(url) <= 2048 && logoURL.MatchString(url)
-}
-
-const setLogo = `
-        f="$1"; v="$2"
-        [[ -f "$f" ]] || exit 1
-        t=$(mktemp "$f.XXXXXX") || exit 1
-        if { grep -v "^RESELLER_LOGO_URL=" "$f"; printf "RESELLER_LOGO_URL=\"%s\"\n" "$v"; } > "$t" && cat "$t" > "$f"; then
-            rm -f "$t"; exit 0
-        fi
-        rm -f "$t"; exit 1
-    `
-
-// EnvSetLogo writes RESELLER_LOGO_URL into an account's .env as the account's own uid, so a planted symlink can't reach root files
-func EnvSetLogo(envFile, url string) bool {
-	st, err := os.Stat(dirOf(envFile))
-	if err != nil {
-		return false
-	}
-	s := st.Sys().(*syscall.Stat_t)
-	if s.Uid < 1000 {
-		return false
-	}
-	return sh.C("setpriv", "--reuid="+strconv.Itoa(int(s.Uid)), "--regid="+strconv.Itoa(int(s.Gid)), "--clear-groups", "--",
-		"bash", "-c", setLogo, "_", envFile, url).OK()
-}
-
-func dirOf(p string) string {
-	if i := strings.LastIndexByte(p, '/'); i > 0 {
-		return p[:i]
-	}
-	return "."
 }

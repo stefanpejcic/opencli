@@ -66,3 +66,31 @@ func TestNewAccountPortsAreAboveEveryone(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestMovedAccountDatabasePort(t *testing.T) {
+	const off, on = "MYSQL_PORT=\"127.0.0.1:41001:3306\"\n", "MYSQL_PORT=\"41001:3306\"\n"
+	const hidden, shown = "MYSQL_PUBLISH=\"\"\n", "MYSQL_PUBLISH=\"${MYSQL_PORT}\"\n"
+	pg := strings.NewReplacer("MYSQL", "POSTGRES", "3306", "5432", "41001", "41002").Replace
+	for name, c := range map[string]struct{ template, env, want string }{
+		"same version, off":       {"ports: \"${MYSQL_PUBLISH:-}\"", off + hidden, off + hidden},
+		"same version, on":        {"ports: \"${MYSQL_PUBLISH:-}\"", on + shown, on + shown},
+		"back from an old server": {"ports: \"${MYSQL_PUBLISH:-}\"", off + shown, off + hidden},
+		"to an old server":        {"- \"${MYSQL_PORT}\"", off + hidden, off + shown},
+		"account made before":     {"ports: \"${MYSQL_PUBLISH:-}\"", off, off},
+	} {
+		d := t.TempDir()
+		os.MkdirAll(d+"/ana", 0o755)
+		os.WriteFile(d+"/ana/.env", []byte(c.env+pg(c.env)), 0o644)
+		os.WriteFile(d+"/template", []byte(c.template+pg(c.template)), 0o644)
+		os.WriteFile(d+"/ss", []byte("#!/bin/bash\n"), 0o755)
+		cmd := exec.Command("bash", "-s")
+		cmd.Stdin = strings.NewReader("CONTEXT='ana'\n" + strings.Replace(trPorts, "/run/lock/", d+"/", 1))
+		cmd.Env = append(os.Environ(), "TR_HOME="+d, "TR_RUN="+d, "TR_TEMPLATE="+d+"/template", "PATH="+d+":"+os.Getenv("PATH"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v %s", name, err, out)
+		}
+		if b, _ := os.ReadFile(d + "/ana/.env"); string(b) != c.want+pg(c.want) {
+			t.Errorf("%s: %q, want %q", name, b, c.want+pg(c.want))
+		}
+	}
+}

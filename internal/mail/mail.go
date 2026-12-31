@@ -196,6 +196,7 @@ func WantsNotification(username, key string) bool {
 
 // SendUser emails a panel user when the notifications module is on and the user opted in to key
 func SendUser(username, subject, body, key string, extra ...string) bool {
+	tellReseller(username, subject, body, key, extra)
 	v, ok := conf.Raw(conf.Panel, "enabled_modules")
 	if !ok || !regexp.MustCompile(`[",]notifications[",]`).MatchString(v) {
 		return false

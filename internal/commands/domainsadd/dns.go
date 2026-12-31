@@ -419,7 +419,13 @@ func (d *dnsJob) create(domain string) {
 	tpl := conf.Read("/etc/openpanel/bind9/zone_template.txt")
 	tpl = strings.TrimRight(tpl, "\n")
 
-	ns1, ns2, ns3 := dnsConfigValue("ns1"), dnsConfigValue("ns2"), dnsConfigValue("ns3")
+	owner := ownerOf(domain)
+	ns1, ns2, ns3, ns4th := dnsConfigValue("ns1"), dnsConfigValue("ns2"), dnsConfigValue("ns3"), dnsConfigValue("ns4")
+	own := userNS(owner)
+	if own != nil {
+		n := ns4(own)
+		ns1, ns2, ns3, ns4th = n[0], n[1], n[2], n[3]
+	}
 	rp := dnsConfigValue("email")
 	if i := strings.Index(rp, ","); i >= 0 {
 		rp = rp[:i]
@@ -436,7 +442,6 @@ func (d *dnsJob) create(domain string) {
 	rp = strings.ReplaceAll(rp, "@", ".")
 	ts := time.Now().Format("20060102")
 
-	owner := ownerOf(domain)
 	var ip string
 	if owner != "" {
 		jf := conf.UsersDir + "/" + owner + "/ip.json"
@@ -460,10 +465,13 @@ func (d *dnsJob) create(domain string) {
 	}
 	pairs := []string{"{domain}", domain, "{ns1}", ns1, "{ns2}", ns2}
 	if ns3 != "" {
-		pairs = append(pairs, "{ns3}", ns3, "{ns4}", dnsConfigValue("ns4"))
+		pairs = append(pairs, "{ns3}", ns3, "{ns4}", ns4th)
 	}
 	pairs = append(pairs, "{rpemail}", rp, "{server_ip}", ip, "YYYYMMDD", ts)
 	content := strings.TrimRight(replaceAll(tpl, pairs...), "\n")
+	if own != nil {
+		content = strings.TrimRight(zoneNS(content, domain, own), "\n")
+	}
 	os.MkdirAll(dnsZones, 0o755)
 	os.WriteFile(dnsZones+domain+".zone", []byte(content+"\n"), 0o666&^0o022)
 

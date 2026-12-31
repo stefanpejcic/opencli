@@ -40,6 +40,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/ojson"
 	"opencli/internal/rx"
@@ -331,7 +332,7 @@ func infoContainers(s *sec) {
 		// just the published host ports, e.g. "25,110,143"
 		pl := uniqNumSorted(hostPortRe.FindAllString(ports, -1))
 		s.p("  %s %s %s\n", padR(name, 24), padR(status, 26), or(pl, "-"))
-		if !strings.HasPrefix(status, "Up") {
+		if !strings.HasPrefix(status, "Up") && !(name == clamav.Container && clamav.Resting()) {
 			s.err("System container " + name + " is not running (" + status + ").")
 		} else if strings.Contains(status, "unhealthy") {
 			s.warn("System container " + name + " is unhealthy.")

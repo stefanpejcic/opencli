@@ -36,10 +36,13 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/mail"
+	"opencli/internal/notify"
 	"opencli/internal/ojson"
 	"opencli/internal/reseller"
 	"opencli/internal/sh"
@@ -78,6 +81,7 @@ func calcResellersStorage(args []string) int {
 			// usage from before the last account was deleted would keep the reseller over the limit
 			if file := reseller.Dir + "/" + rs + ".json"; conf.IsFile(file) {
 				calcSave(file, 0)
+				calcLimits(rs, 0, 0, 0, 0)
 			}
 			continue
 		}
@@ -106,6 +110,12 @@ func calcResellersStorage(args []string) int {
 		if loadErr == nil && obj != nil {
 			loadErr = calcSave(file, totalUsed)
 		}
+		if loadErr == nil && obj != nil {
+			maxDisk, _ := strconv.ParseInt(ojson.Text(hard), 10, 64)
+			v, _ := obj.Get("max_accounts")
+			maxAccounts, _ := strconv.ParseInt(ojson.Text(v), 10, 64)
+			calcLimits(rs, totalUsed, maxDisk, int64(len(strings.Fields(users))), maxAccounts)
+		}
 		if loadErr != nil {
 			fmt.Fprintf(os.Stderr, "Error: could not save usage in %s: %s\n", file, loadErr)
 		}
@@ -115,6 +125,63 @@ func calcResellersStorage(args []string) int {
 		fmt.Println("------------------------------------------------")
 	}
 	return 0
+}
+
+// a limit is close from this percent on
+const calcNear = 90
+
+// limitAlert is what to tell a reseller about one of their limits, an empty title when there's room, near and full are both titles it can have
+func limitAlert(what string, used, max int64) (title string, near, full string) {
+	near, full = "You're close to your "+what+" limit", "You've reached your "+what+" limit"
+	switch {
+	case max <= 0 || used*100 < max*calcNear:
+		return "", near, full
+	case used >= max:
+		return full, near, full
+	}
+	return near, near, full
+}
+
+// a limit that stays reached is reported again after this long
+const calcRepeat = 7 * 24 * time.Hour
+
+// calcLimits tells the reseller about their own disk and account limit
+func calcLimits(name string, disk, maxDisk, accounts, maxAccounts int64) {
+	gb := func(blocks int64) string { return fmt.Sprintf("%.2f GB", float64(blocks)/1024/1024) }
+	told := map[string]int64{}
+	json.Unmarshal([]byte(conf.Read(notify.ResellerLimits(name))), &told)
+	now, before := time.Now().Unix(), len(told)
+	changed := false
+	for _, l := range []struct {
+		what, usage string
+		used, max   int64
+	}{
+		{"disk", "Your accounts use " + gb(disk) + " of the " + gb(maxDisk) + " you can use.", disk, maxDisk},
+		{"account", fmt.Sprintf("You have %d of the %d accounts you can create.", accounts, maxAccounts), accounts, maxAccounts},
+	} {
+		title, near, full := limitAlert(l.what, l.used, l.max)
+		for _, t := range []string{near, full} {
+			if t != title && told[t] > 0 {
+				notify.ResolveReseller(name, t)
+				delete(told, t)
+			}
+		}
+		if title == "" || now-told[title] < int64(calcRepeat.Seconds()) {
+			continue
+		}
+		severity, text := "info", l.usage
+		if title == full {
+			severity = "warning"
+			text += " New accounts can't be created until you free some up or your hosting provider raises the limit."
+		}
+		if mail.NotifyReseller(name, "limits", severity, title, text, "", func(string) bool { return false }) {
+			told[title], changed = now, true
+		}
+	}
+	if changed || len(told) != before {
+		b, _ := json.Marshal(told)
+		os.WriteFile(notify.ResellerLimits(name), append(b, '\n'), 0o640)
+	}
 }
 
 func calcSave(file string, used int64) error {

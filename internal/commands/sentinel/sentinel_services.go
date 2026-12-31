@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/podman"
@@ -248,6 +249,8 @@ func (r *run) openpanelRecreate() {
 	for _, svc := range []string{"clamav", "phpmyadmin"} {
 		if sh.C("podman", "inspect", "--format", "{{.State.Running}}", svc).NoErr().Str() == "true" {
 			running = append(running, svc)
+		} else if svc == clamav.Container && clamav.Resting() {
+			continue
 		}
 		tmo(30, "podman", "rm", "-f", svc).Quiet().Run()
 	}

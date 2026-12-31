@@ -248,6 +248,17 @@ func CtxIsRunning(ctx, container string) bool {
 	return Ctx(ctx, "inspect", "-f", "{{.State.Running}}", container).NoErr().Str() == "true"
 }
 
+// StartStopped starts the services whose container exists and returns the rest, podman-compose 1.3.0 crashes on up of a stopped varnish
+func StartStopped(ctx string, services []string) []string {
+	var left []string
+	for _, s := range services {
+		if !Ctx(ctx, "start", s).Timeout(60*time.Second).Quiet().OK() || !CtxIsRunning(ctx, s) {
+			left = append(left, s)
+		}
+	}
+	return left
+}
+
 const listenCheck = `awk '$4 == "0A"' /proc/net/tcp /proc/net/tcp6 2>/dev/null | grep -q . || awk '$4 == "00010000" && $8 ~ /^\/run\/php\//' /proc/net/unix 2>/dev/null | grep -q .`
 
 // CtxIsListening also wants a listening tcp socket or a php-fpm unix socket inside the container

@@ -952,6 +952,11 @@ func (r *restoreJob) restoreDatabase() {
 		r.log("Owner set to reseller '" + r.resellerName + "'.")
 	}
 
+	// the archive's .env has the branding of whoever owned the account on the old server
+	if !reseller.SyncAccount(r.username) {
+		r.warn("Could not set the owner's branding in the account's .env.")
+	}
+
 	// mcp tokens / passkeys: the table definitions in the archive are ignored, rows only go into tables this server has
 	for _, t := range []string{"mcp_tokens", "user_passkeys"} {
 		rows := r.work + "/db/" + t + ".rows.sql"

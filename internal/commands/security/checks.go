@@ -42,6 +42,7 @@ import (
 	"sync"
 	"time"
 
+	clamavpkg "opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -559,6 +560,10 @@ func clamav() Layer {
 	status := strings.TrimSpace(sh.C("podman", "inspect", "-f", "{{.State.Status}}", "clamav").Timeout(quick).NoErr().Str())
 	l.Facts["module"] = conf.ModuleEnabled("malware_scan")
 	switch {
+	case status != "running" && clamavOnDemand():
+		l.Facts["container"] = "stopped"
+		l.Facts["on_demand"] = true
+		l.State = stOn
 	case status == "":
 		l.State = stMissing
 	case status != "running":
@@ -566,11 +571,15 @@ func clamav() Layer {
 		l.State = stOff
 	default:
 		l.Facts["container"] = status
+		l.Facts["on_demand"] = clamavpkg.OnDemand()
 		l.MemoryMB = containerMemMB("clamav")
 		l.State = stOn
 	}
 	return l
 }
+
+// clamavOnDemand is true when a scan would start it
+func clamavOnDemand() bool { return clamavpkg.OnDemand() && clamavpkg.Available() == nil }
 
 func autoRepair() Layer {
 	l := Layer{ID: "auto_repair", Facts: map[string]any{}}

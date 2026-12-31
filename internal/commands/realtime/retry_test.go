@@ -32,6 +32,7 @@ package realtime
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -122,5 +123,44 @@ func TestRetryDropGone(t *testing.T) {
 	r.dropGone()
 	if r.size() != 1 || r.items[there] == nil {
 		t.Fatalf("got %d items, want only the file that is still there", r.size())
+	}
+}
+
+// slowScanner is a scanner that is still starting
+type slowScanner struct{ wait chan struct{} }
+
+func (slowScanner) name() string { return "slow" }
+func (slowScanner) ready() error { return nil }
+func (s slowScanner) scan(t []target, _ extSet) ([]hit, int, error) {
+	<-s.wait
+	return []hit{{t[0].path, "Test"}}, len(t), nil
+}
+
+func TestStopDuringSlowStartKeepsFiles(t *testing.T) {
+	file := t.TempDir() + "/pending.json"
+	vol := "/home/c/docker-data/volumes/c_html_data/_data"
+	now := time.Now()
+	p := newPending(2 * time.Second)
+	p.add(vol+"/s/a.php", false, now)
+	batch := p.due(now.Add(3 * time.Second))
+	s := slowScanner{make(chan struct{})}
+	sig := make(chan os.Signal, 1)
+	sig <- syscall.SIGTERM
+	_, _, stopped, err := scanUnlessStopped(s, batch, extSet{}, sig)
+	if !stopped || err != nil {
+		t.Fatalf("stopped %v, err %v", stopped, err)
+	}
+	p.putBack(batch, now)
+	p.save(file)
+	q := newPending(2 * time.Second)
+	q.load(file, now)
+	if got := q.due(now.Add(time.Hour)); len(got) != 1 || got[0].path != vol+"/s/a.php" {
+		t.Fatalf("lost after the restart: %v", got)
+	}
+
+	close(s.wait)
+	hits, n, stopped, err := scanUnlessStopped(s, batch, extSet{}, sig)
+	if stopped || err != nil || n != 1 || len(hits) != 1 {
+		t.Errorf("a finished scan has to give its result: %v %d %v %v", hits, n, stopped, err)
 	}
 }

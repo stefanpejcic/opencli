@@ -42,8 +42,11 @@ import (
 	"time"
 
 	"opencli/internal/conf"
+	"opencli/internal/db"
+	"opencli/internal/dnszone"
 	"opencli/internal/extdata"
 	"opencli/internal/ojson"
+	"opencli/internal/reseller"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -52,6 +55,22 @@ import (
 func ownerOf(domain string) string {
 	out, _ := sh.Opencli("domains-whoowns", domain).Out()
 	return awkSecondField(out, "Owner of '"+domain+"': ")
+}
+
+// userNS are ns1-ns4 of the reseller who owns the account, nil when it uses the server's
+func userNS(user string) []string {
+	if user == "" {
+		return nil
+	}
+	owner := db.Plain("SELECT IFNULL(owner,'') FROM users WHERE username='"+db.Escape(user)+"' LIMIT 1;", "-s", "-N").NoErr().Str()
+	return reseller.Nameservers(owner)
+}
+
+// ns4 fills the list up to four for the zone template
+func ns4(ns []string) [4]string {
+	var out [4]string
+	copy(out[:], ns)
+	return out
 }
 
 // awkSecondField is the second field of every line, sep is a regex, trailing newlines trimmed
@@ -313,4 +332,9 @@ func writeLines(path string, lines []string) {
 		s += "\n"
 	}
 	conf.WriteFileKeep(path, s, false)
+}
+
+// zoneNS puts all of the reseller's nameservers in a new zone, the template may have only two NS lines. Written with @ like the template, the panel's DNS editor leaves those out
+func zoneNS(zone, domain string, own []string) string {
+	return strings.ReplaceAll(dnszone.SetNS(zone, domain, own), "\n"+strings.ToLower(domain)+". IN NS ", "\n@ IN NS      ")
 }

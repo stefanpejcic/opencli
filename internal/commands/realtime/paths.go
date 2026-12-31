@@ -222,6 +222,13 @@ func (p *pending) due(now time.Time) []target {
 	return out
 }
 
+// putBack returns a batch whose scan didn't finish, it's scanned again after the restart
+func (p *pending) putBack(batch []target, now time.Time) {
+	for _, t := range batch {
+		p.add(t.path, t.dir, now)
+	}
+}
+
 type savedItem struct {
 	Path  string `json:"path"`
 	First int64  `json:"first"`

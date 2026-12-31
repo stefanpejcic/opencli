@@ -322,6 +322,8 @@ func transfer(args []string) int {
 		return 1
 	}
 	t.restoreFTP()
+	// .env came with this server's reseller settings, older versions there don't know the command
+	t.ssh("opencli admin sync-account " + t.username + " >/dev/null 2>&1").Run()
 	t.ssh("systemctl daemon-reload").Run()
 	t.ssh("opencli user-quota --update " + t.username + " >/dev/null 2>&1").Run()
 	t.ssh("mkdir -p /var/log/caddy/stats/ /var/log/caddy/domlogs/ /var/log/caddy/coraza_waf/ /etc/openpanel/caddy/domains/ /etc/bind/zones/ /etc/openpanel/caddy/ssl/certs/ /etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/ /etc/openpanel/caddy/ssl/custom/ /etc/openpanel/openpanel/core/users/").Run()
@@ -666,6 +668,12 @@ func (t *transferJob) remoteNameservers() {
 		cli.Exit(1)
 	}
 	ns := func(k string) string { return t.ssh("grep '^" + k + "=' '" + cfg + "' | cut -d'=' -f2").Str() }
+	// the account's reseller can have their own there
+	if own := strings.Fields(t.ssh("opencli admin nameservers " + t.username + " 2>/dev/null").Str()); len(own) >= 2 && !slices.ContainsFunc(own, func(n string) bool { return !strings.Contains(n, ".") }) {
+		t.nameservers = own
+		fmt.Println("[INFO] Remote NS of the account's reseller: " + strings.Join(own, " "))
+		return
+	}
 	ns1, ns2, ns3, ns4 := ns("ns1"), ns("ns2"), ns("ns3"), ns("ns4")
 	if ns1 == "" || ns2 == "" {
 		fmt.Println("[ERROR] ns1 and ns2 are not set on remote serverm - Live transfer will not forward DNS!")

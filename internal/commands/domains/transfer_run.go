@@ -4,7 +4,7 @@
 // Usage: go test ./...
 // Author: Stefan Pejcic
 // Created: 27.12.2026
-// Last Modified: 27.12.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -498,6 +498,9 @@ func (r *xferRun) prepareContainers() error {
 	}
 	// up can recreate a running container, that would interrupt the other websites of the account
 	up = slices.DeleteFunc(up, func(s string) bool { return xferUp(to.ctx, s) })
+	if len(up) > 0 {
+		up = podman.StartStopped(to.ctx, up)
+	}
 	if len(up) > 0 && !xferComposeUp(to, up...) {
 		return fmt.Errorf("%s of %s did not start", strings.Join(up, ", "), to.name)
 	}

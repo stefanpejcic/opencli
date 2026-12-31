@@ -386,6 +386,11 @@ func (j *addJob) createZoneFile(t addTask) {
 		tpl = "/etc/openpanel/bind9/zone_template_ipv6.txt"
 		t.log("Creating zone with AAAA records: " + addZoneDir + j.domain + ".zone")
 	}
+	own := userNS(j.user)
+	if own != nil {
+		n := ns4(own)
+		j.ns1, j.ns2, j.ns3, j.ns4 = n[0], n[1], n[2], n[3]
+	}
 	ns1, ns2, rp := j.ns1, j.ns2, j.rpemail
 	if ns1 == "" {
 		ns1 = "ns1.openpanel.org"
@@ -406,6 +411,9 @@ func (j *addJob) createZoneFile(t addTask) {
 	}
 	pairs = append(pairs, "{rpemail}", rp, "{server_ip}", j.ip, "YYYYMMDD", ts)
 	s = replaceAll(s, pairs...)
+	if own != nil {
+		s = zoneNS(s, j.domain, own)
+	}
 	os.WriteFile(addZoneDir+j.domain+".zone", []byte(strings.TrimRight(s, "\n")+"\n"), 0o666&^0o022)
 }
 

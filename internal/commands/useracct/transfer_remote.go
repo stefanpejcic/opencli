@@ -253,6 +253,14 @@ while read -r var port; do
     echo "$port $new"
 done < <(list "$env")
 [ -n "$first" ] && sed -i -E "${first#;};s/@([0-9]+)@/\1/" "$env"
+# OpenPanel before 2.1.4 turns remote access on and off with the _PORT value alone, there the port has to be published all the time like for its other accounts
+for db in MYSQL POSTGRES; do
+    if ! grep -qs "${db}_PUBLISH" "${TR_TEMPLATE:-/etc/openpanel/docker/compose/2.0/docker-compose.yml}"; then
+        sed -i "s/^${db}_PUBLISH=.*/${db}_PUBLISH=\"\${${db}_PORT}\"/" "$env"
+    elif grep -qE "^${db}_PORT=\"?127\.0\.0\.1:" "$env"; then
+        sed -i "s/^${db}_PUBLISH=.*/${db}_PUBLISH=\"\"/" "$env"
+    fi
+done
 rm -f "$prev"
 `
 

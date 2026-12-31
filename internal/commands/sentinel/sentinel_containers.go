@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 24.12.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -49,6 +49,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/dnsguard"
@@ -66,6 +67,7 @@ type restartResults struct {
 	counts [][2]string // label, count
 	names  [][2]string // label, name
 	events []string    // label\tname\toom\tresult
+	noList []string    // labels podman gave no list for
 }
 
 func (rr *restartResults) count(label string, n int) {
@@ -100,6 +102,7 @@ type restartState struct {
 	userLines            []string
 	rootNames            string
 	events               string
+	noList               []string
 	elapsed              int
 }
 
@@ -138,23 +141,49 @@ func ensureRunningAt(sock, container, dir, service string, timeout int) bool {
 	return isRunningAt(sock, container)
 }
 
+type container struct{ id, name, state string }
+
+// containerList is one podman ps -a of an account, nil when podman didn't answer and then nothing may be stopped
+type containerList []container
+
+func listContainers(sock string) containerList {
+	out, err := atSock(sock, "ps", "-a", "--format", "{{.ID}}|{{.State}}|{{.Names}}").Timeout(20 * time.Second).NoErr().Out()
+	if err != nil {
+		return nil
+	}
+	list := containerList{}
+	for _, l := range strings.Split(out, "\n") {
+		if f := strings.SplitN(strings.TrimSpace(l), "|", 3); len(f) == 3 && f[0] != "" {
+			list = append(list, container{f[0], f[2], f[1]})
+		}
+	}
+	return list
+}
+
+func (l containerList) running(name string) bool {
+	return slices.ContainsFunc(l, func(c container) bool { return c.name == name && c.state == "running" })
+}
+
 // starts/recovers containers for root or a user's podman socket, podman start is tried first, falling back to restart
-func (r *run) startContainersForSocket(sock, label string, rr *restartResults, skip string) {
+func (r *run) startContainersForSocket(sock, label string, rr *restartResults, skip string, list containerList) {
 	skip = " " + skip + " "
 	if st, err := os.Stat(sock); err != nil || st.Mode()&os.ModeSocket == 0 {
 		r.printf("no socket at %s for %s, skipping\n", sock, label)
 		rr.count(label, 0)
 		return
 	}
-	var dead []string
-	for _, l := range strings.Split(atSock(sock, "ps", "-a", "--format", "{{.ID}} {{.State}}").Timeout(20*time.Second).NoErr().Str(), "\n") {
-		f := fields(l)
-		st := ""
-		if len(f) > 1 {
-			st = f[1]
-		}
-		if len(f) > 0 && st != "running" {
-			dead = append(dead, f[0]+"|"+st)
+	if list == nil {
+		r.printf("%s %s: could not list the containers, skipping\n", cWarn, label)
+		rr.count(label, 0)
+		rr.mu.Lock()
+		rr.noList = append(rr.noList, label)
+		rr.mu.Unlock()
+		return
+	}
+	var dead []container
+	for _, c := range list {
+		if c.state != "running" {
+			dead = append(dead, c)
 		}
 	}
 	if len(dead) == 0 {
@@ -163,8 +192,12 @@ func (r *run) startContainersForSocket(sock, label string, rr *restartResults, s
 		return
 	}
 	count := 0
-	for _, entry := range dead {
-		id, state, _ := strings.Cut(entry, "|")
+	for _, c := range dead {
+		id, state := c.id, c.state
+		// containers sentinel stops on purpose, startConditionalContainersForUser handles those
+		if c.name != "" && strings.Contains(skip, " "+c.name+" ") {
+			continue
+		}
 		info := text1(atSock(sock, "inspect", id, "--format", "{{.Name}}|{{.State.OOMKilled}}|{{.HostConfig.RestartPolicy.Name}}").Timeout(10 * time.Second).NoErr().Str())
 		name, rest, _ := strings.Cut(info, "|")
 		oom, policy, _ := strings.Cut(rest, "|")
@@ -176,12 +209,12 @@ func (r *run) startContainersForSocket(sock, label string, rr *restartResults, s
 			r.printf("root: %s is turned off (restart policy no), skipping\n", name)
 			continue
 		}
-		// the old half of a php-fpm replacement takes the websites back when it's started, the next docker-update cleans it up
-		if replacedPHP(name) && atSock(sock, "container", "exists", strings.TrimSuffix(name, "-old")).Timeout(10*time.Second).Quiet().Run() == nil {
+		if label == "root" && name == clamav.Container && clamav.Resting() {
+			r.println("root: clamav is stopped until a scan needs it, skipping")
 			continue
 		}
-		// containers sentinel stops on purpose, startConditionalContainersForUser handles those
-		if strings.Contains(skip, " "+name+" ") {
+		// the old half of a php-fpm replacement takes the websites back when it's started, the next docker-update cleans it up
+		if replacedPHP(name) && atSock(sock, "container", "exists", strings.TrimSuffix(name, "-old")).Timeout(10*time.Second).Quiet().Run() == nil {
 			continue
 		}
 		r.printf("%s: starting %s (was: %s)\n", label, name, state)
@@ -320,7 +353,7 @@ func planConditionalContainers(u string) (needed, unneeded []string) {
 }
 
 // php-fpm containers of <user> that aren't the default version and that no domain or active cron job points at
-func unusedPHPContainers(u, sock string) []string {
+func unusedPHPContainers(u string, list containerList) []string {
 	home := "/home/" + u
 	env := conf.Read(home + "/.env")
 	def := regexp.MustCompile(`(?m)^DEFAULT_PHP_VERSION=["']?([0-9.]+)`).FindStringSubmatch(env)
@@ -331,8 +364,8 @@ func unusedPHPContainers(u, sock string) []string {
 	}
 	crons := conf.Read(home + "/crons.ini")
 	var out []string
-	for _, name := range strings.Split(atSock(sock, "ps", "-a", "--format", "{{.Names}}").Timeout(20*time.Second).NoErr().Str(), "\n") {
-		name = strings.TrimSpace(name)
+	for _, c := range list {
+		name := c.name
 		ver := strings.TrimPrefix(name, "php-fpm-")
 		if ver == name || ver == def[1] || replacedPHP(name) {
 			continue
@@ -397,21 +430,21 @@ func phpBusy(sock, name string) string {
 func pgrepF(pattern string) bool { return sh.C("pgrep", "-f", pattern).Quiet().Run() == nil }
 
 // starts containers a feature needs but that podman never saw "die" and stops the ones nothing uses anymore
-func (r *run) startConditionalContainersForUser(u, sock string, rr *restartResults, needed, unneeded []string) {
+func (r *run) startConditionalContainersForUser(u, sock string, rr *restartResults, needed, unneeded []string, list containerList) {
 	home := "/home/" + u
-	// central opencli docker-backup in progress, it starts docker-proxy before its one-off backup container exists
-	centralBackup := pgrepF(`/usr/local/opencli/docker/[b]ackup\.sh|opencli[^ ]*( broker --exec)? docker-backu[p]`)
-
 	for _, svc := range unneeded {
-		if !isRunningAt(sock, svc) {
+		if !list.running(svc) {
 			continue
 		}
-		if centralBackup && (svc == "docker-proxy" || svc == "backup") {
+		// central opencli docker-backup in progress, it starts docker-proxy before its one-off backup container exists
+		if (svc == "docker-proxy" || svc == "backup") && pgrepF(`/usr/local/opencli/docker/[b]ackup\.sh|opencli[^ ]*( broker --exec)? docker-backu[p]`) {
 			continue
 		}
-		// docker-backup starts docker-proxy itself and runs backup as a one-off container, don't pull it out from under that
-		if svc == "docker-proxy" && atSock(sock, "ps", "--filter", "name=backup", "--format", "{{.Names}}").Timeout(10*time.Second).NoErr().Str() != "" {
-			continue
+		// docker-backup runs backup as a one-off container that needs docker-proxy, asked now since one may have started after the list
+		if svc == "docker-proxy" {
+			if out, err := atSock(sock, "ps", "--filter", "name=backup", "--format", "{{.Names}}").Timeout(10 * time.Second).NoErr().Out(); err != nil || out != "" {
+				continue
+			}
 		}
 		if strings.HasPrefix(svc, "php-fpm-") {
 			if why := phpBusy(sock, svc); why != "" {
@@ -429,7 +462,8 @@ func (r *run) startConditionalContainersForUser(u, sock string, rr *restartResul
 	}
 	count := 0
 	for _, svc := range needed {
-		if isRunningAt(sock, svc) {
+		// the sweep may have started it after the list was made
+		if list.running(svc) || isRunningAt(sock, svc) {
 			continue
 		}
 		r.printf("%s: starting required container %s\n", u, svc)
@@ -456,11 +490,18 @@ func (r *run) startContainersForUser(u string, rr *restartResults) {
 		return
 	}
 	needed, unneeded := planConditionalContainers(u)
-	unneeded = append(unneeded, unusedPHPContainers(u, sock)...)
+	list := listContainers(sock)
+	unneeded = append(unneeded, unusedPHPContainers(u, list)...)
 	// also stops one the user started again
 	unneeded = append(unneeded, domainlock.Stopped(u)...)
-	r.startContainersForSocket(sock, u, rr, strings.Join(unneeded, " "))
-	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded)
+	var idle []string
+	if list != nil {
+		// already stopped here if they had to be, a busy one that stops later stays off too
+		idle = r.stopIdleWeb(u, sock)
+		unneeded = slices.DeleteFunc(unneeded, func(s string) bool { return slices.Contains(idle, s) })
+	}
+	r.startContainersForSocket(sock, u, rr, strings.Join(append(idle, unneeded...), " "), list)
+	r.startConditionalContainersForUser(u, sock, rr, needed, unneeded, list)
 }
 
 // on boot waits while IO pressure or load is high, 10s at most since the starts themselves keep the load up
@@ -535,7 +576,7 @@ func (r *run) restartDeadUserContainers(mode string, beforeUsers func()) restart
 	if r.stopFTPIfUnneeded() {
 		rootSkip = "openadmin_ftp"
 	}
-	r.startContainersForSocket("/run/podman/podman.sock", "root", rr, rootSkip)
+	r.startContainersForSocket("/run/podman/podman.sock", "root", rr, rootSkip, listContainers("/run/podman/podman.sock"))
 	if beforeUsers != nil {
 		beforeUsers()
 	}
@@ -667,6 +708,7 @@ func (r *run) restartDeadUserContainers(mode string, beforeUsers func()) restart
 		}
 	}
 	st.events = strings.Join(rr.events, "\n")
+	st.noList = rr.noList
 	st.elapsed = int(time.Since(start).Seconds())
 	return st
 }
@@ -1181,6 +1223,11 @@ func (r *run) checkUserContainers() {
 	touch(lockFileForUserContainers)
 
 	st := r.restartDeadUserContainers("", nil)
+	if st.rootCount == 0 && st.userTotal == 0 && len(st.noList) > 0 {
+		r.warn++
+		r.printf("%s Containers not checked for: %s.\n", cWarn, strings.Join(st.noList, ", "))
+		return
+	}
 	if st.rootCount == 0 && st.userTotal == 0 {
 		r.pass++
 		r.printf("%s No dead user containers found (checked in %ds).\n", cOK, st.elapsed)

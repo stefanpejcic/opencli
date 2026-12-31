@@ -86,7 +86,12 @@ Commands:
   list                                          List all current admin users.
   new <user> <pass> [--reseller|--super] [--plan=<name>] Add a new user, optionally as a reseller (on a reseller plan) or super admin.
   password <user> <pass>                        Reset the password for the specified admin user.
-  update <user> --plan=<name> --allowed_plans=[] --max_accounts=<int> --max_disk_blocks=1000000 --logo_url=<url> Assign a reseller plan, limits, and branding for reseller.
+  update <user> --plan=<name> --allowed_plans=[] --max_accounts=<int> --max_disk_blocks=1000000 Assign a reseller plan and limits.
+  update <user> --brand_name=<name> --logo_url=<url> --logo_dark_url=<url> --favicon_url=<url> --support_url=<url> Branding for the accounts a reseller owns.
+  update <user> --ns1=<host> --ns2=<host> [--ns3=<host>] [--ns4=<host>] Nameservers for the domains of a reseller's accounts.
+  update <user> --theme=<folder>                OpenPanel theme for a reseller's accounts, default for the built-in one.
+  sync-account <username|--reseller=<name>>     Save the owner's branding, nameservers and theme in the account again.
+  nameservers <username>                        Nameservers set by the account's reseller, nothing when it uses the server's.
   rename <old> <new>                            Change the admin username.
   suspend <user>                                Suspend admin user and the accounts a reseller owns.
   unsuspend <user>                              Unsuspend admin user and the accounts suspended along with it.
@@ -110,6 +115,7 @@ Examples:
   opencli admin new stefan SuperStrong1 --reseller
   opencli admin new stefan SuperStrong1 --reseller --plan=reseller_basic
   opencli admin update stefan --plan=reseller_pro
+  opencli admin update stefan --ns1=ns1.example.com --ns2=ns2.example.com
   opencli admin new stefan SuperStrong1 --super
   opencli admin password stefan SuperStrong2
   opencli admin rename stefan pejcic
@@ -533,6 +539,12 @@ func admin(args []string) int {
 		if !updateReseller(args[1:]) {
 			return 1
 		}
+	case "sync-account":
+		if !syncAccount(a(1)) {
+			return 1
+		}
+	case "nameservers":
+		accountNameservers(a(1))
 	case "suspend", "unsuspend":
 		if !manageUser(a(0), a(1)) {
 			return 1

@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +46,9 @@ import (
 	"opencli/internal/cluster"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
 	"opencli/internal/ojson"
+	"opencli/internal/pubip"
 	"opencli/internal/reseller"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -213,10 +216,91 @@ func planVal(o *ojson.Object, k string) string {
 	return ojson.Text(v)
 }
 
+// settingFlag splits --ns1=value and the like
+func settingFlag(arg string) (reseller.Setting, string, bool) {
+	k, v, ok := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+	if ok && strings.HasPrefix(arg, "--") {
+		for _, s := range reseller.Settings {
+			if s.Key == k {
+				return s, v, true
+			}
+		}
+	}
+	return reseller.Setting{}, "", false
+}
+
+// a var for tests
+var digA = func(host string) string {
+	return sh.C("dig", "+short", "+time=3", "+tries=1", "@8.8.8.8", host, "A").NoErr().Str()
+}
+
+// nsElsewhere returns the nameservers that don't resolve to any of ips, with what they resolve to
+func nsElsewhere(hosts, ips []string) (bad [][2]string) {
+	for _, h := range hosts {
+		got := strings.Fields(digA(h))
+		if !slices.ContainsFunc(got, func(ip string) bool { return slices.Contains(ips, ip) }) {
+			bad = append(bad, [2]string{h, strings.Join(got, " ")})
+		}
+	}
+	return bad
+}
+
+// syncOwned writes settingsOf's branding, nameservers and theme into every account owned by owner
+func syncOwned(owner, settingsOf string) {
+	db.Require()
+	syncContexts(db.Cmd("SELECT server FROM users WHERE owner='"+db.Escape(owner)+"';", "-N", "-B").NoErr().Str(), settingsOf)
+}
+
+func syncContexts(ctxs, settingsOf string) {
+	for _, c := range strings.Split(ctxs, "\n") {
+		if env := "/home/" + c + "/.env"; c != "" && isFile(env) && !reseller.SyncEnv(env, settingsOf) {
+			fmt.Fprintln(os.Stderr, "Warning: could not save the reseller's settings in "+env)
+		}
+	}
+}
+
+// syncAccount is for after an owner was changed outside of opencli
+func syncAccount(arg string) bool {
+	if name, ok := strings.CutPrefix(arg, "--reseller="); ok && name != "" {
+		syncOwned(name, name)
+		return true
+	}
+	if arg == "" {
+		fmt.Println("Usage: opencli admin sync-account <username | --reseller=<name>>")
+		return false
+	}
+	db.Require()
+	if !reseller.SyncAccount(arg) {
+		fmt.Printf("Error: could not save the settings of the owner of '%s'.\n", arg)
+		return false
+	}
+	return true
+}
+
+// accountNameservers prints the ones the account's reseller set, nothing when it's the server's
+func accountNameservers(username string) {
+	db.Require()
+	owner := db.Cmd("SELECT IFNULL(owner,'') FROM users WHERE username='"+db.Escape(username)+"' LIMIT 1;", "-N", "-B").NoErr().Str()
+	for _, n := range reseller.Nameservers(owner) {
+		fmt.Println(n)
+	}
+}
+
 func updateReseller(args []string) bool {
-	username, allowed, maxAcc, maxDisk, logo, plan := "", "", "", "", "", ""
-	logoSet := false
+	username, allowed, maxAcc, maxDisk, plan := "", "", "", "", ""
+	set := map[string]string{}
+	nsSet := false
 	for _, a := range args {
+		if s, v, ok := settingFlag(a); ok {
+			v, err := s.Normalize(v)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "Error: "+err.Error())
+				return false
+			}
+			set[s.Key] = v
+			nsSet = nsSet || strings.HasPrefix(s.Key, "ns")
+			continue
+		}
 		switch {
 		case strings.HasPrefix(a, "--plan="):
 			plan = a[strings.Index(a, "=")+1:]
@@ -226,17 +310,11 @@ func updateReseller(args []string) bool {
 			maxAcc = a[strings.Index(a, "=")+1:]
 		case strings.HasPrefix(a, "--max_disk_blocks="):
 			maxDisk = a[strings.Index(a, "=")+1:]
-		case strings.HasPrefix(a, "--logo_url="):
-			logo, logoSet = a[strings.Index(a, "=")+1:], true
 		default:
 			if username == "" {
 				username = a
 			}
 		}
-	}
-	if logoSet && !reseller.LogoURLValid(logo) {
-		fmt.Fprintln(os.Stderr, "Error: Invalid --logo_url, use a plain http:// or https:// URL without quotes, spaces, $, ` or \\.")
-		return false
 	}
 	if username == "" || !strings.Contains(sq("SELECT 1 FROM user WHERE username='"+esc(username)+"' AND role='reseller';"), "1") {
 		fmt.Fprintf(os.Stderr, "Error: Reseller '%s' does not exist.\n", username)
@@ -350,27 +428,27 @@ func updateReseller(args []string) bool {
 	if plan != "" {
 		o.Set("reseller_plan", plan)
 	}
-	if logoSet {
-		o.Set("logo_url", logo)
+	for k, v := range set {
+		o.Set(k, v)
+	}
+	// a zone needs two, and one alone would mix with the server's
+	if nsSet && (o.Str("ns1") == "" || o.Str("ns2") == "") && o.Str("ns1")+o.Str("ns2")+o.Str("ns3")+o.Str("ns4") != "" {
+		fmt.Fprintln(os.Stderr, "Error: Set both ns1 and ns2, or leave all nameservers empty to use the server's.")
+		return false
 	}
 	os.WriteFile(file+".tmp", []byte(ojson.Pretty(o)+"\n"), 0o644)
 	os.Rename(file+".tmp", file)
 	unlock()
 	fmt.Printf("Reseller %s updated successfully.\n", username)
-	if logoSet {
-		// pushes RESELLER_LOGO_URL into each owned user's .env since their containers can't reach the resellers dir directly
-		db.Require()
-		ctxs := db.Cmd("SELECT server FROM users WHERE owner='"+db.Escape(username)+"';", "-N", "-B").NoErr().Str()
-		for _, c := range strings.Split(ctxs, "\n") {
-			if c == "" {
-				continue
-			}
-			env := "/home/" + c + "/.env"
-			if !isFile(env) {
-				continue
-			}
-			if !reseller.EnvSetLogo(env, logo) {
-				fmt.Fprintln(os.Stderr, "Warning: could not set the logo URL in "+env)
+	if len(set) > 0 {
+		syncOwned(username, username)
+	}
+	if hosts := reseller.Nameservers(username); nsSet && len(hosts) > 0 {
+		for _, b := range nsElsewhere(hosts, append(strings.Fields(sh.Str("hostname", "-I")), pubip.Get())) {
+			if b[1] == "" {
+				fmt.Printf("Warning: nameserver %s doesn't resolve yet, add its A record and glue record at the domain registrar.\n", b[0])
+			} else {
+				fmt.Printf("Warning: nameserver %s resolves to %s, not to this server.\n", b[0], b[1])
 			}
 		}
 	}
@@ -408,6 +486,10 @@ func rename(oldName, newName string) bool {
 		os.Rename("/etc/openpanel/features/"+oldName, "/etc/openpanel/features/"+newName)
 		os.Rename(featuresDir+oldName, featuresDir+newName)
 		os.Rename(reseller.Dir+"/"+oldName+".json", reseller.Dir+"/"+newName+".json")
+		os.Rename(reseller.NotifySettings(oldName), reseller.NotifySettings(newName))
+		os.Rename(notify.ResellerLog(oldName), notify.ResellerLog(newName))
+		os.Rename(notify.ResellerLimits(oldName), notify.ResellerLimits(newName))
+		os.Remove(notify.ResellerLog(oldName) + ".lock")
 		db.Require()
 		db.Cmd("UPDATE users SET owner='" + db.Escape(newName) + "' WHERE owner='" + db.Escape(oldName) + "';").Quiet().Run()
 		sentinel("reseller_rename", "Reseller renamed", "Reseller account '"+oldName+"' has been renamed to '"+newName+"'.")
@@ -558,10 +640,12 @@ func handleOwned(username, withUsers string) bool {
 		return true
 	}
 	if withUsers != "--with-users" {
+		ctxs := db.Cmd("SELECT server FROM users WHERE owner='"+owner+"';", "-N", "-B").NoErr().Str()
 		if db.Cmd("UPDATE users SET owner=NULL WHERE owner='"+owner+"';").Run() != nil {
 			fmt.Println(red + "Error" + reset + ": Could not move the accounts owned by '" + username + "' to admin.")
 			return false
 		}
+		syncContexts(ctxs, "")
 		fmt.Println("Accounts owned by '" + username + "' now belong to admin: " + strings.ReplaceAll(users+"\n", "\n", " "))
 		return true
 	}
@@ -600,6 +684,10 @@ func deleteUser(username, withUsers string) bool {
 		return false
 	}
 	os.Remove(reseller.Dir + "/" + username + ".json")
+	os.Remove(reseller.NotifySettings(username))
+	os.Remove(notify.ResellerLog(username))
+	os.Remove(notify.ResellerLog(username) + ".lock")
+	os.Remove(notify.ResellerLimits(username))
 	// todo: also delete plans assigned only to this user
 	if nameRe.MatchString(username) {
 		os.RemoveAll("/etc/openpanel/features/" + username)

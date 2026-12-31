@@ -41,6 +41,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/cli"
 	"opencli/internal/color"
 	"opencli/internal/conf"
@@ -396,6 +397,10 @@ func sentinel(args []string) int {
 		dockerPSRefresh()
 		r.checkServices()
 		done()
+		// its own timer does this, here for one that was started by hand or before this version
+		if clamav.StopIdle() {
+			r.printf("%s ClamAV stopped, nothing is being scanned.\n", cOK)
+		}
 	} else {
 		r.skipForUpdate("Services not checked")
 	}

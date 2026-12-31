@@ -260,6 +260,7 @@ var panelSvcSpecs = []spec{
 	{pos: []kind{lit("doveconf"), lit("quota_mail_size", "plugin/quota_max_mail_size")}},
 	{pos: []kind{lit("webmail-token"), rx.New(`^wmt_[A-Za-z0-9_-]{16,64}$`).MatchString, email}},
 	{pos: []kind{lit("golub-sso"), email}},
+	{pos: []kind{lit("clamav-ready")}},
 	{pos: []kind{lit("clamav-scan")}},
 	{pos: []kind{lit("clamav-kill"), num}},
 	{pos: []kind{lit("git-dir"), username}},

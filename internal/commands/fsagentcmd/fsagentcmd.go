@@ -4,7 +4,7 @@
 // Usage: opencli fs-agent <username>
 // Author: Stefan Pejcic
 // Created: 21.12.2026
-// Last Modified: 21.12.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -43,7 +43,6 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/fsagent"
-	"opencli/internal/rx"
 )
 
 func init() {
@@ -56,8 +55,6 @@ func init() {
 	})
 }
 
-var userRE = rx.New(`^[a-z0-9_][a-z0-9_.-]{0,63}$`)
-
 func run(args []string) int {
 	if len(args) == 1 && args[0] == "--system" {
 		return runSystem()
@@ -65,7 +62,7 @@ func run(args []string) int {
 	if len(args) == 2 && args[0] == "--ping" {
 		return ping(args[1])
 	}
-	if len(args) != 1 || !userRE.MatchString(args[0]) {
+	if len(args) != 1 || !fsagent.ValidUser(args[0]) {
 		fmt.Fprintln(os.Stderr, "Usage: opencli fs-agent <username>")
 		return 1
 	}
@@ -82,28 +79,7 @@ func run(args []string) int {
 		logger.Println("fs-agent: parent is gone")
 		return 1
 	}
-	home := "/home/" + args[0]
-	// tests point it elsewhere, the namespace is what limits the agent anyway
-	if h := os.Getenv("OPENCLI_FSAGENT_HOME"); h != "" {
-		home = h
-	}
-	a, err := fsagent.New(home)
-	if err != nil {
-		logger.Println("fs-agent:", err)
-		return 1
-	}
-	a.Logf = logger.Printf
-	l, err := fsagent.Listener()
-	if err != nil {
-		logger.Println("fs-agent:", err)
-		return 1
-	}
-	// quits after 10 minutes without the panel, the socket starts it again
-	if err := a.Serve(l, 10*time.Minute); err != nil {
-		logger.Println("fs-agent:", err)
-		return 1
-	}
-	return 0
+	return fsagent.RunAccount(args[0])
 }
 
 // runSystem is openpanel-fsagent-system.service, root on the panel's write dirs outside homes

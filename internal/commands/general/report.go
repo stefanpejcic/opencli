@@ -42,6 +42,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/clamav"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/rx"
@@ -210,7 +211,7 @@ func reportQuick(s *reportSection) {
 		if len(f) > 1 {
 			state = f[1]
 		}
-		if state != "running" {
+		if state != "running" && !(f[0] == clamav.Container && clamav.Resting()) {
 			out = append(out, "[!] container "+f[0]+" is "+state)
 		}
 	}

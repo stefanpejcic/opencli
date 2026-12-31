@@ -60,7 +60,7 @@ func TestPanelCallsAllowed(t *testing.T) {
 		{"panel-svc", "caddy-reload"}, {"panel-svc", "containers", "-a"}, {"panel-svc", "running", "clamav"},
 		{"panel-svc", "dns-check", "example.com"}, {"panel-svc", "dns-reload", "example.com"}, {"panel-svc", "mail-dkim", "example.com"},
 		{"panel-svc", "mail-master", "ensure"}, {"panel-svc", "doveconf", "quota_mail_size"}, {"panel-svc", "golub-sso", "info@example.com"},
-		{"panel-svc", "webmail-token", "wmt_abcdefghijklmnopqrstuvwxyz012345", "info@example.com"}, {"panel-svc", "clamav-scan"}, {"panel-svc", "clamav-kill", "123"},
+		{"panel-svc", "webmail-token", "wmt_abcdefghijklmnopqrstuvwxyz012345", "info@example.com"}, {"panel-svc", "clamav-ready"}, {"panel-svc", "clamav-scan"}, {"panel-svc", "clamav-kill", "123"},
 	}
 	for _, a := range ok {
 		if err := Check(a); err != nil {

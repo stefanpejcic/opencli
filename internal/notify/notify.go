@@ -49,11 +49,19 @@ import (
 
 // Log is the notifications file, lines that aren't json (before 2.0.12) are left untouched
 const (
-	Log  = "/var/log/openpanel/admin/notifications.log"
-	lock = Log + ".lock"
+	Log = "/var/log/openpanel/admin/notifications.log"
 	// unread entries older than this stop deduping, so a long-ignored alert gets reported again
 	repeatAfter = 86400 * time.Second
 )
+
+// ResellerDir has a notifications file for each reseller, same format as Log
+var ResellerDir = "/var/log/openpanel/admin/resellers"
+
+// ResellerLog is the reseller's own notifications
+func ResellerLog(name string) string { return ResellerDir + "/" + name + ".log" }
+
+// ResellerLimits remembers which of their limits a reseller was told about, they can delete the notification
+func ResellerLimits(name string) string { return ResellerDir + "/" + name + ".limits" }
 
 const stamp = "2006-01-02 15:04:05"
 
@@ -64,8 +72,10 @@ func initLog() {
 	}
 }
 
-func withLock(fn func()) {
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_WRONLY, 0o644)
+func withLock(fn func()) { lockLog(Log, fn) }
+
+func lockLog(log string, fn func()) {
+	f, err := os.OpenFile(log+".lock", os.O_CREATE|os.O_WRONLY, 0o644)
 	if err == nil {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
 		defer func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }()
@@ -78,9 +88,11 @@ type line struct {
 	obj *ojson.Object
 }
 
-func read() []line {
+func read() []line { return readLog(Log) }
+
+func readLog(log string) []line {
 	var out []line
-	for _, l := range conf.Lines(Log) {
+	for _, l := range conf.Lines(log) {
 		o, err := ojson.ParseObject(l)
 		if err != nil {
 			o = nil
@@ -91,7 +103,9 @@ func read() []line {
 }
 
 // write keeps the inode and permissions like cat tmp > log
-func write(lines []line) {
+func write(lines []line) { writeLog(Log, lines) }
+
+func writeLog(log string, lines []line) {
 	var b strings.Builder
 	for _, l := range lines {
 		if l.obj != nil {
@@ -101,7 +115,7 @@ func write(lines []line) {
 		}
 		b.WriteByte('\n')
 	}
-	conf.WriteInPlace(Log, b.String())
+	conf.WriteInPlace(log, b.String())
 }
 
 func since() string { return time.Now().Add(-repeatAfter).Format(stamp) }
@@ -686,5 +700,61 @@ func DeleteTitle(title string) {
 			keep = append(keep, l)
 		}
 		write(keep)
+	})
+}
+
+// AddReseller writes to a reseller's own notifications, one with the same title since then that same accepts is only bumped
+func AddReseller(name, category, severity, title, message, account string, since time.Time, same func(old string) bool) bool {
+	log := ResellerLog(name)
+	if _, err := os.Stat(log); err != nil {
+		os.WriteFile(log, nil, 0o640)
+	}
+	now, from := time.Now().Format(stamp), since.Format(stamp)
+	rnd := make([]byte, 3)
+	rand.Read(rnd)
+	added := true
+	lockLog(log, func() {
+		lines := readLog(log)
+		for _, l := range lines {
+			if o := l.obj; o != nil && o.Str("title") == title && o.Str("time") >= from && o.Str("resolved_at") == "" && same(o.Str("message")) {
+				bump(o)
+				o.Set("last_seen", now)
+				added = false
+			}
+		}
+		if added {
+			o := ojson.New().Set("id", fmt.Sprintf("%d%s", time.Now().Unix(), hex.EncodeToString(rnd))).Set("time", now).Set("last_seen", now).
+				Set("count", json.Number("1")).Set("status", "unread").Set("severity", severity).Set("category", category).Set("source", "reseller").
+				Set("title", title).Set("message", message)
+			if account != "" {
+				o.Set("details", ojson.New().Set("account", account))
+			}
+			lines = append(lines, line{obj: o})
+		}
+		writeLog(log, lines[max(0, len(lines)-resellerMax):])
+	})
+	return added
+}
+
+// older notifications of a reseller are dropped
+const resellerMax = 1000
+
+// ResolveReseller marks a reseller's notifications with this title resolved, so the problem is news again when it comes back
+func ResolveReseller(name, title string) {
+	log := ResellerLog(name)
+	if !strings.Contains(conf.Read(log), title) {
+		return
+	}
+	lockLog(log, func() {
+		lines, changed := readLog(log), false
+		for _, l := range lines {
+			if l.obj != nil && l.obj.Str("title") == title && l.obj.Str("resolved_at") == "" {
+				l.obj.Set("status", "read").Set("resolved_at", time.Now().Format(stamp))
+				changed = true
+			}
+		}
+		if changed {
+			writeLog(log, lines)
+		}
 	})
 }

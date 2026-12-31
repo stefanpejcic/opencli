@@ -604,6 +604,15 @@ func daemon() int {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 
+	// ready before the first upload, loading the signatures takes a while
+	go func() {
+		if s, err := pickScanner(c.scanner); err == nil && s.name() == "clamav" {
+			if err := holdClamav(); err != nil {
+				fmt.Println("ERROR: " + err.Error())
+			}
+		}
+	}()
+
 	var cur scanner
 	var picked time.Time
 	lastSave, lastFlush := time.Time{}, time.Now()
@@ -643,13 +652,21 @@ func daemon() int {
 			if cur, err = pickScanner(c.scanner); err != nil {
 				cur = nil
 			}
+			if cur == nil || cur.name() != "clamav" {
+				dropClamav()
+			}
 			picked = time.Now()
 		}
 		var hits []hit
 		n := 0
 		if cur != nil {
 			st.Scanner = cur.name()
-			hits, n, err = cur.scan(batch, c.ext)
+			var stopped bool
+			if hits, n, stopped, err = scanUnlessStopped(cur, batch, c.ext, sig); stopped {
+				p.putBack(batch, time.Now())
+				stop()
+				return 0
+			}
 		}
 		if err != nil {
 			st.LastError = stamp() + " " + err.Error()
@@ -700,6 +717,26 @@ func daemon() int {
 		}
 		st.save()
 		lastSave = time.Now()
+	}
+}
+
+// scanUnlessStopped returns early when the service is stopped, starting ClamAV or a big scan can take longer than systemd waits
+func scanUnlessStopped(s scanner, batch []target, ext extSet, sig <-chan os.Signal) (hits []hit, n int, stopped bool, err error) {
+	type result struct {
+		hits []hit
+		n    int
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		h, n, err := s.scan(batch, ext)
+		done <- result{h, n, err}
+	}()
+	select {
+	case r := <-done:
+		return r.hits, r.n, false, r.err
+	case <-sig:
+		return nil, 0, true, nil
 	}
 }
 

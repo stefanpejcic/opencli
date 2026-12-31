@@ -4,7 +4,7 @@
 // Usage: opencli panel-svc <action> [args]
 // Author: Stefan Pejcic
 // Created: 21.12.2026
-// Last Modified: 29.12.2026
+// Last Modified: 31.12.2026
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -48,6 +48,7 @@ import (
 
 	"opencli/internal/broker"
 	"opencli/internal/caddy"
+	"opencli/internal/clamav"
 	"opencli/internal/cli"
 	"opencli/internal/commands/email"
 	"opencli/internal/dnssec"
@@ -123,6 +124,11 @@ func run(args []string) int {
 		}
 		return podman(nil, a...)
 	case "running":
+		// it starts with the scan, being stopped is no reason to refuse one
+		if args[1] == clamav.Container && clamav.OnDemand() {
+			fmt.Println(clamav.Available() == nil)
+			return 0
+		}
 		return podman(nil, "container", "inspect", "-f", "{{.State.Running}}", args[1])
 	case "dns-check":
 		return podman(os.Stdin, "exec", "-i", "openpanel_dns", "sh", "-c", checkZone, "sh", args[1])
@@ -169,7 +175,22 @@ func run(args []string) int {
 		}
 		fmt.Println(token)
 		return 0
+	case "clamav-ready":
+		// starts ClamAV and prints what it's waiting for, one word a line, so the panel can show it before the scan
+		release, err := clamav.Acquire(func(s string) { fmt.Println(s) })
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		release()
+		return 0
 	case "clamav-scan":
+		release, err := clamav.Acquire(nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		defer release()
 		// the first line is clamdscan's pid in the container, the panel kills that one when a scan is cancelled
 		return podman(os.Stdin, "exec", "-i", "clamav", "sh", "-c", `echo "$$"; exec clamdscan --fdpass --no-summary --file-list=/dev/stdin`)
 	case "clamav-kill":
