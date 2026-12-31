@@ -119,14 +119,19 @@ DirectoryNotEmpty=`+iavSpool+`/new
 [Install]
 WantedBy=multi-user.target
 `, 0o644)
+	// many short scans in a row hit systemd's default limit of 5 starts in 10 seconds, that stopped the path unit for good;
+	// the pause collects the events of the next 2 seconds into one run
 	writeFile("/etc/systemd/system/"+iavUnit+".service", `[Unit]
 Description=Pass ImunifyAV scan events to OpenPanel Sentinel
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/opencli imunify notify
+ExecStartPost=/bin/sleep 2
 `, 0o644)
 	sh.C("systemctl", "daemon-reload").Run()
+	sh.C("systemctl", "reset-failed", iavUnit+".path", iavUnit+".service").NoErr().Run()
 	sh.C("systemctl", "enable", "--now", iavUnit+".path").Run()
 
 	// finished already carries the malicious files, so malware found would only duplicate it
