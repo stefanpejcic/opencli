@@ -385,14 +385,9 @@ func (s *scanCtx) run() {
 			continue
 		}
 
-		domainID := s.scanDomainID(domainName)
-		if !scanNumeric.MatchString(domainID) && strings.HasPrefix(domainName, "www.") {
-			// https://github.com/stefanpejcic/OpenPanel/issues/1124
-			baseDomain := strings.TrimPrefix(domainName, "www.")
-			domainID = s.scanDomainID(baseDomain)
-			if scanNumeric.MatchString(domainID) {
-				fmt.Println("  Domain " + domainName + " not added, but " + baseDomain + " is - linking site to " + baseDomain)
-			}
+		domainID, linked := siteDomainID(domainName, s.scanDomainID)
+		if linked != domainName {
+			fmt.Println("  Domain " + domainName + " not added, but " + linked + " is - linking site to " + linked)
 		}
 		if !scanNumeric.MatchString(domainID) {
 			fmt.Println("  WARNING: ID not detected for domain " + domainName + " - make sure that domain is added for user - Skipping")
@@ -446,4 +441,15 @@ func (s *scanCtx) run() {
 	for _, f := range scanFind(s.base, "config.inc.php", true, func(p string) bool { return strings.HasSuffix(p, "_ojsapp/config.inc.php") }) {
 		s.scanOther("OJS", strings.TrimSuffix(scanInside(f), "/config.inc.php"), "latest", "ojs")
 	}
+}
+
+// siteDomainID is the id of the domain a site belongs to and that domain, a www. site falls back to the name without www, https://github.com/stefanpejcic/OpenPanel/issues/1124
+func siteDomainID(name string, lookup func(string) string) (string, string) {
+	id := lookup(name)
+	if base, www := strings.CutPrefix(name, "www."); www && !scanNumeric.MatchString(id) {
+		if baseID := lookup(base); scanNumeric.MatchString(baseID) {
+			return baseID, base
+		}
+	}
+	return id, name
 }
