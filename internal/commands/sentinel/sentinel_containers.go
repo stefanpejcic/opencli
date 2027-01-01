@@ -4,7 +4,7 @@
 // Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
-// Last Modified: 31.12.2026
+// Last Modified: 01.01.2027
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -915,16 +915,21 @@ func detectRebootCause() string {
 		return ""
 	}
 	bootISO := bt.Format("2006-01-02T15:04:05")
+	return rebootCause(bt, rebootMarkerLines(bootISO), lastLogBeforeBoot(bootISO))
+}
+
+// rebootCause takes the boot time, the marker lines from before it and the time of the last log line before it
+func rebootCause(bt time.Time, markers []string, last string) string {
 	// only what happened after the previous boot started
 	var buf []string
-	for _, l := range rebootMarkerLines(bootISO) {
+	var prevBoot time.Time
+	for _, l := range markers {
 		if kernelStartRe.MatchString(l) {
-			buf = nil
+			buf, prevBoot = nil, logTime(l)
 			continue
 		}
 		buf = append(buf, l)
 	}
-	last := lastLogBeforeBoot(bootISO)
 	hit := func(re string) string {
 		rx := regexp.MustCompile(re)
 		h := ""
@@ -952,12 +957,14 @@ func detectRebootCause() string {
 		}
 		return a
 	}
-	withWho := func(pre string) string {
-		if who != "" {
-			return pre + ", " + who
-		}
-		return pre
+	clean := hit("System is (rebooting|powering down)|will (reboot|power off)|Stopped target")
+	down := logTime(last)
+	if h := hit("will reboot"); h != "" {
+		down = logTime(h) // logged at the request, "System is rebooting" can come much later
+	} else if clean != "" {
+		down = logTime(clean)
 	}
+	admin := findAdminReboot(adminActivityDir, prevBoot, down, bt)
 	var cause string
 	if hit("Power key pressed|Power button") != "" {
 		cause = "Cause: the power button was pressed (ACPI power key) from outside the server, usually the hosting provider's panel or the host node in the data center, nothing on this server shut it down."
@@ -965,12 +972,29 @@ func detectRebootCause() string {
 		cause = "Cause: automatic reboot by unattended-upgrades after installing updates."
 	} else if h := hit("Kernel panic"); h != "" {
 		cause = "Cause: kernel panic, the server crashed: " + after(h)
-	} else if h := hit("Out of memory: Killed|LOCKUP"); h != "" && hit("System is (rebooting|powering down)|Stopped target") == "" {
+	} else if h := hit("Out of memory: Killed|LOCKUP"); h != "" && clean == "" && !admin.found {
 		cause = "Cause: the server froze (out of memory or CPU lockup) and was reset, last kernel message: " + after(h)
-	} else if hit(`System is rebooting|will reboot|COMMAND=.*(reboot|init 6)`) != "" {
-		cause = "Cause: restarted from inside the server (reboot command or " + withWho("OpenAdmin") + ")."
+	} else if admin.found && clean == "" {
+		cause = "Cause: restarted from " + admin.by() + ", without a clean shutdown (hard reboot)."
+	} else if h := hit(`System is rebooting|will reboot|COMMAND=.*(reboot|init 6)`); admin.found && (h != "" || hit("System is powering down|will power off") == "") {
+		cause = "Cause: restarted from " + admin.by() + "."
+	} else if h != "" {
+		how, cmd := "with the reboot command or by another program on the server", ""
+		if who != "" {
+			cmd = " (" + who + ")"
+			how = "with a command on the server" + cmd
+		}
+		if admin.known {
+			cause = "Cause: restarted " + how + ", not from Server reboot in OpenAdmin."
+		} else {
+			cause = "Cause: restarted from inside the server" + cmd + ". The OpenAdmin activity log doesn't show whether it was done from OpenAdmin."
+		}
 	} else if hit(`System is powering down|will power off|COMMAND=.*(shutdown|poweroff|halt|init 0)`) != "" {
-		cause = "Cause: powered off from inside the server (" + withWho("shutdown/poweroff command") + ")."
+		cmd := "shutdown/poweroff command"
+		if who != "" {
+			cmd += ", " + who
+		}
+		cause = "Cause: powered off from inside the server (" + cmd + ")."
 	} else if hit("Stopped target multi-user") != "" {
 		cause = "Cause: the server was shut down cleanly, the logs don't say who started it."
 	} else if last != "" {
