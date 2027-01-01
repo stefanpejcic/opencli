@@ -30,21 +30,34 @@ func dest(t *testing.T, env, identity string) Destination {
 
 func TestParse(t *testing.T) {
 	// the template alone has settings but no destination
-	if _, err := Parse("SSH_PORT=22\nAWS_ENDPOINT=s3.amazonaws.com\n# WEBDAV_URL=https://x\n"); !errors.Is(err, ErrNoDestination) {
+	if _, err := Parse("SSH_PORT=22\nAWS_ENDPOINT=s3.amazonaws.com\n# AWS_S3_BUCKET_NAME=x\n"); !errors.Is(err, ErrNoDestination) {
 		t.Fatalf("template: %v", err)
 	}
-	s := parse(t, "SSH_HOST_NAME=\"backup.example.com\"\nBACKUP_RETENTION_DAYS=14\nBACKUP_EXCLUDE_REGEXP=\\.(log|tar\\.gz)$\nNOTIFICATION_URLS=smtp://a, ntfy://b\nDROPBOX_REFRESH_TOKEN=x\n")
+	s := parse(t, "SSH_HOST_NAME=\"backup.example.com\"\nBACKUP_RETENTION_DAYS=14\nBACKUP_EXCLUDE_REGEXP=\\.(log|tar\\.gz)$\nNOTIFICATION_URLS=smtp://a, ntfy://b\nAZURE_STORAGE_CONTAINER_NAME=x\n")
 	if s.Target != "ssh" || s.values["SSH_HOST_NAME"] != "backup.example.com" || s.KeepDays != 14 || len(s.NotifyURLs) != 2 || len(s.Ignored) != 1 {
 		t.Fatalf("%+v", s)
 	}
 	for env, want := range map[string]int{"-1": 0, "0": 1, "7": 7, "": 0} {
-		if s := parse(t, "WEBDAV_URL=https://x\nBACKUP_RETENTION_DAYS="+env); s.KeepDays != want {
+		if s := parse(t, "AWS_S3_BUCKET_NAME=x\nBACKUP_RETENTION_DAYS="+env); s.KeepDays != want {
 			t.Errorf("retention %q: %d, want %d", env, s.KeepDays, want)
 		}
 	}
 	for _, bad := range []string{"BACKUP_RETENTION_DAYS=week", "BACKUP_EXCLUDE_REGEXP=("} {
-		if _, err := Parse("WEBDAV_URL=https://x\n" + bad); err == nil {
+		if _, err := Parse("AWS_S3_BUCKET_NAME=x\n" + bad); err == nil {
 			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
+func TestUnsupported(t *testing.T) {
+	for env, want := range map[string]string{"WEBDAV_URL=https://dav.example.com": "WebDAV", "DROPBOX_REFRESH_TOKEN=x": "Dropbox"} {
+		c, notes, err := FromOld(env+"\n", "", nil)
+		if err != nil || c.Destination.Type != "" || len(notes) == 0 || !strings.Contains(notes[0], want) {
+			t.Errorf("%s: %v %v %v", want, c.Destination, notes, err)
+		}
+		// another destination in the same file is taken
+		if c, _, _ := FromOld(env+"\nAWS_S3_BUCKET_NAME=b\n", "", nil); c.Destination.Type != "s3" {
+			t.Errorf("%s next to S3: %v", want, c.Destination)
 		}
 	}
 }
@@ -58,7 +71,6 @@ func TestRepo(t *testing.T) {
 		"azure":    {"AZURE_STORAGE_CONTAINER_NAME=c\nAZURE_STORAGE_ACCOUNT_NAME=n\nAZURE_STORAGE_PRIMARY_ACCOUNT_KEY=k\nAZURE_STORAGE_ENDPOINT=https://{{ .AccountName }}.blob.core.windows.net/\nAZURE_STORAGE_ACCESS_TIER=cool", "azure:c:/backups-v2/acc-1", "azure.access-tier=Cool", ""},
 		"archive":  {"AZURE_STORAGE_CONTAINER_NAME=c\nAZURE_STORAGE_ACCOUNT_NAME=n\nAZURE_STORAGE_PRIMARY_ACCOUNT_KEY=k\nAZURE_STORAGE_ACCESS_TIER=Archive", "", "", "Archive"},
 		"azure cs": {"AZURE_STORAGE_CONTAINER_NAME=c\nAZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=n;AccountKey=a==;EndpointSuffix=core.windows.net", "azure:c:/backups-v2/acc-1", "", ""},
-		"dropbox":  {"DROPBOX_REFRESH_TOKEN=r\nDROPBOX_APP_KEY=k\nDROPBOX_APP_SECRET=s\nDROPBOX_REMOTE_PATH=/b", "rclone:dest:b/backups-v2/acc-1", "", ""},
 		"no host":  {"SSH_HOST_NAME=h\nSSH_USER=u", "", "", "SSH_HOST_PUBLIC_KEY"},
 		"no key":   {"SSH_HOST_NAME=h\nSSH_USER=u\nSSH_PASSWORD=p\nSSH_HOST_PUBLIC_KEY=ssh-ed25519 AAAA", "", "", "no SSH key"},
 	} {
@@ -73,7 +85,7 @@ func TestRepo(t *testing.T) {
 			t.Errorf("%s: %q %v %v", name, r.URL, r.Args, err)
 		}
 	}
-	if _, err := dest(t, "WEBDAV_URL=https://x", "").Repo("../other"); err == nil {
+	if _, err := dest(t, "AWS_S3_BUCKET_NAME=x", "").Repo("../other"); err == nil {
 		t.Error("a folder that leaves the destination was accepted")
 	}
 }
@@ -110,7 +122,7 @@ func tool(t *testing.T, env string) string {
 
 func resticRun(t *testing.T, r Repo, args ...string) string {
 	t.Helper()
-	c := exec.Command(tool(t, "TEST_RESTIC"), append(append([]string{"--no-cache", "-o", "rclone.program=" + tool(t, "TEST_RCLONE")}, r.Args...), args...)...)
+	c := exec.Command(tool(t, "TEST_RESTIC"), append(append([]string{"--no-cache"}, r.Args...), args...)...)
 	dir, err := secretsDir(t.TempDir(), r.Files)
 	if err != nil {
 		t.Fatal(err)

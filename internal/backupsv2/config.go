@@ -208,19 +208,17 @@ func Defaults() Config {
 
 // destKeys is every value a destination takes, anything else is refused
 var destKeys = map[string][]string{
-	"s3":      {"AWS_S3_BUCKET_NAME", "AWS_S3_PATH", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT", "AWS_ENDPOINT_PROTO", "AWS_ENDPOINT_INSECURE", "AWS_ENDPOINT_CA_CERT", "AWS_STORAGE_CLASS"},
-	"webdav":  {"WEBDAV_URL", "WEBDAV_PATH", "WEBDAV_USERNAME", "WEBDAV_PASSWORD", "WEBDAV_URL_INSECURE"},
-	"ssh":     {"SSH_HOST_NAME", "SSH_PORT", "SSH_REMOTE_PATH", "SSH_USER", "SSH_IDENTITY", "SSH_HOST_PUBLIC_KEY"},
-	"azure":   {"AZURE_STORAGE_ACCOUNT_NAME", "AZURE_STORAGE_PRIMARY_ACCOUNT_KEY", "AZURE_STORAGE_CONNECTION_STRING", "AZURE_STORAGE_CONTAINER_NAME", "AZURE_STORAGE_ENDPOINT", "AZURE_STORAGE_ACCESS_TIER"},
-	"dropbox": {"DROPBOX_REMOTE_PATH", "DROPBOX_APP_KEY", "DROPBOX_APP_SECRET", "DROPBOX_REFRESH_TOKEN"},
-	"local":   {"LOCAL_PATH"},
-	"b2":      {"B2_BUCKET", "B2_PATH", "B2_ACCOUNT_ID", "B2_ACCOUNT_KEY"},
-	"gcs":     {"GCS_BUCKET", "GCS_PATH", "GCS_CREDENTIALS"},
+	"s3":    {"AWS_S3_BUCKET_NAME", "AWS_S3_PATH", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_ENDPOINT", "AWS_ENDPOINT_PROTO", "AWS_ENDPOINT_INSECURE", "AWS_ENDPOINT_CA_CERT", "AWS_STORAGE_CLASS"},
+	"ssh":   {"SSH_HOST_NAME", "SSH_PORT", "SSH_REMOTE_PATH", "SSH_USER", "SSH_IDENTITY", "SSH_HOST_PUBLIC_KEY"},
+	"azure": {"AZURE_STORAGE_ACCOUNT_NAME", "AZURE_STORAGE_PRIMARY_ACCOUNT_KEY", "AZURE_STORAGE_CONNECTION_STRING", "AZURE_STORAGE_CONTAINER_NAME", "AZURE_STORAGE_ENDPOINT", "AZURE_STORAGE_ACCESS_TIER"},
+	"local": {"LOCAL_PATH"},
+	"b2":    {"B2_BUCKET", "B2_PATH", "B2_ACCOUNT_ID", "B2_ACCOUNT_KEY"},
+	"gcs":   {"GCS_BUCKET", "GCS_PATH", "GCS_CREDENTIALS"},
 }
 
 var secretKeys = map[string]bool{
-	"AWS_SECRET_ACCESS_KEY": true, "WEBDAV_PASSWORD": true, "SSH_IDENTITY": true,
-	"AZURE_STORAGE_PRIMARY_ACCOUNT_KEY": true, "AZURE_STORAGE_CONNECTION_STRING": true, "DROPBOX_APP_SECRET": true, "DROPBOX_REFRESH_TOKEN": true,
+	"AWS_SECRET_ACCESS_KEY": true, "SSH_IDENTITY": true,
+	"AZURE_STORAGE_PRIMARY_ACCOUNT_KEY": true, "AZURE_STORAGE_CONNECTION_STRING": true,
 	"B2_ACCOUNT_KEY": true, "GCS_CREDENTIALS": true,
 }
 
@@ -512,6 +510,9 @@ func FromOld(content, schedule string, readKey func(path string) (string, error)
 	}
 	for _, t := range s.Ignored {
 		notes = append(notes, "Only one destination is used, "+t+" was left out.")
+	}
+	if s.Unsupported != "" {
+		notes = append(notes, "The new backups don't support "+s.Unsupported+", choose another destination in OpenAdmin. The current backups work as before.")
 	}
 	c.Retention = Retention{Mode: "all"}
 	if s.KeepDays > 0 {

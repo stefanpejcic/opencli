@@ -54,7 +54,7 @@ import (
 var (
 	StateDir   = "/var/lib/openpanel/backups-v2"
 	AccountDir = func() string { return Dir + "/accounts" }
-	Image      = "docker.io/openpanel/backups:1"
+	Image      = "docker.io/restic/restic:0.20.0"
 )
 
 // restic's own exit codes
@@ -436,7 +436,7 @@ func (j *Job) containerArgs(c call, secrets string, restic []string) (args, env 
 	for _, k := range names {
 		args, env = append(args, "-e", k), append(env, k+"="+vars[k])
 	}
-	args = append(args, Image)
+	args = append(args, "--entrypoint", "", Image)
 	if l.LowPriority {
 		args = append(args, "nice", "-n", "19", "ionice", "-c", "3")
 	}
@@ -550,15 +550,9 @@ func retryReason(s string) string {
 	return strings.TrimSpace(all[len(all)-1][1])
 }
 
-var rcloneErr = regexp.MustCompile(`(?m)^rclone: .*?(?:CRITICAL|ERROR)\s*: (.+)$`)
-
 func lastLine(s, or string) string {
-	// restic only says that rclone stopped, the reason is in rclone's own line
 	if e := sshError(s); e != "" {
 		return e
-	}
-	if m := rcloneErr.FindStringSubmatch(s); m != nil {
-		return strings.TrimSpace(m[1])
 	}
 	lines := strings.Split(strings.TrimSpace(s), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {

@@ -39,7 +39,8 @@ import (
 
 // Settings is what backups-config import takes over from a backup.env, nothing else reads that file
 type Settings struct {
-	Target      string // s3, webdav, ssh, azure or dropbox
+	Target      string // s3, ssh or azure
+	Unsupported string // WebDAV or Dropbox, only the old backups can use them
 	KeepDays    int    // 0 keeps everything
 	Exclude     *regexp.Regexp
 	NotifyURLs  []string
@@ -52,8 +53,8 @@ var ErrNoDestination = errors.New("no backup destination is set")
 
 // the key that says a destination is really set up, the template ships defaults like SSH_PORT on their own
 var targets = []struct{ name, key string }{
-	{"s3", "AWS_S3_BUCKET_NAME"}, {"webdav", "WEBDAV_URL"}, {"ssh", "SSH_HOST_NAME"},
-	{"azure", "AZURE_STORAGE_CONTAINER_NAME"}, {"dropbox", "DROPBOX_REFRESH_TOKEN"},
+	{"s3", "AWS_S3_BUCKET_NAME"}, {"ssh", "SSH_HOST_NAME"},
+	{"azure", "AZURE_STORAGE_CONTAINER_NAME"},
 }
 
 func parseEnv(content string) map[string]string {
@@ -85,6 +86,12 @@ func Parse(content string) (Settings, error) {
 		default:
 			s.Ignored = append(s.Ignored, t.name)
 		}
+	}
+	switch {
+	case v["WEBDAV_URL"] != "":
+		s.Unsupported = "WebDAV"
+	case v["DROPBOX_REFRESH_TOKEN"] != "":
+		s.Unsupported = "Dropbox"
 	}
 	if d := v["BACKUP_RETENTION_DAYS"]; d != "" {
 		n, err := strconv.Atoi(d)

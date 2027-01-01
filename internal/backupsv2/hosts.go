@@ -100,12 +100,6 @@ func (d Destination) host() (string, error) {
 	switch d.Type {
 	case "ssh":
 		return v["SSH_HOST_NAME"], nil
-	case "webdav":
-		u, err := url.Parse(v["WEBDAV_URL"])
-		if err != nil {
-			return "", err
-		}
-		return u.Hostname(), nil
 	case "s3":
 		if v["AWS_ENDPOINT"] == "" {
 			return "", nil

@@ -17,10 +17,10 @@ import (
 	"opencli/internal/conf"
 )
 
-func webdav(host string) Config {
+func s3At(host string) Config {
 	c := Defaults()
 	c.Enabled = true
-	c.Destination = Destination{"webdav", map[string]string{"WEBDAV_URL": "https://" + host, "WEBDAV_USERNAME": "u", "WEBDAV_PASSWORD": "hunter22"}}
+	c.Destination = Destination{"s3", map[string]string{"AWS_S3_BUCKET_NAME": "b", "AWS_ENDPOINT": host, "AWS_ACCESS_KEY_ID": "u", "AWS_SECRET_ACCESS_KEY": "hunter22"}}
 	return c
 }
 
@@ -34,7 +34,7 @@ func TestResellerLimits(t *testing.T) {
 		}[h], nil
 	}
 	reseller := func(c Config) Config { c.reseller = "bob"; return c }
-	local := webdav("x")
+	local := s3At("x")
 	local.Destination = Destination{"local", map[string]string{"LOCAL_PATH": "/backup"}}
 	if err := local.Validate(); err != nil {
 		t.Errorf("admin local: %v", err)
@@ -48,33 +48,33 @@ func TestResellerLimits(t *testing.T) {
 			t.Errorf("local path %s was taken", p)
 		}
 	}
-	if err := reseller(webdav("good.example.com")).Validate(); err != nil {
+	if err := reseller(s3At("good.example.com")).Validate(); err != nil {
 		t.Error(err)
 	}
-	if h, _ := reseller(webdav("good.example.com")).pins(); !slices.Equal(h, []string{"good.example.com:8.8.8.8"}) {
+	if h, _ := reseller(s3At("good.example.com")).pins(); !slices.Equal(h, []string{"good.example.com:8.8.8.8"}) {
 		t.Errorf("pins %v", h)
 	}
 	for _, h := range []string{"inner.example.com", "127.0.0.1", "10.1.2.3", "192.168.1.1", "169.254.169.254", "100.64.0.1", "[::1]", "[fd00::1]", "[::ffff:10.0.0.1]", "missing.example.com", "0.0.0.0"} {
-		if reseller(webdav(h)).Validate() == nil {
+		if reseller(s3At(h)).Validate() == nil {
 			t.Errorf("reseller may use %s", h)
 		}
-		if err := webdav(h).Validate(); err != nil {
+		if err := s3At(h).Validate(); err != nil {
 			t.Errorf("admin may not use %s: %v", h, err)
 		}
 	}
-	s3 := webdav("x")
+	s3 := s3At("x")
 	s3.Destination = Destination{"s3", map[string]string{"AWS_S3_BUCKET_NAME": "b", "AWS_ACCESS_KEY_ID": "a", "AWS_SECRET_ACCESS_KEY": "s", "AWS_ENDPOINT": "10.0.0.1:9000"}}
 	if s3.Validate() != nil || reseller(s3).Validate() == nil {
 		t.Error("private S3 endpoint")
 	}
 	for name, set := range map[string]func(*Limits){"cpu": func(l *Limits) { l.CPU = "4" }, "memory": func(l *Limits) { l.Memory = "8g" }, "parallel": func(l *Limits) { l.Parallel = 9 }} {
-		c := webdav("good.example.com")
+		c := s3At("good.example.com")
 		set(&c.Limits)
 		if c.Validate() != nil || reseller(c).Validate() == nil {
 			t.Errorf("limit %s", name)
 		}
 	}
-	n := webdav("good.example.com")
+	n := s3At("good.example.com")
 	n.Notify.URLs = []string{"https://10.0.0.1/hook"}
 	if err := reseller(n).send(n.Notify.URLs[0], "a", "b"); err == nil {
 		t.Error("a reseller's notification went to a private address")
@@ -86,7 +86,7 @@ func TestEnrollNew(t *testing.T) {
 	if on, err := EnrollNew("example", ""); on || err != nil {
 		t.Errorf("nothing is set up: %v %v", on, err)
 	}
-	c := webdav("dav.example.com")
+	c := s3At("s3.example.com")
 	c.Enabled = false
 	SaveConfig(c)
 	if on, _ := EnrollNew("example", "bob"); on || LoadEnrolled("example").Enabled {
@@ -101,7 +101,7 @@ func TestEnrollNew(t *testing.T) {
 
 func TestConfigSecrets(t *testing.T) {
 	Dir = t.TempDir()
-	c := webdav("dav.example.com")
+	c := s3At("s3.example.com")
 	c.Notify.URLs = []string{"telegram://123:abc@telegram?chats=5"}
 	if err := SaveConfig(c); err != nil {
 		t.Fatal(err)
@@ -118,19 +118,19 @@ func TestConfigSecrets(t *testing.T) {
 		t.Errorf("a secret got out: %s", b)
 	}
 	back, err := DecodeConfig(b, "", saved)
-	if err != nil || back.Destination.Values["WEBDAV_PASSWORD"] != "hunter22" || back.Notify.URLs[0] != c.Notify.URLs[0] {
+	if err != nil || back.Destination.Values["AWS_SECRET_ACCESS_KEY"] != "hunter22" || back.Notify.URLs[0] != c.Notify.URLs[0] {
 		t.Errorf("%v %+v", err, back)
 	}
 	if _, err := DecodeConfig(b, "", Defaults()); err == nil {
 		t.Error("a mask with nothing saved was taken")
 	}
-	for _, bad := range []string{`{"destination":{"type":"webdav","values":{"RCLONE_CONFIG":"x"}}}`, `{"flags":["--x"]}`, `{"destination":{"type":"webdav","values":{"WEBDAV_URL":"https://a\nb"}}}`, `{"schedule":"every day"}`} {
+	for _, bad := range []string{`{"destination":{"type":"s3","values":{"SSH_USER":"x"}}}`, `{"flags":["--x"]}`, `{"destination":{"type":"s3","values":{"AWS_ENDPOINT":"a\nb"}}}`, `{"schedule":"every day"}`} {
 		if _, err := DecodeConfig([]byte(bad), "", Defaults()); err == nil {
 			t.Errorf("taken: %s", bad)
 		}
 	}
 	// the reseller's settings count only while they are on
-	r := webdav("8.8.8.8")
+	r := s3At("8.8.8.8")
 	r.reseller = "bob"
 	r.Enabled = false
 	SaveConfig(r)
@@ -175,11 +175,11 @@ func TestSchedule(t *testing.T) {
 }
 
 func TestFromOld(t *testing.T) {
-	c, notes, err := FromOld("WEBDAV_URL=\"https://dav.example.com\"\nWEBDAV_USERNAME=u\nWEBDAV_PASSWORD=p\nBACKUP_RETENTION_DAYS=\"9\"\nBACKUP_EXCLUDE_REGEXP=\"\\.log$\"\n", "0 5 * * *", nil)
-	if err != nil || c.Enabled || c.Destination.Type != "webdav" || c.Retention.Days != 9 || c.Schedule != "0 5 * * *" || c.ExcludeRegexp == "" {
+	c, notes, err := FromOld("AWS_S3_BUCKET_NAME=\"b\"\nAWS_ACCESS_KEY_ID=u\nAWS_SECRET_ACCESS_KEY=p\nBACKUP_RETENTION_DAYS=\"9\"\nBACKUP_EXCLUDE_REGEXP=\"\\.log$\"\n", "0 5 * * *", nil)
+	if err != nil || c.Enabled || c.Destination.Type != "s3" || c.Retention.Days != 9 || c.Schedule != "0 5 * * *" || c.ExcludeRegexp == "" {
 		t.Errorf("%v %v %+v", err, notes, c)
 	}
-	if c, _, _ := FromOld("WEBDAV_URL=https://dav.example.com\n", "59 23 31 2 *", nil); c.Schedule != "0 3 * * *" {
+	if c, _, _ := FromOld("AWS_S3_BUCKET_NAME=b\n", "59 23 31 2 *", nil); c.Schedule != "0 3 * * *" {
 		t.Errorf("the off schedule was taken over: %s", c.Schedule)
 	}
 }
@@ -261,7 +261,7 @@ func TestFailedDumpKeepsOldBackups(t *testing.T) {
 	calls, _ := engine(t)
 	run := func() Result {
 		*calls = nil
-		j, err := Open("acc", "backup", webdav("dav.example.com"), nil)
+		j, err := Open("acc", "backup", s3At("s3.example.com"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,7 +292,7 @@ func TestFailedDumpKeepsOldBackups(t *testing.T) {
 	if s := Snapshots("acc"); len(s) != 1 || !s[0].Incomplete {
 		t.Errorf("not marked: %+v", s)
 	}
-	j, _ := Open("acc", "prune", webdav("dav.example.com"), nil)
+	j, _ := Open("acc", "prune", s3At("s3.example.com"), nil)
 	if j.Forget() == nil {
 		t.Error("a cleanup by hand removed good backups after a failed one")
 	}
@@ -307,11 +307,11 @@ func TestFailedDumpKeepsOldBackups(t *testing.T) {
 
 func TestOneJobPerAccount(t *testing.T) {
 	engine(t)
-	j, err := Open("acc", "backup", webdav("dav.example.com"), nil)
+	j, err := Open("acc", "backup", s3At("s3.example.com"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open("acc", "restore", webdav("dav.example.com"), nil); !errors.Is(err, ErrBusy) {
+	if _, err := Open("acc", "restore", s3At("s3.example.com"), nil); !errors.Is(err, ErrBusy) {
 		t.Errorf("second job: %v", err)
 	}
 	if LoadState("acc").Busy() == nil {
@@ -354,7 +354,7 @@ func TestRestoreStaysInTheAccount(t *testing.T) {
 	s := snapshot(t, Entry{Path: "/html", Dir: true}, Entry{Path: "/html/example.com", Dir: true}, Entry{Path: "/html/example.com/index.php"}, Entry{Path: "/mysql/shop.sql", Bytes: 8},
 		Entry{Path: "/vhosts/example.com.conf", Bytes: 5}, Entry{Path: "/crons.ini", Bytes: 5}, Entry{Path: "/dns/example.com.zone", Bytes: 5})
 	open := func() *Job {
-		j, err := Open("acc", "restore", webdav("dav.example.com"), nil)
+		j, err := Open("acc", "restore", s3At("s3.example.com"), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +448,7 @@ func TestDatabaseComesBackWhenRestoreFails(t *testing.T) {
 		}
 		return good(c, svc, r, w, args...)
 	}
-	j, _ := Open("acc", "restore", webdav("dav.example.com"), nil)
+	j, _ := Open("acc", "restore", s3At("s3.example.com"), nil)
 	_, err := j.Restore(s, "database", []string{"shop"}, false)
 	j.Close("", "")
 	if err == nil || !strings.Contains(err.Error(), "put back") || !slices.Equal(in, []string{"new dump", "-- dump\n"}) {

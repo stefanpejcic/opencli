@@ -303,6 +303,9 @@ func config(args []string) (any, error) {
 		}
 		// never set up, the file only has the shipped values and those keep backups forever
 		if c.Destination.Type == "" {
+			if s, _ := v2.Parse(conf.Read(oldEnv)); s.Unsupported != "" {
+				return map[string]any{"settings": nil, "notes": notes[:1]}, nil
+			}
 			return "The old backups have no destination, nothing was imported.", nil
 		}
 		if err := v2.SaveConfig(c); err != nil {

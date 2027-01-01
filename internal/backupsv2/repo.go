@@ -1,6 +1,6 @@
 // ##############################################################################
 // Script Name: internal/backupsv2/repo.go
-// Description: Turns a backup destination into a restic repository, over rclone where restic has no support of its own.
+// Description: Turns a backup destination into a restic repository.
 // Usage: imported by command packages
 // Author: Stefan Pejcic
 // Created: 01.01.2027
@@ -30,10 +30,6 @@
 package backupsv2
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -72,12 +68,8 @@ func (s Destination) Repo(dir string) (Repo, error) {
 		return s.s3Repo(sub)
 	case "azure":
 		return s.azureRepo(sub)
-	case "webdav":
-		return s.webdavRepo(sub)
 	case "ssh":
 		return s.sshRepo(sub)
-	case "dropbox":
-		return s.dropboxRepo(sub)
 	case "local":
 		if err := s.need("LOCAL_PATH"); err != nil {
 			return Repo{}, err
@@ -213,71 +205,4 @@ func (s Destination) gcsRepo(sub string) (Repo, error) {
 	return Repo{URL: "gs:" + s.Values["GCS_BUCKET"] + ":/" + path.Join(strings.Trim(s.Values["GCS_PATH"], "/"), sub),
 		Env:   map[string]string{"GOOGLE_PROJECT_ID": k.Project, "GOOGLE_APPLICATION_CREDENTIALS": "/secrets/gcs.json"},
 		Files: map[string]string{"gcs.json": s.Values["GCS_CREDENTIALS"]}}, nil
-}
-
-// rcloneRepo defines the remote over env, so there is no rclone.conf with passwords to clean up
-func rcloneRepo(kind, dir string, opts map[string]string) Repo {
-	r := Repo{URL: "rclone:dest:" + dir, Env: map[string]string{"RCLONE_CONFIG_DEST_TYPE": kind, "RCLONE_CONFIG": "/dev/null"}}
-	for k, v := range opts {
-		if v != "" {
-			r.Env["RCLONE_CONFIG_DEST_"+strings.ToUpper(k)] = v
-		}
-	}
-	return r
-}
-
-func (s Destination) webdavRepo(sub string) (Repo, error) {
-	v := s.Values
-	if u, err := url.Parse(v["WEBDAV_URL"]); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Repo{}, errors.New("WEBDAV_URL is not a valid address")
-	}
-	pass, err := obscure(v["WEBDAV_PASSWORD"])
-	if err != nil {
-		return Repo{}, err
-	}
-	r := rcloneRepo("webdav", path.Join(strings.Trim(v["WEBDAV_PATH"], "/"), sub), map[string]string{
-		"url": v["WEBDAV_URL"], "vendor": "other", "user": v["WEBDAV_USERNAME"], "pass": pass,
-	})
-	if s.on("WEBDAV_URL_INSECURE") {
-		r.Env["RCLONE_NO_CHECK_CERTIFICATE"] = "true"
-	}
-	return r, nil
-}
-
-func (s Destination) dropboxRepo(sub string) (Repo, error) {
-	v := s.Values
-	if err := s.need("DROPBOX_APP_KEY", "DROPBOX_APP_SECRET", "DROPBOX_REFRESH_TOKEN"); err != nil {
-		return Repo{}, err
-	}
-	// already expired, so rclone gets a fresh one with the refresh token
-	token, err := json.Marshal(map[string]string{"access_token": "-", "token_type": "bearer", "refresh_token": v["DROPBOX_REFRESH_TOKEN"], "expiry": "2000-01-01T00:00:00Z"})
-	if err != nil {
-		return Repo{}, err
-	}
-	return rcloneRepo("dropbox", path.Join(strings.Trim(strings.TrimSpace(v["DROPBOX_REMOTE_PATH"]), "/"), sub), map[string]string{
-		"client_id": v["DROPBOX_APP_KEY"], "client_secret": v["DROPBOX_APP_SECRET"], "token": string(token),
-	}), nil
-}
-
-// rclone's own fixed key, it only hides a password from a glance and isn't a secret
-var rcloneKey = []byte{
-	0x9c, 0x93, 0x5b, 0x48, 0x73, 0x0a, 0x55, 0x4d, 0x6b, 0xfd, 0x7c, 0x63, 0xc8, 0x86, 0xa9, 0x2b,
-	0xd3, 0x90, 0x19, 0x8e, 0xb8, 0x12, 0x8a, 0xfb, 0xf4, 0xde, 0x16, 0x2b, 0x8b, 0x95, 0xf6, 0x38,
-}
-
-// obscure is `rclone obscure`, rclone takes passwords only in this form
-func obscure(s string) (string, error) {
-	if s == "" {
-		return "", nil
-	}
-	block, err := aes.NewCipher(rcloneKey)
-	if err != nil {
-		return "", err
-	}
-	out := make([]byte, aes.BlockSize+len(s))
-	if _, err := rand.Read(out[:aes.BlockSize]); err != nil {
-		return "", err
-	}
-	cipher.NewCTR(block, out[:aes.BlockSize]).XORKeyStream(out[aes.BlockSize:], []byte(s))
-	return base64.RawURLEncoding.EncodeToString(out), nil
 }

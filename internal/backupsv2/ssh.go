@@ -158,7 +158,7 @@ var sshTool = func(hosts []string, files map[string]string, stdin, script string
 	for _, h := range hosts {
 		run = append(run, "--add-host", h)
 	}
-	run = append(append(run, Image, "sh", "-c", script, "sh"), args...)
+	run = append(append(run, "--entrypoint", "", Image, "sh", "-c", script, "sh"), args...)
 	containers.Store(name, true)
 	defer containers.Delete(name)
 	var out bytes.Buffer
@@ -214,7 +214,8 @@ func (c *Config) SSHKey() (public string, changed bool, err error) {
 // installScript adds the key over sftp, storage servers often have no shell. Arguments: host, user, port, public key. The password comes on stdin and stays in memory
 const installScript = `
 IFS= read -r OP_PASS; export OP_PASS
-export SSH_ASKPASS=/usr/local/bin/op-askpass SSH_ASKPASS_REQUIRE=force
+printf '#!/bin/sh\nprintf "%%s\\n" "$OP_PASS"\n' > /tmp/askpass && chmod 700 /tmp/askpass
+export SSH_ASKPASS=/tmp/askpass SSH_ASKPASS_REQUIRE=force
 host=$1 user=$2 port=$3 key=$4
 with_pass() {
 	sftp -q ` + sshCommon + ` -o BatchMode=no -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 \
