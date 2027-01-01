@@ -312,6 +312,7 @@ func (u *updater) finishScripts(version string) int {
 		u.writeNotification("warning", "OpenPanel update completed with errors", fmt.Sprintf("Update scripts left from the update to version %s were run, but %d step(s) failed: %s", version, len(u.errors), strings.Join(u.errors, "; ")), u.logFile)
 		return 1
 	}
+	resolveUpdateAlerts()
 	u.writeNotification("info", "OpenPanel update finished", "The steps left from the update to version "+version+" are done.", u.logFile)
 	u.log("Update scripts completed successfully!")
 	return 0

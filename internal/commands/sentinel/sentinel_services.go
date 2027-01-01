@@ -650,25 +650,29 @@ func (r *run) checkServices() {
 		if !strings.Contains(","+services+",", ","+svc+",") {
 			continue
 		}
-		switch svc {
-		case "caddy":
-			r.dockerContainersStatus("caddy", "Caddy not active — websites down!")
-		case "phpmyadmin":
-			r.dockerContainersStatus("phpmyadmin", "phpmyadmin not active — users can not access databases!")
-		case "csf":
-			r.checkServiceStatus("csf", "CSF Firewall not active — server unprotected!")
-		case "admin":
-			r.checkServiceStatus("admin", "OpenAdmin service not accessible!")
-		case "mysql":
-			r.mysqlDockerContainersStatus()
-		case "docker", "podman":
-			r.checkServiceStatus("podman.socket", "Podman not active — user websites down!")
-		case "panel":
-			r.checkPanelHelpers()
-			r.redisDockerContainerStatus()
-			r.dockerContainersStatus("openpanel", "OpenPanel container not running!")
-		case "named":
-			r.dockerContainersStatus("openpanel_dns", "BIND9 not active — DNS broken!")
-		}
+		r.named(svc, func() { r.checkService(svc) })
+	}
+}
+
+func (r *run) checkService(svc string) {
+	switch svc {
+	case "caddy":
+		r.dockerContainersStatus("caddy", "Caddy not active — websites down!")
+	case "phpmyadmin":
+		r.dockerContainersStatus("phpmyadmin", "phpmyadmin not active — users can not access databases!")
+	case "csf":
+		r.checkServiceStatus("csf", "CSF Firewall not active — server unprotected!")
+	case "admin":
+		r.checkServiceStatus("admin", "OpenAdmin service not accessible!")
+	case "mysql":
+		r.mysqlDockerContainersStatus()
+	case "docker", "podman":
+		r.checkServiceStatus("podman.socket", "Podman not active — user websites down!")
+	case "panel":
+		r.checkPanelHelpers()
+		r.redisDockerContainerStatus()
+		r.dockerContainersStatus("openpanel", "OpenPanel container not running!")
+	case "named":
+		r.dockerContainersStatus("openpanel_dns", "BIND9 not active — DNS broken!")
 	}
 }

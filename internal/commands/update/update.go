@@ -292,6 +292,13 @@ func (u *updater) updateError(msg string) {
 	u.errors = append(u.errors, msg)
 }
 
+// resolveUpdateAlerts closes what earlier updates reported, this one went through
+func resolveUpdateAlerts() {
+	for _, t := range []string{"OpenPanel update failed!", "OpenPanel update completed with errors"} {
+		notify.Resolve(t, false)
+	}
+}
+
 func writeNotificationForUpdateCheck(severity, title, message string) {
 	notify.Add("yes", "unread", severity, "update", "update", title, message, "")
 }
@@ -457,6 +464,7 @@ func (u *updater) updateCheck() {
 		fmt.Fprintln(os.Stderr, `{"error": "Error fetching remote version"}`)
 		cli.Exit(1)
 	}
+	notify.Resolve("Update check failed", false)
 	if strings.HasSuffix(remote, "-beta") {
 		cli.Exit(0)
 	}
@@ -688,6 +696,7 @@ func (u *updater) runUpdateImmediately(version string) int {
 		return 1
 	}
 	notify.DeleteTitle("New OpenPanel update is available")
+	resolveUpdateAlerts()
 	u.writeNotification("info", "OpenPanel updated successfully!", "OpenPanel updated to version "+version+".", u.logFile)
 	u.log("Update completed successfully!")
 	return 0

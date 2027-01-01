@@ -41,6 +41,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/grant"
+	"opencli/internal/notify"
 	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/rx"
@@ -124,10 +125,12 @@ func backupProviderManaged(ctx string) bool {
 	return err == nil
 }
 
+const backupFailedTitle = "Backup failed"
+
 // sentinel only logs/sends it if docker_backup is enabled in notifications.ini
 func backupNotifyFailure(message string) {
 	details := ojson.Compact(ojson.New().Set("log_file", backupLog))
-	sh.Opencli("sentinel", "--action=docker_backup", "--severity=critical", "--title=Backup failed",
+	sh.Opencli("sentinel", "--action=docker_backup", "--severity=critical", "--title="+backupFailedTitle,
 		"--message="+message+" Detailed report was saved in: "+backupLog, "--details="+details).Quiet().Background()
 }
 
@@ -503,6 +506,8 @@ func (r *backupRun) processAll(parallel string) int {
 		r.log(fmt.Sprintf("Successfully processed %d of %d users", count-len(locked), count))
 	case len(failed) == 0:
 		r.log(fmt.Sprintf("Successfully processed all %d users", count))
+		// every account has a good one again
+		notify.Resolve(backupFailedTitle, false)
 	default:
 		r.log(fmt.Sprintf("Failed to process %d users: %s", len(failed), strings.Join(failed, " ")))
 		backupNotifyFailure(fmt.Sprintf("Backup failed for %d of %d users: %s.", len(failed), count, strings.Join(failed, " ")))

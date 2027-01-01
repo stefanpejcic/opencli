@@ -47,7 +47,9 @@ import (
 	"opencli/internal/conf"
 	"opencli/internal/db"
 	"opencli/internal/mail"
+	"opencli/internal/notify"
 	"opencli/internal/ojson"
+	"opencli/internal/podman"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 )
@@ -260,12 +262,19 @@ func (r *run) checkMailReport() {
 	if readTrim(lockFileForMailReport) == today {
 		r.pass++
 		r.printf("%s Mail report already checked today.\n", cOK)
+		// started again since the alert, don't wait for tomorrow's report to say so
+		if notify.IsUnreadWith(title, `"down":true`) && (containerRunning(container) || podman.TurnedOff(container)) {
+			r.resolveNotification(title, false)
+		}
 		return
 	}
 	os.MkdirAll(filepath.Dir(lockFileForMailReport), 0o755)
 	os.WriteFile(lockFileForMailReport, []byte(today+"\n"), 0o644)
 
 	if !containerRunning(container) {
+		if r.turnedOff(container, title) {
+			return
+		}
 		r.fail++
 		r.status = 2
 		r.printf("%s Mail server is not running.\n", cFail)

@@ -567,6 +567,7 @@ func daemon() int {
 		fmt.Printf("Picked up %d files from excluded folders that were waiting before the restart.\n", n)
 	}
 	retry := newRetries()
+	works := false
 	if n := retry.load(retryFile(), time.Now()); n > 0 {
 		fmt.Printf("Picked up %d files whose scan failed before the restart.\n", n)
 	}
@@ -671,7 +672,7 @@ func daemon() int {
 		if err != nil {
 			st.LastError = stamp() + " " + err.Error()
 			fmt.Println("ERROR: " + err.Error())
-			cur = nil
+			cur, works = nil, false
 			// deleted during the scan, there is nothing to try again
 			gaveUp := retry.failed(existing(batch), time.Now())
 			retry.dropGone()
@@ -694,6 +695,10 @@ func daemon() int {
 			continue
 		}
 		retry.done(batch)
+		if !works {
+			works = true
+			send(scanWorks)
+		}
 		st.Retrying = retry.size()
 		st.Batches++
 		st.Scanned += int64(n)

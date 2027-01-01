@@ -271,8 +271,8 @@ func (d *digest) text() (title, message, details string) {
 	if len(names) == 1 {
 		user = names[0]
 	}
-	details = fmt.Sprintf(`{"digest_id":%s,"user":%s,"users":%s,"accounts":%d,"scanners":%s,"malicious":%d,"quarantined":%d,"malicious_files":%s}`,
-		jsonStr(d.ID), jsonStr(user), nj, len(d.Users), sj, found, q, fj)
+	details = fmt.Sprintf(`{"digest_id":%s,"user":%s,"users":%s,"accounts":%d,"scanners":%s,"malicious":%d,"quarantined":%d,"removed":%d,"malicious_files":%s}`,
+		jsonStr(d.ID), jsonStr(user), nj, len(d.Users), sj, found, q, r, fj)
 	return
 }
 

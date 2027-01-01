@@ -671,8 +671,8 @@ func (r *run) writeSnapshot() {
 			maxIP = counts[k]
 		}
 	}
-	line := fmt.Sprintf(`{"ts":"%s","load":{"1m":"%s","5m":"%s","15m":"%s"},"cpu_pct":%d,"io_pct":%d,"mem":{"total_mb":%d,"used_mb":%d,"pct":%d},"swap":{"total_mb":%d,"used_mb":%d,"pct":%d},"disk_pct":%d,"web_conn":%d,"web_conn_ip":%d,"status":%d,"pass":%d,"warn":%d,"fail":%d}`,
-		time.Now().UTC().Format("2006-01-02 15:04:05"), la[0], la[1], la[2], cpu, ioWait, m[0], m[1], memPct, s[0], s[1], swapPct, dp, total, maxIP, r.status, r.pass, r.warn, r.fail)
+	line := fmt.Sprintf(`{"ts":"%s","load":{"1m":"%s","5m":"%s","15m":"%s"},"cpu_pct":%d,"io_pct":%d,"mem":{"total_mb":%d,"used_mb":%d,"pct":%d},"swap":{"total_mb":%d,"used_mb":%d,"pct":%d},"disk_pct":%d,"web_conn":%d,"web_conn_ip":%d,"status":%d,"pass":%d,"warn":%d,"fail":%d,"failed":%s}`,
+		time.Now().UTC().Format("2006-01-02 15:04:05"), la[0], la[1], la[2], cpu, ioWait, m[0], m[1], memPct, s[0], s[1], swapPct, dp, total, maxIP, r.status, r.pass, r.warn, r.fail, failedJSON(r.failed))
 	if f, err := os.OpenFile(snapshotFile, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644); err == nil {
 		f.WriteString(line + "\n")
 		f.Close()
@@ -689,4 +689,11 @@ func (r *run) writeSnapshot() {
 			}
 		}
 	}
+}
+
+func failedJSON(names []string) string {
+	if len(names) == 0 {
+		return "[]"
+	}
+	return `["` + strings.Join(names, `","`) + `"]`
 }

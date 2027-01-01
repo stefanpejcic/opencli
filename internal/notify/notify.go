@@ -193,6 +193,11 @@ func IsUnread(title string) bool {
 	return anyLine(conf.Read(Log), `"unread"`, func(o *ojson.Object) bool { return recentUnread(o, title, s) })
 }
 
+// IsUnreadWith is IsUnread for an entry that also has this text in its line, like one of its details
+func IsUnreadWith(title, text string) bool {
+	return anyLine(conf.Read(Log), text, func(o *ojson.Object) bool { return o.Str("status") == "unread" && o.Str("title") == title })
+}
+
 // Add writes an entry, dedup "yes" bumps a recent unread or acknowledged one with the same title, "info" bumps recent info ones and swaps the message
 func Add(dedup, status, severity, category, source, title, message, details string) bool {
 	now := time.Now().Format(stamp)

@@ -1140,6 +1140,8 @@ func (r *run) guardRootDNS() {
 	}
 }
 
+const podmanSocketTitle = "Podman socket restarted for "
+
 // a podman.socket that hit its trigger limit stays down until someone starts it, the user's panel then fails with "connection refused" on every podman call
 func (r *run) checkPodmanSockets() {
 	hr(r.out)
@@ -1162,6 +1164,7 @@ func (r *run) checkPodmanSockets() {
 	if len(down) == 0 {
 		r.pass++
 		r.printf("%s Podman sockets are up for all %d users.\n", cOK, len(users))
+		r.resolveNotification(podmanSocketTitle, true)
 		return
 	}
 
@@ -1194,9 +1197,7 @@ func (r *run) checkPodmanSockets() {
 	if len(working) > 0 {
 		msg += fmt.Sprintf("Working again (%d): %s.\n", len(working), strings.Join(working, ", "))
 	}
-	severity := "warning"
 	if len(broken) > 0 {
-		severity = "critical"
 		r.fail++
 		r.status = 2
 		msg += fmt.Sprintf("Still down (%d): %s. Check with: systemctl --user -M <user>@ status podman.socket podman.service\n", len(broken), strings.Join(broken, ", "))
@@ -1207,7 +1208,14 @@ func (r *run) checkPodmanSockets() {
 	if len(working) > 0 {
 		r.printf("%s Podman socket started again for: %s\n", cWarn, strings.Join(working, ", "))
 	}
-	r.writeNotification(severity, "service", fmt.Sprintf("Podman socket restarted for %d user(s)", len(down)), msg, "")
+	title := fmt.Sprintf(podmanSocketTitle+"%d user(s)", len(down))
+	if len(broken) == 0 {
+		// it's over, so it's only kept as history
+		r.resolveNotification(podmanSocketTitle, true)
+		writeInfoNotification("service", title, msg)
+		return
+	}
+	r.writeNotification("critical", "service", title, msg, "")
 }
 
 // asks the user's podman for _ping through the socket, which also starts podman.service so a storage error shows up here

@@ -223,6 +223,17 @@ type run struct {
 	out                      io.Writer
 	status, pass, warn, fail int
 	streak                   int
+	// failed names the checks behind fail, OpenAdmin says which ones on its dashboard
+	failed []string
+}
+
+// named runs a check and remembers its name when it failed
+func (r *run) named(name string, fn func()) {
+	before := r.fail
+	fn()
+	if r.fail > before {
+		r.failed = append(r.failed, name)
+	}
 }
 
 func (r *run) printf(f string, a ...any) { fmt.Fprintf(r.out, f, a...) }
@@ -356,9 +367,7 @@ func sentinel(args []string) int {
 			fmt.Println("Error: --title is required with --action.")
 			return 1
 		}
-		if severity != "info" && severity != "warning" && severity != "critical" {
-			severity = "info"
-		}
+		severity = knownSeverity(severity)
 		r.writeActionNotification(action, title, message, severity, details, mergeKey, noSend)
 		return 0
 	}
@@ -404,11 +413,11 @@ func sentinel(args []string) int {
 	} else {
 		r.skipForUpdate("Services not checked")
 	}
-	r.checkOOMLogs()
+	r.named("oom", r.checkOOMLogs)
 
 	hr(r.out)
 	r.println("Checking traffic:")
-	r.checkHTTPSTraffic()
+	r.named("traffic", r.checkHTTPSTraffic)
 
 	hr(r.out)
 	r.println("Checking logins, resources, and DNS...")
@@ -494,6 +503,9 @@ func sentinel(args []string) int {
 		r.pass += p
 		r.warn += w
 		r.fail += f
+		if f > 0 {
+			r.failed = append(r.failed, strings.TrimPrefix(t.name, "check_"))
+		}
 	}
 
 	if len(timedOut) > 0 {
@@ -515,6 +527,17 @@ func fewerCores(cpus int, set string) []string {
 		return nil
 	}
 	return []string{"GOMAXPROCS=2"}
+}
+
+// knownSeverity keeps an error from ending up as plain news
+func knownSeverity(s string) string {
+	switch s {
+	case "info", "warning", "critical":
+		return s
+	case "error":
+		return "critical"
+	}
+	return "info"
 }
 
 // touchContainers must be held around anything that starts, stops or removes containers. An update can begin while sentinel is already running,

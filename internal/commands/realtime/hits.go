@@ -41,6 +41,7 @@ import (
 
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
@@ -236,14 +237,19 @@ func logUnscanned(path, scannerName string, err error) {
 	f.Close()
 }
 
+const scanFailedTitle = "Real-time scan is failing"
+
 // scanFailed tells the admin the scanner is failing, at most once an hour
 func scanFailed(err error, waiting, gaveUp int) {
 	message := "Real-time malware scanning can't scan changed files: " + err.Error() + ". " + strconv.Itoa(waiting) + " files are waiting for another try, they are retried for 24 hours."
 	if gaveUp > 0 {
 		message += " " + strconv.Itoa(gaveUp) + " files were given up on, they are listed in " + hitLog + " as \"not scanned\"."
 	}
-	sh.Opencli("sentinel", "--action=realtime_scan", "--title=Real-time scan is failing", "--message="+message, "--severity=error").Quiet().Run()
+	sh.Opencli("sentinel", "--action=realtime_scan", "--title="+scanFailedTitle, "--message="+message, "--severity=critical").Quiet().Run()
 }
+
+// scanWorks closes that alert once files are scanned again
+func scanWorks() { notify.Resolve(scanFailedTitle, false) }
 
 // handle applies the configured action to every detection and records it
 func handle(hits []hit, scannerName, action string) []outcome {
