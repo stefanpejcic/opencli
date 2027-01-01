@@ -322,197 +322,7 @@ func backup(args []string) int {
 		}
 		os.RemoveAll(stage)
 	}()
-	for _, d := range []string{"db", "system", "features", "core", "ftp", "caddy/domains", "caddy/ssl/acme", "caddy/ssl/custom", "caddy/domlogs", "caddy/waf", "caddy/stats", "caddy/suspended", "bind/zones", "docker", "emails/dkim"} {
-		os.MkdirAll(stage+"/"+d, 0o755)
-	}
-
-	// --- manifest ---
-	b.log("Writing manifest ...")
-	sourceIP := pubip.Get()
-	os.WriteFile(stage+"/manifest.env", []byte(`BACKUP_FORMAT_VERSION="`+backupFormatVersion+`"
-USERNAME="`+b.username+`"
-CONTEXT="`+ctx+`"
-PLAN_NAME="`+planName+`"
-PLAN_FEATURE_SET="`+featureSet+`"
-SOURCE_UID="`+sUID+`"
-SOURCE_GID="`+sGID+`"
-SOURCE_IP="`+sourceIP+`"
-CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
-`), 0o666)
-
-	// --- panel DB ---
-	b.log("Exporting panel DB rows ...")
-	planTSV, _ := db.Cmd(`
-  SELECT name, description, domains_limit, websites_limit, email_limit, ftp_limit,
-         disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set,
-         max_email_quota, max_hourly_email
-  FROM plans WHERE id = `+planID+`;`, "-N", "-s").Raw()
-	os.WriteFile(stage+"/db/plan.sql", []byte(awkInsert(planTSV,
-		"INSERT INTO plans (name, description, domains_limit, websites_limit, email_limit, ftp_limit, disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set, max_email_quota, max_hourly_email) VALUES",
-		"('%s', '%s', %s, %s, %s, %s, '%s', %s, %s, '%s', '%s', %s, '%s', '%s', %s),\n", 15)), 0o666)
-
-	userTSV, _ := db.Cmd(`
-  SELECT username, password, email, owner, user_domains, twofa_enabled, otp_secret,
-         plan, registered_date, server, plan_id
-  FROM users WHERE id = `+userID+`;`, "-N", "-s").Raw()
-	os.WriteFile(stage+"/db/user.sql", []byte(awkInsert(userTSV,
-		"INSERT INTO users (username, password, email, owner, user_domains, twofa_enabled, otp_secret, plan, registered_date, server, plan_id) VALUES",
-		"('%s', '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s', '%s', %s),\n", 11)), 0o666)
-
-	if domainIDs != "" {
-		list := strings.Join(strings.Split(domainIDs, "\n"), ",")
-		// domain_url is included so restore can re-resolve the site's domain_id by name, since domains-add assigns a fresh auto-increment ID that rarely matches this server's
-		sitesTSV, _ := db.Cmd(`
-      SELECT s.site_name, s.domain_id, s.admin_email, s.version, s.created_date, s.type, s.ports, s.path, s.container, d.domain_url
-      FROM sites s JOIN domains d ON s.domain_id = d.domain_id
-      WHERE s.domain_id IN (`+list+`);`, "-N", "-s").Raw()
-		if sitesTSV != "" {
-			os.WriteFile(stage+"/db/sites.sql", []byte(awkInsert(sitesTSV,
-				"-- sites export (site_name, domain_id, admin_email, version, created_date, type, ports, path, container, domain_url)",
-				"('%s', %s, '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s'),\n", 10)), 0o666)
-		}
-	}
-
-	// per-user tables, ddl included since a fresh panel only creates them on first use
-	exportUserTables(stage+"/db", userID, backupQ, func(q string) string {
-		out, _ := db.Cmd(q, "-N", "-s", "-r").Raw()
-		return out
-	})
-
-	// domains.list: domain <tab> docroot <tab> php_version, used by restore
-	var domains []string
-	allDomains := sh.Opencli("domains-user", b.username, "--docroot", "--php_version").NoErr().Str()
-	if !strings.Contains(allDomains, "No domains found for user") && allDomains != "" {
-		os.WriteFile(stage+"/db/domains.list", []byte(allDomains+"\n"), 0o666)
-		for _, l := range strings.Split(allDomains, "\n") {
-			if d := firstWord(l); d != "" {
-				domains = append(domains, d)
-			}
-		}
-	}
-	domainListStr := "(none)"
-	if len(domains) > 0 {
-		domainListStr = strings.Join(domains, " ")
-	}
-
-	// system user, TODO fails in the container, is it needed for restore?
-	b.log("Capturing system user (" + ctx + ") ...")
-	captureSystemUser(ctx, stage+"/system")
-
-	// --- feature set ---
-	if !conf.IsFile("/home/" + ctx + "/features.txt") {
-		f := "/etc/openpanel/openpanel/features/" + featureSet + ".txt"
-		if featureSet != "" && conf.IsFile(f) && cpA(f, stage+"/features/") == nil {
-			b.log("Collected feature set for the plan")
-		}
-	}
-
-	// --- per-user core config ---
-	coreDir := conf.UsersDir + "/" + b.username
-	if conf.IsDir(coreDir) && cpAContents(coreDir, stage+"/core") == nil {
-		b.log("Collected system files for user")
-	}
-
-	// --- FTP ---
-	ftpCount := "0"
-	ftpDir := "/etc/openpanel/ftp/users/" + ctx
-	if conf.IsDir(ftpDir) {
-		if cpAContents(ftpDir, stage+"/ftp") == nil {
-			b.log("Collected FTP accounts for user")
-		}
-		if conf.IsFile(ftpDir + "/users.list") {
-			n := 0
-			for _, l := range conf.Lines(ftpDir + "/users.list") {
-				if l != "" {
-					n++
-				}
-			}
-			// prints 0 twice when nothing matched, kept as is
-			ftpCount = strconv.Itoa(n)
-			if n == 0 {
-				ftpCount = "0\n0"
-			}
-		}
-	}
-
-	// --- per-domain caddy + bind assets ---
-	if conf.IsFile(stage + "/db/domains.list") {
-		b.log("Collecting per-domain assets...")
-		lines := strings.Split(strings.TrimSuffix(conf.Read(stage+"/db/domains.list"), "\n"), "\n")
-		dkimDir := "/usr/local/mail/openmail/docker-data/dms/config/opendkim"
-		for i, l := range lines {
-			d := firstWord(l)
-			if d == "" {
-				continue
-			}
-			prefix, sub := "├──", "│   "
-			if i == len(lines)-1 {
-				prefix, sub = "└──", "    "
-			}
-			b.log(prefix + " domain: " + d)
-			if f := "/var/log/caddy/domlogs/" + d + "/access.log"; conf.IsFile(f) && cpA(f, stage+"/caddy/domlogs/"+d+".log") == nil {
-				b.log(sub + "├── Domlog")
-			}
-			if ok, _ := waflog.Extract(d, stage+"/caddy/waf/"+d+".log"); ok {
-				b.log(sub + "├── WAF log")
-			}
-			if f := "/etc/bind/zones/" + d + ".zone"; conf.IsFile(f) && cpA(f, stage+"/bind/zones/") == nil {
-				b.log(sub + "├── DNS zone")
-			}
-			if f := "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
-				b.log(sub + "├── Suspended")
-			}
-			if f := domainlock.Dir + d + ".json"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
-				b.log(sub + "├── Suspended email or FTP")
-			}
-			if f := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/acme/") == nil {
-				b.log(sub + "├── Let's Encrypt SSL")
-			}
-			if f := "/etc/openpanel/caddy/ssl/custom/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/custom/") == nil {
-				b.log(sub + "├── Custom SSL")
-			}
-			if conf.IsDir(dkimDir + "/keys/" + d) {
-				if cpA(dkimDir+"/keys/"+d, stage+"/emails/dkim/") == nil {
-					b.log(sub + "├── DKIM")
-				}
-				for _, t := range []string{"KeyTable", "SigningTable", "TrustedHosts"} {
-					if !conf.IsFile(dkimDir + "/" + t) {
-						continue
-					}
-					appendFile(stage+"/emails/dkim_"+t, linesText(dkimLines(dkimDir+"/"+t, d)))
-				}
-			}
-			if f := "/etc/openpanel/caddy/domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/domains/") == nil {
-				b.log(sub + "└── Caddyfile")
-			}
-		}
-	}
-
-	// --- Domlogs ---
-	if f := "/var/log/caddy/stats/" + b.username; conf.IsDir(f) && cpA(f, stage+"/caddy/stats/") == nil {
-		b.log("Collected domlogs for domains")
-	}
-
-	// --- Blocked IPs ---
-	if f := "/etc/openpanel/caddy/deny/" + ctx + ".ips"; conf.IsFile(f) && cpA(f, stage+"/caddy/blocked.ips") == nil {
-		b.log("Collected IP Blocker settings for domains")
-	}
-
-	// --- docker metadata ---
-	if conf.IsFile(podman.ComposeFile(ctx)) {
-		names := strings.TrimSuffix(strings.ReplaceAll(podman.User(ctx, "ps", "--format", "{{.Names}}").NoErr().Str()+"\n", "\n", " "), " ")
-		if names == "" {
-			names = "no containers"
-		}
-		if os.WriteFile(stage+"/docker/containers.txt", []byte(ctx+": "+names+"\n"), 0o666) == nil {
-			b.log("Collected list of currently active containers for user")
-		}
-	}
-	// rootless docker needed a per-user AppArmor profile for rootlesskit, podman doesn't use rootlesskit so this file never exists anymore
-	if f := "/etc/apparmor.d/home." + ctx + ".bin.rootlesskit"; conf.IsFile(f) && cpA(f, stage+"/docker/apparmor.profile") == nil {
-		b.log("Collected AppArmor profile for user")
-	}
-	os.WriteFile(stage+"/docker/uid.txt", []byte(sUID+"\n"), 0o666)
+	domains, domainListStr, ftpCount := b.collect(stage, accountIDs{userID, ctx, planID, planName, featureSet, sUID, sGID, domainIDs}, true)
 
 	// --- Emails ---
 	if mailExternal != "" {
@@ -547,34 +357,6 @@ CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
 		} else {
 			mailExternal = ""
 		}
-	}
-
-	if nonEmptyFile(coreDir + "/emails.yml") {
-		b.log("Collecting email accounts information..")
-		dms := "/usr/local/mail/openmail/docker-data/dms/config"
-		alt := mailDomainAlt(domains)
-		dp := regexp.MustCompile("@(" + alt + ")([|: ]|$)")
-		rp := regexp.MustCompile("@(" + alt + ")/")
-		os.MkdirAll(stage+"/emails", 0o755)
-		grepFile(dms+"/postfix-accounts.cf", stage+"/emails/postfix-accounts.cf", dp)
-		grepFile(dms+"/postfix-regex.cf", stage+"/emails/postfix-regex.cf", rp)
-		grepFile(dms+"/dovecot-quotas.cf", stage+"/emails/dovecot-quotas.cf", dp)
-		grepFile(dms+"/postfix-receive-access.cf", stage+"/emails/postfix-receive-access.cf", dp)
-		grepFile(dms+"/postfix-send-access.cf", stage+"/emails/postfix-send-access.cf", dp)
-		grepFile(dms+"/postfix-virtual.cf", stage+"/emails/postfix-virtual.cf", dp)
-		wholeAliases(stage + "/emails/postfix-virtual.cf")
-		os.WriteFile(stage+"/emails/postfwd.cf", nil, 0o666)
-		if src := "/usr/local/mail/openmail/postfwd/postfwd.cf"; conf.IsFile(src) {
-			os.WriteFile(stage+"/emails/postfwd.cf", []byte(postfwdFor(src, strings.Fields(domainListStr))), 0o666)
-		}
-		e := stage + "/emails/"
-		b.log(fmt.Sprintf("Collected %d email accounts", countLines(e+"postfix-accounts.cf")))
-		b.log(fmt.Sprintf("Collected %d aliases", countLines(e+"postfix-regex.cf")))
-		b.log(fmt.Sprintf("Collected dovecot quota restrictions for %d addresses", countLines(e+"dovecot-quotas.cf")))
-		b.log(fmt.Sprintf("Collected suspended incoming status for %d addresses", countLines(e+"postfix-receive-access.cf")))
-		b.log(fmt.Sprintf("Collected suspended outgoing status for %d addresses", countLines(e+"postfix-send-access.cf")))
-		b.log(fmt.Sprintf("Collected %d default (catch-all) addresses", countLines(e+"postfix-virtual.cf")))
-		b.log(fmt.Sprintf("Collected %d postfwd rules", countLines(e+"postfwd.cf")))
 	}
 
 	var items []string
@@ -877,4 +659,233 @@ func (b *backupJob) writeArchive(root, dir, name string, tarArgs []string, compr
 		return 93
 	}
 	return 0
+}
+
+type accountIDs struct{ userID, ctx, planID, planName, featureSet, uid, gid, domainIDs string }
+
+// collect puts everything about the account that isn't in its home into stage, logs are left out of the incremental backups
+func (b *backupJob) collect(stage string, id accountIDs, logs bool) (domains []string, domainListStr, ftpCount string) {
+	ctx := id.ctx
+	for _, d := range []string{"db", "system", "features", "core", "ftp", "caddy/domains", "caddy/ssl/acme", "caddy/ssl/custom", "caddy/domlogs", "caddy/waf", "caddy/stats", "caddy/suspended", "bind/zones", "docker", "emails/dkim"} {
+		os.MkdirAll(stage+"/"+d, 0o755)
+	}
+
+	// --- manifest ---
+	b.log("Writing manifest ...")
+	sourceIP := pubip.Get()
+	os.WriteFile(stage+"/manifest.env", []byte(`BACKUP_FORMAT_VERSION="`+backupFormatVersion+`"
+USERNAME="`+b.username+`"
+CONTEXT="`+ctx+`"
+PLAN_NAME="`+id.planName+`"
+PLAN_FEATURE_SET="`+id.featureSet+`"
+SOURCE_UID="`+id.uid+`"
+SOURCE_GID="`+id.gid+`"
+SOURCE_IP="`+sourceIP+`"
+CREATED_AT="`+time.Now().UTC().Format("2006-01-02T15:04:05Z")+`"
+`), 0o666)
+
+	// --- panel DB ---
+	b.log("Exporting panel DB rows ...")
+	planTSV, _ := db.Cmd(`
+  SELECT name, description, domains_limit, websites_limit, email_limit, ftp_limit,
+         disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set,
+         max_email_quota, max_hourly_email
+  FROM plans WHERE id = `+id.planID+`;`, "-N", "-s").Raw()
+	os.WriteFile(stage+"/db/plan.sql", []byte(awkInsert(planTSV,
+		"INSERT INTO plans (name, description, domains_limit, websites_limit, email_limit, ftp_limit, disk_limit, inodes_limit, db_limit, cpu, ram, bandwidth, feature_set, max_email_quota, max_hourly_email) VALUES",
+		"('%s', '%s', %s, %s, %s, %s, '%s', %s, %s, '%s', '%s', %s, '%s', '%s', %s),\n", 15)), 0o666)
+
+	userTSV, _ := db.Cmd(`
+  SELECT username, password, email, owner, user_domains, twofa_enabled, otp_secret,
+         plan, registered_date, server, plan_id
+  FROM users WHERE id = `+id.userID+`;`, "-N", "-s").Raw()
+	os.WriteFile(stage+"/db/user.sql", []byte(awkInsert(userTSV,
+		"INSERT INTO users (username, password, email, owner, user_domains, twofa_enabled, otp_secret, plan, registered_date, server, plan_id) VALUES",
+		"('%s', '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s', '%s', %s),\n", 11)), 0o666)
+
+	if id.domainIDs != "" {
+		list := strings.Join(strings.Split(id.domainIDs, "\n"), ",")
+		// domain_url is included so restore can re-resolve the site's domain_id by name, since domains-add assigns a fresh auto-increment ID that rarely matches this server's
+		sitesTSV, _ := db.Cmd(`
+      SELECT s.site_name, s.domain_id, s.admin_email, s.version, s.created_date, s.type, s.ports, s.path, s.container, d.domain_url
+      FROM sites s JOIN domains d ON s.domain_id = d.domain_id
+      WHERE s.domain_id IN (`+list+`);`, "-N", "-s").Raw()
+		if sitesTSV != "" {
+			os.WriteFile(stage+"/db/sites.sql", []byte(awkInsert(sitesTSV,
+				"-- sites export (site_name, domain_id, admin_email, version, created_date, type, ports, path, container, domain_url)",
+				"('%s', %s, '%s', '%s', '%s', '%s', %s, '%s', '%s', '%s'),\n", 10)), 0o666)
+		}
+	}
+
+	// per-user tables, ddl included since a fresh panel only creates them on first use
+	exportUserTables(stage+"/db", id.userID, backupQ, func(q string) string {
+		out, _ := db.Cmd(q, "-N", "-s", "-r").Raw()
+		return out
+	})
+
+	// domains.list: domain <tab> docroot <tab> php_version, used by restore
+	allDomains := sh.Opencli("domains-user", b.username, "--docroot", "--php_version").NoErr().Str()
+	if !strings.Contains(allDomains, "No domains found for user") && allDomains != "" {
+		os.WriteFile(stage+"/db/domains.list", []byte(allDomains+"\n"), 0o666)
+		for _, l := range strings.Split(allDomains, "\n") {
+			if d := firstWord(l); d != "" {
+				domains = append(domains, d)
+			}
+		}
+	}
+	domainListStr = "(none)"
+	if len(domains) > 0 {
+		domainListStr = strings.Join(domains, " ")
+	}
+
+	// system user, TODO fails in the container, is it needed for restore?
+	b.log("Capturing system user (" + ctx + ") ...")
+	captureSystemUser(ctx, stage+"/system")
+
+	// --- feature set ---
+	if !conf.IsFile("/home/" + ctx + "/features.txt") {
+		f := "/etc/openpanel/openpanel/features/" + id.featureSet + ".txt"
+		if id.featureSet != "" && conf.IsFile(f) && cpA(f, stage+"/features/") == nil {
+			b.log("Collected feature set for the plan")
+		}
+	}
+
+	// --- per-user core config ---
+	coreDir := conf.UsersDir + "/" + b.username
+	if conf.IsDir(coreDir) && cpAContents(coreDir, stage+"/core") == nil {
+		b.log("Collected system files for user")
+	}
+
+	// --- FTP ---
+	ftpCount = "0"
+	ftpDir := "/etc/openpanel/ftp/users/" + ctx
+	if conf.IsDir(ftpDir) {
+		if cpAContents(ftpDir, stage+"/ftp") == nil {
+			b.log("Collected FTP accounts for user")
+		}
+		if conf.IsFile(ftpDir + "/users.list") {
+			n := 0
+			for _, l := range conf.Lines(ftpDir + "/users.list") {
+				if l != "" {
+					n++
+				}
+			}
+			// prints 0 twice when nothing matched, kept as is
+			ftpCount = strconv.Itoa(n)
+			if n == 0 {
+				ftpCount = "0\n0"
+			}
+		}
+	}
+
+	// --- per-domain caddy + bind assets ---
+	if conf.IsFile(stage + "/db/domains.list") {
+		b.log("Collecting per-domain assets...")
+		lines := strings.Split(strings.TrimSuffix(conf.Read(stage+"/db/domains.list"), "\n"), "\n")
+		dkimDir := "/usr/local/mail/openmail/docker-data/dms/config/opendkim"
+		for i, l := range lines {
+			d := firstWord(l)
+			if d == "" {
+				continue
+			}
+			prefix, sub := "├──", "│   "
+			if i == len(lines)-1 {
+				prefix, sub = "└──", "    "
+			}
+			b.log(prefix + " domain: " + d)
+			if f := "/var/log/caddy/domlogs/" + d + "/access.log"; logs && conf.IsFile(f) && cpA(f, stage+"/caddy/domlogs/"+d+".log") == nil {
+				b.log(sub + "├── Domlog")
+			}
+			if !logs {
+				// they are not settings and change every minute
+			} else if ok, _ := waflog.Extract(d, stage+"/caddy/waf/"+d+".log"); ok {
+				b.log(sub + "├── WAF log")
+			}
+			if f := "/etc/bind/zones/" + d + ".zone"; conf.IsFile(f) && cpA(f, stage+"/bind/zones/") == nil {
+				b.log(sub + "├── DNS zone")
+			}
+			if f := "/etc/openpanel/caddy/suspended_domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
+				b.log(sub + "├── Suspended")
+			}
+			if f := domainlock.Dir + d + ".json"; conf.IsFile(f) && cpA(f, stage+"/caddy/suspended/") == nil {
+				b.log(sub + "├── Suspended email or FTP")
+			}
+			if f := "/etc/openpanel/caddy/ssl/acme-v02.api.letsencrypt.org-directory/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/acme/") == nil {
+				b.log(sub + "├── Let's Encrypt SSL")
+			}
+			if f := "/etc/openpanel/caddy/ssl/custom/" + d; conf.IsDir(f) && cpA(f, stage+"/caddy/ssl/custom/") == nil {
+				b.log(sub + "├── Custom SSL")
+			}
+			if conf.IsDir(dkimDir + "/keys/" + d) {
+				if cpA(dkimDir+"/keys/"+d, stage+"/emails/dkim/") == nil {
+					b.log(sub + "├── DKIM")
+				}
+				for _, t := range []string{"KeyTable", "SigningTable", "TrustedHosts"} {
+					if !conf.IsFile(dkimDir + "/" + t) {
+						continue
+					}
+					appendFile(stage+"/emails/dkim_"+t, linesText(dkimLines(dkimDir+"/"+t, d)))
+				}
+			}
+			if f := "/etc/openpanel/caddy/domains/" + d + ".conf"; conf.IsFile(f) && cpA(f, stage+"/caddy/domains/") == nil {
+				b.log(sub + "└── Caddyfile")
+			}
+		}
+	}
+
+	// --- Domlogs ---
+	if f := "/var/log/caddy/stats/" + b.username; logs && conf.IsDir(f) && cpA(f, stage+"/caddy/stats/") == nil {
+		b.log("Collected domlogs for domains")
+	}
+
+	// --- Blocked IPs ---
+	if f := "/etc/openpanel/caddy/deny/" + ctx + ".ips"; conf.IsFile(f) && cpA(f, stage+"/caddy/blocked.ips") == nil {
+		b.log("Collected IP Blocker settings for domains")
+	}
+
+	// --- docker metadata ---
+	if conf.IsFile(podman.ComposeFile(ctx)) {
+		names := strings.TrimSuffix(strings.ReplaceAll(podman.User(ctx, "ps", "--format", "{{.Names}}").NoErr().Str()+"\n", "\n", " "), " ")
+		if names == "" {
+			names = "no containers"
+		}
+		if os.WriteFile(stage+"/docker/containers.txt", []byte(ctx+": "+names+"\n"), 0o666) == nil {
+			b.log("Collected list of currently active containers for user")
+		}
+	}
+	// rootless docker needed a per-user AppArmor profile for rootlesskit, podman doesn't use rootlesskit so this file never exists anymore
+	if f := "/etc/apparmor.d/home." + ctx + ".bin.rootlesskit"; conf.IsFile(f) && cpA(f, stage+"/docker/apparmor.profile") == nil {
+		b.log("Collected AppArmor profile for user")
+	}
+	os.WriteFile(stage+"/docker/uid.txt", []byte(id.uid+"\n"), 0o666)
+
+	if nonEmptyFile(coreDir + "/emails.yml") {
+		b.log("Collecting email accounts information..")
+		dms := "/usr/local/mail/openmail/docker-data/dms/config"
+		alt := mailDomainAlt(domains)
+		dp := regexp.MustCompile("@(" + alt + ")([|: ]|$)")
+		rp := regexp.MustCompile("@(" + alt + ")/")
+		os.MkdirAll(stage+"/emails", 0o755)
+		grepFile(dms+"/postfix-accounts.cf", stage+"/emails/postfix-accounts.cf", dp)
+		grepFile(dms+"/postfix-regex.cf", stage+"/emails/postfix-regex.cf", rp)
+		grepFile(dms+"/dovecot-quotas.cf", stage+"/emails/dovecot-quotas.cf", dp)
+		grepFile(dms+"/postfix-receive-access.cf", stage+"/emails/postfix-receive-access.cf", dp)
+		grepFile(dms+"/postfix-send-access.cf", stage+"/emails/postfix-send-access.cf", dp)
+		grepFile(dms+"/postfix-virtual.cf", stage+"/emails/postfix-virtual.cf", dp)
+		wholeAliases(stage + "/emails/postfix-virtual.cf")
+		os.WriteFile(stage+"/emails/postfwd.cf", nil, 0o666)
+		if src := "/usr/local/mail/openmail/postfwd/postfwd.cf"; conf.IsFile(src) {
+			os.WriteFile(stage+"/emails/postfwd.cf", []byte(postfwdFor(src, strings.Fields(domainListStr))), 0o666)
+		}
+		e := stage + "/emails/"
+		b.log(fmt.Sprintf("Collected %d email accounts", countLines(e+"postfix-accounts.cf")))
+		b.log(fmt.Sprintf("Collected %d aliases", countLines(e+"postfix-regex.cf")))
+		b.log(fmt.Sprintf("Collected dovecot quota restrictions for %d addresses", countLines(e+"dovecot-quotas.cf")))
+		b.log(fmt.Sprintf("Collected suspended incoming status for %d addresses", countLines(e+"postfix-receive-access.cf")))
+		b.log(fmt.Sprintf("Collected suspended outgoing status for %d addresses", countLines(e+"postfix-send-access.cf")))
+		b.log(fmt.Sprintf("Collected %d default (catch-all) addresses", countLines(e+"postfix-virtual.cf")))
+		b.log(fmt.Sprintf("Collected %d postfwd rules", countLines(e+"postfwd.cf")))
+	}
+
+	return domains, domainListStr, ftpCount
 }

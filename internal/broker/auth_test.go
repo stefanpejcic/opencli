@@ -132,6 +132,7 @@ func TestCheckOwner(t *testing.T) {
 		{"websites-pagespeed", "ana.example.com/blog"},
 		{"user-rename", "ana", "ana2"},
 		{"files-fix_permissions", "ana"},
+		{"backups-list", "--account=ana"},
 		{"panel-svc", "caddy-reload"},
 	} {
 		if err := CheckOwner(ok, &Grants); err != nil {
@@ -149,6 +150,9 @@ func TestCheckOwner(t *testing.T) {
 		{"email-setup", "alias", "add", "info@bob.example.com", "x@ana.example.com"},
 		{"ftp-add", "ftp@bob.example.com", "pw", "/var/www/html", "ana"},
 		{"files-fix_permissions", "bob"},
+		{"backups-list", "--account=bob"},
+		{"backups-list", "--json"},
+		{"backups-restore", "--account=ana", "--account=bob", "--snapshot=0123abcd", "--type=all"},
 		{"user-backup", "--account", "bob"},
 		{"email-ratelimit", "--usage=bob"},
 		{"email-track", "list", "--json"},

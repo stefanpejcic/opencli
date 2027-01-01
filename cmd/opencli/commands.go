@@ -32,6 +32,7 @@ package main
 // every command package registers itself in init
 import (
 	_ "opencli/internal/commands/admin"
+	_ "opencli/internal/commands/backupscmd"
 	_ "opencli/internal/commands/brokercmd"
 	_ "opencli/internal/commands/clamav"
 	_ "opencli/internal/commands/crowdsec"

@@ -101,7 +101,7 @@ func checkOwner(args []string, set *grant.Set, domainOwner func(string) (string,
 		return err
 	}
 	// without it the list has every account's emails
-	if (args[0] == "email-track" || args[0] == "email-ratelimit") && len(rs) == 0 {
+	if (args[0] == "email-track" || args[0] == "email-ratelimit" || strings.HasPrefix(args[0], "backups-")) && len(rs) == 0 {
 		return errors.New(args[0] + " needs an account")
 	}
 	owner := ""

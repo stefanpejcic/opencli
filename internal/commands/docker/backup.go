@@ -38,6 +38,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/backupsv2"
 	"opencli/internal/cli"
 	"opencli/internal/db"
 	"opencli/internal/grant"
@@ -333,6 +334,10 @@ func (r *backupRun) processOne(username string) int {
 		r.log("ERROR: user " + username + " is excluded from backups (/home/" + ctx + "/backup.off exists)")
 		return 1
 	}
+	if backupsv2.TakesOver(ctx) {
+		r.log("ERROR: user " + username + " is backed up by Backups v2, use: opencli backups-run --account=" + username)
+		return 1
+	}
 	if !backupProviderManaged(ctx) {
 		r.log("ERROR: user " + username + " manages its own backups (" + backupCoreDir + "/" + ctx + "/admin.backups doesn't exist)")
 		return 1
@@ -400,6 +405,9 @@ func (r *backupRun) processAll(parallel string) int {
 		if _, err := os.Lstat("/home/" + ctx + "/backup.off"); err == nil {
 			skipped = append(skipped, u)
 			r.log("Skipping user: " + u + " (/home/" + ctx + "/backup.off exists)")
+		} else if backupsv2.TakesOver(ctx) {
+			skipped = append(skipped, u)
+			r.log("Skipping user: " + u + " (backed up by Backups v2)")
 		} else if !backupProviderManaged(ctx) {
 			selfManaged = append(selfManaged, u)
 			r.log("Skipping user: " + u + " (manages its own backups)")
@@ -409,7 +417,7 @@ func (r *backupRun) processAll(parallel string) int {
 	}
 	users = kept
 	if len(skipped) > 0 {
-		r.log(fmt.Sprintf("Skipped %d users with backup.off: %s", len(skipped), strings.Join(skipped, " ")))
+		r.log(fmt.Sprintf("Skipped %d users with backup.off or Backups v2: %s", len(skipped), strings.Join(skipped, " ")))
 	}
 	if len(selfManaged) > 0 {
 		r.log(fmt.Sprintf("Skipped %d users that manage their own backups: %s", len(selfManaged), strings.Join(selfManaged, " ")))

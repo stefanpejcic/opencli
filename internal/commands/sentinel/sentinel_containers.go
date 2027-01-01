@@ -49,6 +49,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/backupsv2"
 	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -309,6 +310,10 @@ func planConditionalContainers(u string) (needed, unneeded []string) {
 	}
 	// admin managed backups run centrally via opencli docker-backup, the user's own backup daemon would only double them
 	if exists("/etc/openpanel/openpanel/core/users/" + u + "/admin.backups") {
+		backup = false
+	}
+	// two systems must not back up the same account
+	if backupsv2.TakesOver(u) {
 		backup = false
 	}
 	// docker-proxy starts first and stops last, cron and backup talk to podman through it (OpenPanel#1132)

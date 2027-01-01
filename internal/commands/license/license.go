@@ -75,7 +75,9 @@ const (
 	service     = "openpanel"
 )
 
-var emailModules = []string{
+// turned on with an Enterprise license and off without one
+var licensedModules = []string{
+	"backups_v2",
 	"emails",
 	"webmail",
 	"email_deliverability",
@@ -315,7 +317,7 @@ func (l *lic) restartServices(volumesChanged bool) {
 	fmt.Println("OpenPanel is reloaded to apply Enterprise features. " + adminsvc.Message(r) + ".")
 }
 
-func toggleEmailModules(enable bool) {
+func toggleLicensedModules(enable bool) {
 	var vals []string
 	for _, ln := range conf.Lines(conf.Panel) {
 		if strings.HasPrefix(ln, "enabled_modules=") {
@@ -325,7 +327,7 @@ func toggleEmailModules(enable bool) {
 	mods := strings.TrimRight(strings.Join(vals, "\n"), "\n")
 	if !enable {
 		// email_track is only turned on by the admin, but it needs the license like the rest
-		for _, m := range append([]string{"email_track"}, emailModules...) {
+		for _, m := range append([]string{"email_track"}, licensedModules...) {
 			word := regexp.MustCompile(`\b` + m + `\b`)
 			var lines []string
 			for _, ln := range strings.Split(mods, "\n") {
@@ -338,7 +340,7 @@ func toggleEmailModules(enable bool) {
 			mods = strings.Join(lines, "\n")
 		}
 	} else {
-		for _, m := range emailModules {
+		for _, m := range licensedModules {
 			if !regexp.MustCompile(`\b` + m + `\b`).MatchString(mods) {
 				if mods == "" {
 					mods = m
@@ -382,7 +384,7 @@ func (l *lic) save(key string) {
 		return
 	}
 	l.out("License key "+key+" added.", green)
-	toggleEmailModules(true)
+	toggleLicensedModules(true)
 	sh.Opencli("config", "update", "how_to_guides", "no").NoOut().Run()
 	pagespeed(false)
 	l.restartServices(l.manageVolumes(true))
@@ -444,7 +446,7 @@ func (l *lic) info() {
 
 func (l *lic) delete() int {
 	sh.Opencli("config", "update", "key", "").NoOut().Run()
-	toggleEmailModules(false)
+	toggleLicensedModules(false)
 	pagespeed(true)
 	l.manageVolumes(false)
 	if r := adminsvc.Reload(); r == adminsvc.Failed {

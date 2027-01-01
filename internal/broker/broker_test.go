@@ -15,6 +15,11 @@ import (
 func TestPanelCallsAllowed(t *testing.T) {
 	ok := [][]string{
 		{"password_breach_check"},
+		{"backups-status", "--account=alice", "--json"}, {"backups-list", "--account=alice", "--json"}, {"backups-cancel", "--account=alice", "--json"},
+		{"backups-files", "--account=alice", "--snapshot=0123abcd", "--path=/html/example.com/a b", "--json"},
+		{"backups-restore", "--account=alice", "--snapshot=0123abcd", "--type=files", "--item=/html/a", "--item=/html/b", "--mode=exact", "--json"},
+		{"backups-restore", "--account=alice", "--snapshot=0123abcd", "--type=all", "--json"},
+		{"backups-download", "--account=alice", "--snapshot=0123abcd", "--type=database", "--item=shop", "--json"},
 		{"domains-docroot", "example.com"},
 		{"domain"}, {"port"}, {"version"}, {"admin", "port"},
 		{"domains-add", "example.com", "alice", "--docroot", "/var/www/html/example.com", "--skip_containers", "--debug"},
@@ -73,6 +78,12 @@ func TestPanelCallsAllowed(t *testing.T) {
 func TestEscalationsRefused(t *testing.T) {
 	bad := [][]string{
 		{},
+		{"backups-list", "--json"}, {"backups-list", "--account=alice", "--account=alice"}, {"backups-list", "--account=alice", "--reseller=bob"},
+		{"backups-files", "--account=alice", "--snapshot=0123abcd", "--path=/account/db"}, {"backups-files", "--account=alice", "--snapshot=0123abcd", "--path=/html/../account"},
+		{"backups-files", "--account=alice", "--snapshot=latest", "--path=/html"}, {"backups-download", "--account=alice", "--snapshot=0123abcd", "--type=all"},
+		{"backups-restore", "--account=alice", "--snapshot=0123abcd", "--type=files", "--mode=x"}, {"backups-run", "--account=alice"}, {"backups-delete", "--account=alice", "--snapshot=0123abcd"},
+		{"backups-key", "--account=alice"}, {"backups-kit", "--account=alice"}, {"backups-config", "get"}, {"backups-accounts"}, {"backups-log", "--account=alice"}, {"backups-stats", "--account=alice"},
+		{"backups-handoff", "--account=alice"}, {"backups-takeover", "--account=alice"}, {"backups-recover", "--account=alice"}, {"backups-reindex", "--account=alice"}, {"backups-disable", "--account=alice"},
 		{"config", "update", "x", "y"}, {"user-add", "x"}, {"update"}, {"broker"}, {"docker-update"},
 		{"user-backup", "--account", "alice", "--output", "/etc"},
 		{"user-backup", "--account", "--output=/etc"},

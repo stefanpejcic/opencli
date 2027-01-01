@@ -51,6 +51,7 @@ var (
 	ipListRe = rx.New(`^[0-9A-Fa-f:.,/ ]*$`)
 	ruleRe   = rx.New(`^[A-Za-z0-9_ .-]*$`)
 	phpRe    = rx.New(`^[0-9]\.[0-9]{1,2}$`)
+	snapRe   = rx.New(`^[0-9a-f]{8,64}$`)
 	relRe    = rx.New(`^[^\x00\n\r]*$`)
 )
 
@@ -100,6 +101,24 @@ func ftpPath(s string) bool { return s == "/var/www/html" || htmlPath(s) }
 
 // ftpUser is user@domain, the panel's own form for FTP accounts
 func ftpUser(s string) bool { return email(s) || username(s) }
+
+func snapshot(s string) bool { return snapRe.MatchString(s) }
+
+// snapPath is a folder in a backup the panel may list, mail and dumps are left out
+func snapPath(s string) bool {
+	if s != "/dns" && s != "/vhosts" && s != "/html" && !strings.HasPrefix(s, "/html/") {
+		return false
+	}
+	for _, p := range strings.Split(s, "/") {
+		if p == ".." || p == "." {
+			return false
+		}
+	}
+	return len(s) <= 4096 && clean(s)
+}
+
+// snapItem is a path, database, mailbox or domain, opencli looks it up in the backup itself
+func snapItem(s string) bool { return s != "" && len(s) <= 4200 && clean(s) }
 
 func lit(words ...string) kind {
 	return func(s string) bool {
@@ -242,6 +261,16 @@ var allowed = map[string][]spec{
 	"websites-vulnerability": {{pos: []kind{site}}},
 	"websites-pagespeed":     {{pos: []kind{site}}},
 
+	// incremental backups: the panel sees and restores its own account's, it never runs, deletes or configures them
+	"backups-status": {{flags: with(f("--json"), "--account=", username)}},
+	"backups-list":   {{flags: with(f("--json"), "--account=", username)}},
+	"backups-cancel": {{flags: with(f("--json"), "--account=", username)}},
+	"backups-files":  {{flags: with(with(with(f("--json"), "--account=", username), "--snapshot=", snapshot), "--path=", snapPath)}},
+	"backups-restore": {{flags: with(with(with(with(with(f("--json"), "--account=", username), "--snapshot=", snapshot),
+		"--type=", lit("files", "database", "mailbox", "dns", "vhost", "crons", "all")), "--item=", snapItem), "--mode=", lit("overwrite", "exact"))}},
+	"backups-download": {{flags: with(with(with(with(f("--json"), "--account=", username), "--snapshot=", snapshot),
+		"--type=", lit("files", "database", "mailbox", "dns", "vhost", "crons")), "--item=", snapItem)}},
+
 	// public data on a slave, the master only serves the addresses on its own list
 	"cluster-lookup": {{pos: []kind{lookupURL}}},
 
@@ -280,6 +309,18 @@ func Check(args []string) error {
 	}
 	if len(args) > 64 || total > maxArgsBytes {
 		return errors.New("too many arguments")
+	}
+	// one account exactly, with two opencli would take the first and the ownership check is not what decides which
+	if strings.HasPrefix(args[0], "backups-") {
+		n := 0
+		for _, a := range args[1:] {
+			if strings.HasPrefix(a, "--account=") {
+				n++
+			}
+		}
+		if n != 1 {
+			return errors.New(short(args[0]) + " needs one account")
+		}
 	}
 	specs, ok := allowed[args[0]]
 	if !ok {

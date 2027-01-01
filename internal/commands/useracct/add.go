@@ -4,7 +4,7 @@
 // Usage: opencli user-add <USERNAME> <PASSWORD|generate> <EMAIL> "<PLAN_NAME>" [--send-email] [--debug] [--webserver="<nginx|apache|openresty|openlitespeed|litespeed|varnish+nginx|varnish+apache|varnish+openresty|varnish+openlitespeed>"] [--sql=<mysql|mariadb>] [--reseller=<RESELLER_USERNAME>] [--private-note="this user.."] [--no-sentinel]
 // Author: Stefan Pejcic
 // Created: 01.10.2023
-// Last Modified: 21.12.2026
+// Last Modified: 01.01.2027
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -51,6 +51,7 @@ import (
 	"syscall"
 	"time"
 
+	"opencli/internal/backupsv2"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
@@ -247,6 +248,12 @@ func add(args []string) int {
 	j.waitForPanelDB()
 	j.saveToDatabase()
 	saved()
+	// before anything starts, the old backups must not take a new account when the server makes its own
+	if on, err := backupsv2.EnrollNew(j.username, j.reseller); err != nil {
+		fmt.Println("[!] Warning: Backups could not be turned on for the account, do it from OpenAdmin > Backups:", err)
+	} else if on {
+		j.log("Backups are on for the new account")
+	}
 	if j.unlockReseller != nil {
 		j.unlockReseller()
 	}

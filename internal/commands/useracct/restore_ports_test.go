@@ -48,3 +48,22 @@ func TestRestoreUnderNewName(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoredUserID(t *testing.T) {
+	h := t.TempDir()
+	os.WriteFile(h+"/.env", []byte("CONTEXT=\"ana\"\nUSER_ID=\"1016\"\nDB_USER_ID=\"1016\"\n"), 0o640)
+	if err := setHomeUID(h, "1017"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(h + "/.env"); string(b) != "CONTEXT=\"ana\"\nUSER_ID=\"1017\"\nDB_USER_ID=\"1016\"\n" {
+		t.Fatal(string(b))
+	}
+	// a link in an archive must not be followed
+	os.WriteFile(h+"/other", []byte("USER_ID=1\n"), 0o644)
+	os.Remove(h + "/.env")
+	os.Symlink("other", h+"/.env")
+	setHomeUID(h, "1017")
+	if b, _ := os.ReadFile(h + "/other"); string(b) != "USER_ID=1\n" {
+		t.Fatal(string(b))
+	}
+}

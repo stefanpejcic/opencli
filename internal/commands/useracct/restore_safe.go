@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -192,6 +193,27 @@ func renameRestoredHome(home, from, to string) error {
 			root.Lchown("files", int(sys.Uid), int(sys.Gid)))
 	}
 	return errors.Join(errs...)
+}
+
+var homeUIDRe = regexp.MustCompile(`(?m)^USER_ID=.*$`)
+
+// setHomeUID writes the account's user ID on this server to .env, the containers find the account's Podman by it
+func setHomeUID(home, uid string) error {
+	root, err := os.OpenRoot(home)
+	if err != nil || uid == "" {
+		return err
+	}
+	defer root.Close()
+	st, err := root.Lstat(".env")
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	b, err := root.ReadFile(".env")
+	if err != nil {
+		return err
+	}
+	// written in place, the owner stays
+	return root.WriteFile(".env", homeUIDRe.ReplaceAll(b, []byte(`USER_ID="`+uid+`"`)), st.Mode().Perm())
 }
 
 // restoreReserveKB stays free while an archive is extracted

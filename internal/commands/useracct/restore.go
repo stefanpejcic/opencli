@@ -347,6 +347,9 @@ func restore(args []string) int {
 	r.restoreExternalMail()
 	r.restoreFTP()
 	r.restoreEmail()
+	// before any container starts, files in a home that is being tagged for quotas can't be renamed between tagged and untagged folders, a new database fails on that
+	r.log("Recalculating quotas ...")
+	sh.Opencli("user-quota", "--update", r.username).Quiet().Run()
 	r.suspendServices()
 	r.restoreDocker()
 	r.stopSuspendedApps()
@@ -362,8 +365,6 @@ func restore(args []string) int {
 	podman.EnsureRunning("openpanel_dns", "/root", "bind9", 30)
 	podman.EnsureRunning("caddy", "/root", "caddy", 30)
 	sh.C("podman", "exec", "caddy", "caddy", "reload").Quiet().Run()
-	r.log("Recalculating quotas ...")
-	sh.Opencli("user-quota", "--update", r.username).Quiet().Run()
 
 	// Summary
 	elapsed := int64(time.Since(start) / time.Second)
@@ -845,6 +846,9 @@ func (r *restoreJob) restoreHome() {
 		}
 	}
 	cleanRestoredHome(home, r.context)
+	if err := setHomeUID(home, sysUID(r.context)); err != nil {
+		r.warn("Could not write the new user ID to .env, cron jobs may not start: " + err.Error())
+	}
 	r.remapIDs(home)
 	tenantfs.LockDockerData(r.context)
 	tenantfs.LockSockets(r.context)
@@ -1664,7 +1668,8 @@ func (r *restoreJob) restoreDocker() {
 	cf := podman.ComposeFile(ctx)
 	r.log(fmt.Sprintf("Starting %d container(s) for %s ...", len(names), ctx))
 	podman.ComposeUser(ctx, "-f", cf, "down").Quiet().Run()
-	podman.ComposeUser(ctx, append([]string{"-f", cf, "up", "-d"}, names...)...).Quiet().Run()
+	// compose waits forever for a container another one needs when that one could not be created
+	podman.ComposeUser(ctx, append([]string{"-f", cf, "up", "-d"}, names...)...).Timeout(20 * time.Minute).Quiet().Run()
 
 	// compose up pulls missing images and skips a service quietly when it can't (no network, image gone), so check what actually runs
 	started := 0

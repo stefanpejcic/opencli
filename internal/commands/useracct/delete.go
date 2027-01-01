@@ -43,6 +43,7 @@ import (
 	"time"
 	"unsafe"
 
+	"opencli/internal/backupsv2"
 	"opencli/internal/bandwidth"
 	"opencli/internal/caddy"
 	"opencli/internal/cli"
@@ -113,6 +114,7 @@ func del(args []string) int {
 
 	// 2. get docker context and user ID from database
 	j.userInfo()
+	retire := delBackups(j.username, j.context)
 
 	// 3. in parallel: delete emails, delete ftp accounts, files of the domains, homedir, postfwd limits
 	j.deleteEmails()
@@ -135,6 +137,8 @@ func del(args []string) int {
 	if err := j.deleteRows(); err != nil {
 		cli.Fail("ERROR: The files of '%s' are deleted but the account is still in the database, run the same command again when the database works.", username)
 	}
+
+	retire()
 
 	// only after the domains are gone, Caddy can't reload while one still imports it
 	os.Remove("/etc/openpanel/caddy/deny/" + j.context + ".ips")
@@ -528,6 +532,34 @@ func delRefreshResellers() {
 		n, err := db.Cmd("SELECT COUNT(*) FROM users WHERE owner='"+db.Escape(r)+"';", "-N").Out()
 		if err == nil {
 			jqSetNumber(f, "current_accounts", n)
+		}
+	}
+}
+
+// delBackups stops a running backup of the account. Its backups stay at the destination, retire puts the key where a new account with that name can't use it
+func delBackups(username, ctx string) (retire func()) {
+	if ctx == "" {
+		return func() {}
+	}
+	f := strings.SplitN(db.Value("SELECT CONCAT(IFNULL(u.owner,''), '|', IFNULL(p.name,'')) FROM users u LEFT JOIN plans p ON p.id = u.plan_id WHERE u.server = '"+db.Escape(ctx)+"' LIMIT 1"), "|", 2)
+	a := backupsv2.KitAccount{Username: username, Context: ctx, Owner: f[0]}
+	if len(f) > 1 {
+		a.Plan = f[1]
+	}
+	if a.Owner == "root" {
+		a.Owner = ""
+	}
+	k, err := backupsv2.Handoff(a, time.Minute)
+	if err != nil {
+		k, err = backupsv2.MakeKit(a)
+	}
+	return func() {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: the backup key of '%s' could not be read: %v\n", username, err)
+			k = backupsv2.Kit{Account: a}
+		}
+		if err := backupsv2.Retire(k); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: the backup key of '%s' is still in place: %v\n", username, err)
 		}
 	}
 }
