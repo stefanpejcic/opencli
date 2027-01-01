@@ -41,6 +41,7 @@ import (
 	"io/fs"
 	"math/big"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -383,11 +384,14 @@ func (j *addJob) loadOnionKeys() {
 	}
 }
 
+// the panel used to write the file with 4 spaces
+var torService = regexp.MustCompile(`(?m)^ {2,4}tor:`)
+
 func (j *addJob) setupOnion() {
 	if !j.onion {
 		return
 	}
-	if !strings.Contains(conf.Read(torHome(j.ctx)+"/docker-compose.yml"), "\n  tor:") {
+	if !torService.MatchString(conf.Read(torHome(j.ctx) + "/docker-compose.yml")) {
 		j.die("There is no tor service in docker-compose.yml of " + j.user + ".")
 	}
 	undo, err := setupOnion(j.ctx, j.domain, j.webServer, j.onionPub, j.onionSec)
