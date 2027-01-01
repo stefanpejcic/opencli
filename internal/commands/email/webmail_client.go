@@ -51,6 +51,8 @@ var (
 	golubEnvFile = mailDir + "/golub.env"
 	golubSSOKey  = "/etc/openpanel/openpanel/golub_sso.key"
 	dovecotKey   = "/etc/openpanel/openpanel/dovecot_master.key"
+	brandAppsEnv = "/etc/openpanel/openpanel/brand-apps/brand.env"
+	webmailYML   = srvCompose
 )
 
 // the panel logs into dovecot as <email>*openpanel for both clients
@@ -286,12 +288,46 @@ func golubEnv() (string, error) {
 	content := "GOLUB_SECRET_KEY=" + strings.TrimSpace(secret) + "\n" +
 		"GOLUB_SSO_SECRET=" + sso + "\n" +
 		"GOLUB_MASTER_USER=" + dovecotMasterUser + "\n" +
-		"GOLUB_MASTER_PASSWORD=" + master + "\n"
+		"GOLUB_MASTER_PASSWORD=" + master + "\n" + golubBrand()
 	tmp := golubEnvFile + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		return "", err
 	}
 	return master, os.Rename(tmp, golubEnvFile)
+}
+
+// golubBrand is the name, logos and icon from Settings > OpenPanel > Branding, OpenAdmin keeps them in brand-apps.
+// Golub doesn't start when it can't read a logo, so a logo needs the mount in compose.yml and the file
+func golubBrand() string {
+	out := ""
+	if !conf.IsFile(brandAppsEnv) {
+		// written by hand, kept
+		for _, l := range conf.Lines(golubEnvFile) {
+			if strings.HasPrefix(l, "GOLUB_BRAND_") {
+				out += l + "\n"
+			}
+		}
+		return out
+	}
+	if v, _ := conf.Raw(golubEnvFile, "GOLUB_BRAND_ACCENT"); v != "" {
+		out += "GOLUB_BRAND_ACCENT=" + v + "\n"
+	}
+	if v, _ := conf.Raw(brandAppsEnv, "NAME"); v != "" {
+		out += "GOLUB_BRAND_NAME=" + v + "\n"
+	}
+	if !strings.Contains(conf.Read(webmailYML), "/brand-apps:/brand") {
+		return out
+	}
+	logo := false
+	for _, k := range []string{"LOGO", "LOGO_DARK", "ICON"} {
+		v, _ := conf.Raw(brandAppsEnv, k)
+		if v == "" || !conf.IsFile(filepath.Join(filepath.Dir(brandAppsEnv), filepath.Base(v))) || (k == "LOGO_DARK" && !logo) {
+			continue
+		}
+		logo = logo || k == "LOGO"
+		out += "GOLUB_BRAND_" + k + "=" + v + "\n"
+	}
+	return out
 }
 
 // KeyFile is keyFile for panel-svc, which hands the panel tokens made with these keys instead of the keys

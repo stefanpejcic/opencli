@@ -53,6 +53,48 @@ func TestGolubEnvKeepsSessionKey(t *testing.T) {
 	}
 }
 
+func TestGolubEnvHasTheBrand(t *testing.T) {
+	dir := t.TempDir()
+	oldBrand, oldCompose := brandAppsEnv, webmailYML
+	t.Cleanup(func() { brandAppsEnv, webmailYML = oldBrand, oldCompose })
+	golubEnvFile = filepath.Join(dir, "golub.env")
+	golubSSOKey = filepath.Join(dir, "sso.key")
+	dovecotKey = filepath.Join(dir, "dovecot.key")
+	brandAppsEnv = filepath.Join(dir, "brand-apps", "brand.env")
+	webmailYML = filepath.Join(dir, "compose.yml")
+	os.Mkdir(filepath.Dir(brandAppsEnv), 0o755)
+	env := func() string {
+		t.Helper()
+		if _, err := golubEnv(); err != nil {
+			t.Fatal(err)
+		}
+		return conf.Read(golubEnvFile)
+	}
+	os.WriteFile(golubEnvFile, []byte("GOLUB_BRAND_NAME=Mine\nGOLUB_BRAND_ACCENT=#112233\n"), 0o600)
+	if got := env(); !strings.Contains(got, "GOLUB_BRAND_NAME=Mine\n") {
+		t.Errorf("without branding in OpenAdmin the lines of the admin stay: %s", got)
+	}
+	os.WriteFile(brandAppsEnv, []byte("NAME=Acme Hosting\nLOGO=/brand/logo.svg\nLOGO_DARK=/brand/logo_dark.svg\nICON=/brand/favicon.png\n"), 0o644)
+	os.WriteFile(filepath.Join(dir, "brand-apps", "favicon.png"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "brand-apps", "logo.svg"), []byte("<svg/>"), 0o644)
+	got := env()
+	if !strings.Contains(got, "GOLUB_BRAND_NAME=Acme Hosting\n") || strings.Contains(got, "Mine") || !strings.Contains(got, "ACCENT=#112233") {
+		t.Errorf("name: %s", got)
+	}
+	if strings.Contains(got, "GOLUB_BRAND_LOGO") {
+		t.Errorf("a logo without the mount stops Golub: %s", got)
+	}
+	os.WriteFile(webmailYML, []byte("services:\n  golub:\n    volumes:\n      - /etc/openpanel/openpanel/brand-apps:/brand:ro\n"), 0o644)
+	got = env()
+	if !strings.Contains(got, "GOLUB_BRAND_LOGO=/brand/logo.svg\n") || strings.Contains(got, "LOGO_DARK") || !strings.Contains(got, "GOLUB_BRAND_ICON=/brand/favicon.png\n") {
+		t.Errorf("only the logo that exists: %s", got)
+	}
+	os.WriteFile(brandAppsEnv, []byte("NAME=\nLOGO=\nLOGO_DARK=\n"), 0o644)
+	if got = env(); strings.Contains(got, "BRAND_NAME") || strings.Contains(got, "LOGO") {
+		t.Errorf("not cleared: %s", got)
+	}
+}
+
 const golubTestCompose = `services:
   roundcube:
     container_name: openadmin_roundcube
