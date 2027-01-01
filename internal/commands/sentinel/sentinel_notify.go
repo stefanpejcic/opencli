@@ -266,6 +266,19 @@ func (r *run) writeAlert(severity, category, title, message, more, details strin
 	}
 }
 
+// actionByPerson is false for what the server reports on its own, whoever started the command didn't cause it
+func actionByPerson(action string) bool {
+	if action == "user_quota" {
+		return false
+	}
+	for _, p := range []string{"user_", "domains_", "ftp_", "admin_", "reseller_", "waf"} {
+		if strings.HasPrefix(action, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // user actions logged by other opencli commands via --action, only if the admin enabled that action
 func (r *run) writeActionNotification(action, title, message, severity, details, mergeKey, noSend string) {
 	if titleSnoozed(title) {
@@ -286,13 +299,20 @@ func (r *run) writeActionNotification(action, title, message, severity, details,
 		d = ojson.New()
 	}
 	d.Set("action", action)
+	who := ""
+	if actionByPerson(action) {
+		if a := notify.Actor(); a != nil {
+			d.Set("actor", a)
+			who = "\n" + notify.ActorText(a)
+		}
+	}
 	details = ojson.Compact(d)
 	// same merge key value as an earlier entry means it's an update to that one, e.g. a scan that finished
 	if mergeKey == "" || !notify.Merge(mergeKey, severity, title, message, details) {
 		notify.Add("no", "unread", severity, "action", action, title, message, details)
 	}
 	if noSend == "" {
-		r.sendNotification(severity, title, message)
+		r.sendNotification(severity, title, message+who)
 	}
 }
 

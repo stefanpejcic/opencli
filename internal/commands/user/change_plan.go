@@ -296,6 +296,9 @@ func changePlan(args []string) int {
 		} else {
 			fmt.Printf("Plan changed successfully for user %s from %s to %s\n", c.username, c.curPlanName, c.newPlanName)
 		}
+		if curPlanID != c.newPlanID {
+			sentinelBg("--action=user_plan", "--title=User account plan changed", fmt.Sprintf("--message=Plan of user account '%s' was changed from '%s' to '%s'.", c.username, c.curPlanName, c.newPlanName))
+		}
 	} else {
 		fmt.Println("Error: Could not update plan_id in database — is MariaDB running?")
 	}

@@ -43,6 +43,8 @@ import (
 	"opencli/internal/clamav"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/notify"
+	"opencli/internal/ojson"
 	"opencli/internal/podman"
 	"opencli/internal/redis"
 	"opencli/internal/sh"
@@ -51,12 +53,47 @@ import (
 // builds an alert body: what failed, what sentinel did about it, where to look next and the last log lines
 func alertDetails(what, did, check, logs string) string {
 	msg := what + " " + did + " Check with: " + check
-	if logs != "" {
+	if logs = strings.TrimSpace(notify.CleanLog(logs)); logs != "" {
 		msg += "\n\nLast log lines:\n" + logs
 	} else {
 		msg += "\n\nNo log output."
 	}
 	return msg
+}
+
+// containerFacts is what podman knows about a container that doesn't start, OpenAdmin explains the exit code
+func containerFacts(name string) string {
+	d := ojson.New().Set("kind", "service").Set("service", name)
+	out := tmo(10, "podman", "inspect", "--format", "{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.Error}}", name).NoErr().Str()
+	return serviceFacts(d, strings.SplitN(out, "|", 4))
+}
+
+// unitFacts is the same for a systemd service
+func unitFacts(unit string) string {
+	d := ojson.New().Set("kind", "service").Set("service", unit).Set("systemd", true)
+	v := map[string]string{}
+	for _, l := range strings.Split(sh.C("systemctl", "show", "-p", "ActiveState,ExecMainStatus,Result", unit).NoErr().Str(), "\n") {
+		k, val, _ := strings.Cut(l, "=")
+		v[k] = val
+	}
+	return serviceFacts(d, []string{v["ActiveState"], v["ExecMainStatus"], strconv.FormatBool(v["Result"] == "oom-kill"), ""})
+}
+
+func serviceFacts(d *ojson.Object, f []string) string {
+	if len(f) == 4 && f[0] != "" {
+		d.Set("state", f[0])
+		// one that runs or never started has no exit code, podman says 0
+		if n, err := strconv.Atoi(f[1]); err == nil && f[0] != "running" && f[0] != "active" && (f[0] != "created" || n != 0) {
+			d.Set("exit_code", n)
+		}
+		if f[2] == "true" {
+			d.Set("oom_killed", true)
+		}
+		if e := strings.TrimSpace(notify.CleanLog(f[3])); e != "" {
+			d.Set("error", e)
+		}
+	}
+	return ojson.Compact(d)
 }
 
 func isActive(svc string) bool { return sh.C("systemctl", "is-active", "--quiet", svc).Run() == nil }
@@ -100,7 +137,7 @@ func (r *run) checkServiceStatus(svc, title string) {
 		r.status = 2
 		r.printf("%s Failed to restart %s.\n", cFail, svc)
 		log = sh.C("journalctl", "-n", "5", "-u", svc, "--no-pager").NoErr().Str()
-		r.writeNotification("critical", "service", title, alertDetails(svc+" "+reason+".", "Sentinel ran 'systemctl restart "+svc+"', but it is still not running.", "systemctl status "+svc+" and journalctl -u "+svc+" -n 50", log), "")
+		r.writeNotification("critical", "service", title, alertDetails(svc+" "+reason+".", "Sentinel ran 'systemctl restart "+svc+"', but it is still not running.", "systemctl status "+svc+" and journalctl -u "+svc+" -n 50", log), unitFacts(svc))
 	}
 }
 
@@ -277,7 +314,7 @@ func (r *run) dockerCheckAfterRestart(svc, title, reason string) bool {
 	r.fail++
 	r.status = 2
 	r.printf("%s %s failed to restart.\n", cFail, svc)
-	r.writeNotification("critical", "service", title, alertDetails("Container "+svc+" "+reason+".", "Sentinel tried to start it, but it is still not running.", "podman ps -a --filter name="+svc+" and podman logs "+svc, dockerLog(svc)), "")
+	r.writeNotification("critical", "service", title, alertDetails("Container "+svc+" "+reason+".", "Sentinel tried to start it, but it is still not running.", "podman ps -a --filter name="+svc+" and podman logs "+svc, dockerLog(svc)), containerFacts(svc))
 	return false
 }
 
@@ -323,7 +360,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 				r.fail++
 				r.status = 2
 				r.printf("%s caddy still unresponsive after restart.\n", cFail)
-				r.writeNotification("critical", "service", title, alertDetails("Caddy is running but not responding on http://localhost/check, so websites may be down.", "Sentinel recreated the container, but it still does not respond.", "podman logs caddy", dockerLog("caddy")), "")
+				r.writeNotification("critical", "service", title, alertDetails("Caddy is running but not responding on http://localhost/check, so websites may be down.", "Sentinel recreated the container, but it still does not respond.", "podman logs caddy", dockerLog("caddy")), containerFacts("caddy"))
 			}
 		case "openpanel":
 			if httpOKRetry(openpanelHTTPOK) {
@@ -352,7 +389,7 @@ func (r *run) dockerContainersStatus(svc, title string) {
 				r.fail++
 				r.status = 2
 				r.printf("%s openpanel still unresponsive after restart!\n", cFail)
-				r.writeNotification("critical", "service", title, alertDetails("OpenPanel is running but not responding on port 2083, so users can't log in.", "Sentinel recreated the container, but it still does not respond.", "podman logs openpanel", dockerLog("openpanel")), "")
+				r.writeNotification("critical", "service", title, alertDetails("OpenPanel is running but not responding on port 2083, so users can't log in.", "Sentinel recreated the container, but it still does not respond.", "podman logs openpanel", dockerLog("openpanel")), containerFacts("openpanel"))
 			}
 		default:
 			r.pass++
@@ -504,7 +541,7 @@ func (r *run) mysqlDockerContainersStatus() {
 			r.fail++
 			r.status = 2
 			r.println("    Error: MariaDB still not responding!")
-			r.writeNotification("critical", "service", title, alertDetails("MariaDB is running but not answering queries, so websites and OpenPanel can't reach their databases.", "Sentinel recreated the container, but it still does not respond after 30s.", "podman logs openpanel_mysql", dockerLog("openpanel_mysql")), "")
+			r.writeNotification("critical", "service", title, alertDetails("MariaDB is running but not answering queries, so websites and OpenPanel can't reach their databases.", "Sentinel recreated the container, but it still does not respond after 30s.", "podman logs openpanel_mysql", dockerLog("openpanel_mysql")), containerFacts("openpanel_mysql"))
 		}
 		return
 	}
@@ -522,7 +559,7 @@ func (r *run) mysqlDockerContainersStatus() {
 		writeInfoNotification("service", "MariaDB restarted successfully!", "The MariaDB container was not running. Sentinel started it and it responds again.")
 	} else {
 		r.println("    Error: MariaDB still not responding!")
-		r.writeNotification("critical", "service", title, alertDetails("The MariaDB container was not running, so websites and OpenPanel can't reach their databases.", "Sentinel started it, but it still does not respond after 30s.", "podman ps -a --filter name=openpanel_mysql and podman logs openpanel_mysql", dockerLog("openpanel_mysql")), "")
+		r.writeNotification("critical", "service", title, alertDetails("The MariaDB container was not running, so websites and OpenPanel can't reach their databases.", "Sentinel started it, but it still does not respond after 30s.", "podman ps -a --filter name=openpanel_mysql and podman logs openpanel_mysql", dockerLog("openpanel_mysql")), containerFacts("openpanel_mysql"))
 	}
 }
 

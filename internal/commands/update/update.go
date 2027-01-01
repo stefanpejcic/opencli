@@ -270,9 +270,15 @@ func (u *updater) installPackage(pkg string, quiet bool) bool {
 
 // ---------------------- HELPERS ---------------------- #
 func (u *updater) writeNotification(severity, title, message, log string) {
-	details := ""
+	details, d := "", ojson.New()
 	if log != "" {
-		details = ojson.Compact(ojson.New().Set("log_file", log))
+		d.Set("log_file", log)
+	}
+	if a := notify.Actor(); a != nil {
+		d.Set("actor", a)
+	}
+	if len(d.Keys()) > 0 {
+		details = ojson.Compact(d)
 	}
 	notify.Add("no", "unread", severity, "update", "update", title, message, details)
 }

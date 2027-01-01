@@ -182,7 +182,7 @@ func (r *run) checkHelpers(helpers []panelHelper) {
 		r.status = 2
 		r.printf("%s Still down: %s.\n", cFail, strings.Join(broken, ", "))
 		log := sh.C("journalctl", "-n", "5", "-u", firstBroken, "--no-pager").NoErr().Str()
-		r.writeNotification("critical", "service", title, alertDetails("OpenPanel's "+strings.Join(broken, ", ")+" didn't answer.", "Sentinel restarted it, but it still doesn't answer.", "systemctl status "+firstBroken+" and journalctl -u "+firstBroken+" -n 50", log), "")
+		r.writeNotification("critical", "service", title, alertDetails("OpenPanel's "+strings.Join(broken, ", ")+" didn't answer.", "Sentinel restarted it, but it still doesn't answer.", "systemctl status "+firstBroken+" and journalctl -u "+firstBroken+" -n 50", log), unitFacts(firstBroken))
 	}
 	if len(fixed)+len(broken) == 0 {
 		r.pass++
