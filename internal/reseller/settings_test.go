@@ -55,6 +55,7 @@ func TestNormalize(t *testing.T) {
 		{"ns1", "-a.example.com", "", false},
 		{"theme", "default", "default", true},
 		{"theme", "modern", "modern", true},
+		{"theme", "graphite", "graphite", true},
 		{"theme", "notatheme", "", false},
 		{"theme", "../modern", "", false},
 	} {

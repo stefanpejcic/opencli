@@ -205,3 +205,14 @@ func TestCopyFileKeepsTheTarget(t *testing.T) {
 		t.Error("a missing source changed the target")
 	}
 }
+
+func TestBetaCountsAsItsRelease(t *testing.T) {
+	tags := []string{"2.1.2", "2.1.3", "2.2.0-beta"}
+	got, err := versionsBetween("2.1.3", releaseOf("2.2.0-beta"), func() []string { return addBeta(tags, "2.2.0") })
+	if err != nil || len(got) != 1 || got[0] != "2.2.0" {
+		t.Errorf("got %v, %v", got, err)
+	}
+	if len(addBeta(tags, "2.3.0")) != 3 {
+		t.Error("a version nobody released was added")
+	}
+}

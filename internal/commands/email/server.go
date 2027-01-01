@@ -756,6 +756,22 @@ func srvInstall() {
 		cli.Errf("mv: cannot stat '%s/dovecot.cf': No such file or directory", mailDir)
 	}
 
+	// a new mail server starts with Golub, one that is installed already keeps its client
+	if strings.Contains(conf.Read(srvCompose), "\n  golub:") {
+		if _, err := golubEnv(); err != nil {
+			fmt.Printf("Warning: Golub could not be set up, webmail is Roundcube: %v\n", err)
+		} else {
+			setWebmailClient("golub")
+		}
+	}
+
+	// srvMasterLogin tries again when this fails
+	if key, err := keyFile(dovecotKey); err == nil {
+		if err := writeDovecotMaster(suConfigDir+"/dovecot-masters.cf", key); err != nil {
+			fmt.Printf("Warning: the webmail login from OpenPanel is set up after the start: %v\n", err)
+		}
+	}
+
 	srvSetSSL()
 	os.MkdirAll("/etc/openpanel/email/snappymail", 0o755)
 	os.Remove(mailDir + "/.env")
@@ -978,7 +994,9 @@ func srvUninstall() {
 	}
 	// https://github.com/stefanpejcic/OpenPanel/issues/1041#issuecomment-5123435885
 	srvService("remove", "Dovecot & Postfix", "", "")
-	srvService("remove", "Roundcube (Webmail)", "", "")
+	for _, client := range []string{"roundcube", "golub"} {
+		srvService("remove", wm.Name(client), "", "")
+	}
 
 	srvRun(sh.C("podman-compose", "down").Dir(mailDir).Timeout(30 * time.Second))
 	srvEmptyDir(mailDir)

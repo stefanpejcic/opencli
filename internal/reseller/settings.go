@@ -70,6 +70,9 @@ const hostHint = "use a hostname like ns1.example.com."
 // ThemesDir has a folder with a readme.txt for each installed panel theme
 var ThemesDir = "/etc/openpanel/openpanel/templates"
 
+// builtinTheme comes with OpenPanel and needs no folder
+const builtinTheme = "graphite"
+
 var (
 	plainURL  = rx.New(`^https?://[A-Za-z0-9._~:/?#@!&()*+,;=%\[\]-]+$`)
 	mailtoURL = rx.New(`^mailto:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+$`)
@@ -88,7 +91,7 @@ func brandNameValid(v string) bool {
 }
 
 func themeValid(v string) bool {
-	return v == "default" || (themeName.MatchString(v) && conf.IsFile(ThemesDir+"/"+v+"/readme.txt"))
+	return v == "default" || v == builtinTheme || (themeName.MatchString(v) && conf.IsFile(ThemesDir+"/"+v+"/readme.txt"))
 }
 
 // Normalize cleans a value from the command line and checks it, empty is always fine and means the server's own

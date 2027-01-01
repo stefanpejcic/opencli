@@ -101,3 +101,28 @@ func TestGolubSyncRoundcubeLeavesOthers(t *testing.T) {
 		}
 	}
 }
+
+func TestComposeImage(t *testing.T) {
+	text := "services:\n  mailserver:\n    image: mailserver/docker-mailserver:15.1.0\n  # another image: no\n  roundcube: # webmail\n    image: roundcube/roundcubemail\n" +
+		"  golub:\n    container_name: openadmin_golub\n    image: \"ghcr.io/stefanpejcic/golub:0.5.0\" # pinned\n  other:\n    image: ${X:-a}\n  empty:\n    build: .\nnetworks:\n"
+	for service, want := range map[string]string{
+		"roundcube": "docker.io/roundcube/roundcubemail", "golub": "ghcr.io/stefanpejcic/golub:0.5.0", "other": "", "empty": "", "nope": "",
+	} {
+		if got := composeImage(text, service); got != want {
+			t.Errorf("%s: %q, want %q", service, got, want)
+		}
+	}
+}
+
+func TestWriteDovecotMaster(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "config", "dovecot-masters.cf")
+	for range 2 {
+		if err := writeDovecotMaster(file, "secret"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := conf.Read(file)
+	if !strings.HasPrefix(got, dovecotMasterUser+"|{SHA512-CRYPT}$6$") || strings.Count(got, "\n") != 1 || strings.Contains(got, "secret") {
+		t.Fatalf("got %q", got)
+	}
+}

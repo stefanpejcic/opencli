@@ -375,7 +375,7 @@ func composeConfigValid(dir string) bool {
 
 func (u *updater) updatePHP() bool {
 	requirement.Command("podman-compose")
-	repoURL := "https://github.com/stefanpejcic/openpanel-configuration/archive/refs/heads/main.tar.gz"
+	repoURL := configRepoURL()
 	templateDir := "/etc/openpanel/docker/compose/2.0"
 	ts := time.Now().Format("20060102_150405")
 	tmpDir, _ := os.MkdirTemp("", "tmp.")

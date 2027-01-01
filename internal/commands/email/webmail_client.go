@@ -4,7 +4,7 @@
 // Usage: opencli email-webmail client [roundcube|golub]
 // Author: Stefan Pejcic
 // Created: 27.11.2026
-// Last Modified: 27.11.2026
+// Last Modified: 01.01.2027
 // Company: openpanel.com
 // Copyright (c) openpanel.com
 //
@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -85,6 +86,13 @@ func wmClient(args []string) int {
 		from = "roundcube"
 	}
 
+	// downloaded first, webmail is down only for the switch itself and stays as it is without internet
+	if err := pullWebmail(to); err != nil {
+		fmt.Printf("Error: %v. The webmail client was not changed.\n", err)
+		return 1
+	}
+
+	was := wm.Service()
 	// both listen on 8080, so the old one has to be gone first; plain podman, compose down and --force-recreate would take the mailserver with them
 	sh.C("podman", "stop", "-t", "10", "openadmin_"+from).Quiet().Run()
 	if err := keepRoundcubeDB(); err != nil {
@@ -96,19 +104,58 @@ func wmClient(args []string) int {
 	setWebmailClient(to)
 	podman.ForceRemove("openadmin_" + from)
 	podman.ForceRemove("openadmin_" + to)
-	up := []string{"up", "-d", "--no-deps", to}
-	if !podman.IsRunning(container) {
-		// a stopped mailserver has to come up with it
-		up = []string{"up", "-d", to}
-	}
-	if err := sh.C("podman-compose", up...).Dir(mailDir).Timeout(180 * time.Second).Quiet().Run(); err != nil || !waitRunning("openadmin_"+to, 30*time.Second) {
-		fmt.Printf("Error: %s did not start, check: podman logs openadmin_%s\n", to, to)
+	if !startWebmail(to) {
+		podman.ForceRemove("openadmin_" + to)
+		setWebmailClient(was)
+		if was != to && startWebmail(was) {
+			fmt.Printf("Error: %s did not start, so users still have %s. Try again with: opencli email-webmail client %s\n", to, was, to)
+			return 1
+		}
+		fmt.Printf("Error: %s did not start, check: cd %s && podman-compose up -d --no-deps %s\n", to, mailDir, was)
 		return 1
 	}
 	srvService("remove", wm.Name(from), "docker", "openadmin_"+from)
 	srvService("add", wm.Name(to), "docker", "openadmin_"+to)
 	fmt.Printf("Webmail client is now %s.\n", to)
 	return 0
+}
+
+// startWebmail creates the client's container and is true when it runs and stays up, restart: always hides one that quits right away
+func startWebmail(name string) bool {
+	// a stopped mailserver has to come up with it
+	up := []string{"up", "-d", name}
+	if podman.IsRunning(container) {
+		up = []string{"up", "-d", "--no-deps", name}
+		if wrapper, err := podmanWithoutHashes(); err == nil {
+			defer os.Remove(wrapper)
+			up = append([]string{"--podman-path", wrapper}, up...)
+		}
+	}
+	if sh.C("podman-compose", up...).Dir(mailDir).Timeout(180*time.Second).Quiet().Run() != nil || !waitRunning("openadmin_"+name, 30*time.Second) {
+		return false
+	}
+	time.Sleep(3 * time.Second)
+	restarts, err := sh.C("podman", "inspect", "-f", "{{.RestartCount}}", "openadmin_"+name).Out()
+	return err == nil && strings.TrimSpace(restarts) == "0" && podman.IsRunning("openadmin_"+name)
+}
+
+// podmanWithoutHashes keeps the mailserver running: podman-compose 1.3 ignores --no-deps and recreates it after any change in the file, without hashes it sees no change
+func podmanWithoutHashes() (string, error) {
+	f, err := os.CreateTemp("/root", ".podman-")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString("#!/bin/sh\n[ \"$1\" = ps ] && case \"$*\" in *config-hash*) exit 0;; esac\nexec podman \"$@\"\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(f.Name(), 0o700)
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return f.Name(), err
 }
 
 func waitRunning(name string, max time.Duration) bool {
@@ -118,6 +165,43 @@ func waitRunning(name string, max time.Duration) bool {
 		}
 	}
 	return false
+}
+
+// pullWebmail downloads the client's image when the server doesn't have it yet
+func pullWebmail(name string) error {
+	image := composeImage(conf.Read(srvCompose), name)
+	if image == "" || sh.C("podman", "image", "exists", image).Quiet().OK() {
+		return nil
+	}
+	fmt.Printf("Downloading %s...\n", image)
+	if sh.C("podman", "pull", "-q", image).Timeout(10*time.Minute).Quiet().Run() != nil {
+		return fmt.Errorf("%s could not be downloaded", image)
+	}
+	return nil
+}
+
+// composeImage is the image: line of a service, "" when it has none or a variable in it
+func composeImage(text, service string) string {
+	in := false
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case strings.HasPrefix(l, "  ") && !strings.HasPrefix(l, "   ") && !strings.HasPrefix(t, "#") && t != "":
+			in = strings.TrimSpace(strings.SplitN(t, "#", 2)[0]) == service+":"
+		case in && strings.HasPrefix(t, "image:"):
+			f := strings.Fields(strings.TrimPrefix(t, "image:"))
+			if len(f) == 0 || strings.Contains(f[0], "$") {
+				return ""
+			}
+			name := strings.Trim(f[0], `"'`)
+			// without a registry podman asks which one
+			if host, _, ok := strings.Cut(name, "/"); ok && !strings.ContainsAny(host, ".:") && host != "localhost" {
+				name = "docker.io/" + name
+			}
+			return name
+		}
+	}
+	return ""
 }
 
 func setWebmailClient(name string) {
@@ -172,24 +256,30 @@ func golubSyncRoundcube(file string) {
 	fmt.Printf("Golub connects to %s with TLS, like Roundcube.\n", host)
 }
 
-// golubWriteEnv keeps the session key so users stay logged in, and refreshes the rest on every switch
+// golubWriteEnv is golubEnv with the master login set up in a mail server that already runs
 func golubWriteEnv() error {
+	master, err := golubEnv()
+	if err == nil && !ensureDovecotMaster(master) {
+		fmt.Println("Warning: could not set the dovecot master user, logging in from OpenPanel will not work until the mailserver is running.")
+	}
+	return err
+}
+
+// golubEnv keeps the session key so users stay logged in, and refreshes the rest on every switch
+func golubEnv() (string, error) {
 	sso, err := keyFile(golubSSOKey)
 	if err != nil {
-		return fmt.Errorf("SSO key %s: %w", golubSSOKey, err)
+		return "", fmt.Errorf("SSO key %s: %w", golubSSOKey, err)
 	}
 	master, err := keyFile(dovecotKey)
 	if err != nil {
-		return fmt.Errorf("dovecot master key %s: %w", dovecotKey, err)
-	}
-	if !ensureDovecotMaster(master) {
-		fmt.Println("Warning: could not set the dovecot master user, logging in from OpenPanel will not work until the mailserver is running.")
+		return "", fmt.Errorf("dovecot master key %s: %w", dovecotKey, err)
 	}
 	secret, _ := conf.Raw(golubEnvFile, "GOLUB_SECRET_KEY")
 	if strings.TrimSpace(secret) == "" {
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
-			return err
+			return "", err
 		}
 		secret = base64.StdEncoding.EncodeToString(b)
 	}
@@ -199,9 +289,9 @@ func golubWriteEnv() error {
 		"GOLUB_MASTER_PASSWORD=" + master + "\n"
 	tmp := golubEnvFile + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
-		return err
+		return "", err
 	}
-	return os.Rename(tmp, golubEnvFile)
+	return master, os.Rename(tmp, golubEnvFile)
 }
 
 // KeyFile is keyFile for panel-svc, which hands the panel tokens made with these keys instead of the keys
@@ -234,6 +324,32 @@ func keyFile(path string) (string, error) {
 	return key, err
 }
 
+// writeDovecotMaster adds the master user before the first start, the mail server reads the file once and then waits for a mailbox
+func writeDovecotMaster(file, pass string) error {
+	if strings.Contains("\n"+conf.Read(file), "\n"+dovecotMasterUser+"|") {
+		return nil
+	}
+	hash, err := sh.C("openssl", "passwd", "-6", "-stdin").Stdin(pass + "\n").Out()
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(hash, "$6$") {
+		return errors.New("openssl made no SHA-512 hash")
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(dovecotMasterUser + "|{SHA512-CRYPT}" + strings.TrimSpace(hash) + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
 // ensureDovecotMaster is what the panel does on startup, needed here when the key was just made
 func ensureDovecotMaster(pass string) bool {
 	if !podman.IsRunning(container) {
@@ -243,6 +359,8 @@ func ensureDovecotMaster(pass string) bool {
 	exists := err == nil && strings.Contains(out, dovecotMasterUser)
 	check := `h=$(grep "^` + dovecotMasterUser + `|" /tmp/docker-mailserver/dovecot-masters.cf | cut -d"|" -f2-); [ -n "$h" ] && doveadm pw -t "$h" -p "$1" >/dev/null 2>&1`
 	if exists && sh.C("podman", "exec", container, "sh", "-c", check, "sh", pass).Quiet().OK() {
+		// dovecot misses one that was added before the first mailbox, a changed checksum makes the mail server load it
+		sh.C("podman", "exec", container, "sh", "-c", `grep -q "^`+dovecotMasterUser+`:" /etc/dovecot/masterdb || `+strings.Replace(suForceReload, "postfix-accounts", "dovecot-masters", 1)).Quiet().Run()
 		return true
 	}
 	action := "add"

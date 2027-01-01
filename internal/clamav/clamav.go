@@ -87,7 +87,7 @@ func IdleMinutes() int { return idleMinutes(conf.Env(envFile, "CLAMAV_IDLE_STOP"
 
 func idleMinutes(v string) int {
 	v = strings.TrimSpace(conf.StripQuotes(v))
-	// the update to 2.1.4 adds it, panels before that can't start a stopped ClamAV
+	// the update to 2.2.0 adds it, panels before that can't start a stopped ClamAV
 	if v == "" {
 		return 0
 	}

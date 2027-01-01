@@ -39,6 +39,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -90,10 +91,23 @@ const (
 	openadminRestartFlag = "/root/openadmin_restart_needed"
 	updateLock           = "/var/lock/openpanel_update.lock"
 	updateMaxRuntime     = 1800 // update gets killed and its lock counts as stale after 30min
-	configRepoURL        = "https://github.com/stefanpejcic/openpanel-configuration/archive/refs/heads/main.tar.gz"
 )
 
 // ---------------------- COLOR CODES ---------------------- #
+
+// a beta takes the configuration from the branch named after its version, everything else from main
+var configBranch = "main"
+
+func configRepoURL() string {
+	return "https://github.com/stefanpejcic/openpanel-configuration/archive/refs/heads/" + configBranch + ".tar.gz"
+}
+
+func configRawURL() string {
+	return "https://raw.githubusercontent.com/stefanpejcic/openpanel-configuration/refs/heads/" + configBranch + "/"
+}
+
+// releaseOf is the version a beta becomes, 2.2.0 for 2.2.0-beta
+func releaseOf(version string) string { return strings.TrimSuffix(version, "-beta") }
 
 // var so tests can change it
 var skipVersionsFile = "/etc/openpanel/upgrade/skip_versions"
@@ -183,6 +197,7 @@ Examples:
     opencli update --force         # Force update regardless of settings
     opencli update --force --no-restart # Update, restart services manually later
     opencli update --panel beta    # Update OpenPanel UI to the nightly-release
+    opencli update --force beta    # Full update to the newest beta, for test servers
     opencli update --translations  # Update translation files and restart OpenPanel UI
     opencli update --system        # Update system packages and kernel
     opencli update --compose --env # Update both user templates
@@ -290,6 +305,18 @@ func getLocalVersion() string {
 // ---------------------- GET AVAILABLE ---------------------- #
 func (u *updater) getRemoteVersion(beta bool) string {
 	return newestTag(u.remoteTags(), beta)
+}
+
+// addBeta puts release in the list of tags when only its beta is out
+func addBeta(tags []string, release string) []string {
+	if slices.Contains(tags, release+"-beta") && !slices.Contains(tags, release) {
+		return append(slices.Clone(tags), release)
+	}
+	return tags
+}
+
+func (u *updater) tagsWith(release string) func() []string {
+	return func() []string { return addBeta(u.remoteTags(), release) }
 }
 
 func (u *updater) remoteTags() []string {
@@ -478,7 +505,13 @@ func (u *updater) runUpdateImmediately(version string) int {
 	u.info("Update log: " + u.logFile)
 	u.writeNotification("info", "OpenPanel update started", "Started update to version "+version+".", u.logFile)
 
-	scripts, err := versionsBetween(u.localVer, version, u.remoteTags)
+	release := releaseOf(version)
+	if release != version {
+		configBranch = release
+		// the update script downloads single files from there
+		os.Setenv("PAGES_RAW", strings.TrimSuffix(configRawURL(), "/"))
+	}
+	scripts, err := versionsBetween(u.localVer, release, u.tagsWith(release))
 	if err == nil {
 		// before anything changes: once the new version is written nothing else knows which scripts are left
 		err = writePending(mergePending(readPending(), scripts))
@@ -580,12 +613,12 @@ func (u *updater) runUpdateImmediately(version string) int {
 	}
 
 	// ---------------------- 7. DOWNLOAD OPENADMIN FILES FROM GITHUB
-	u.updateOpenadmin(version, false)
+	u.updateOpenadmin(release, false)
 
 	caddyRan := podman.IsRunning("caddy")
 
 	// ---------------------- 8. RUN VERSION-SPECIFIC FILES IF EXIST
-	u.runPendingScripts(version)
+	u.runPendingScripts(release)
 
 	// 9. regenerate logrotate configs, only server-logrotate writes them so fixes never reach existing servers otherwise
 	u.log("Regenerating logrotate configs")
@@ -797,7 +830,7 @@ func (u *updater) runCustomPostupdateScript() {
 // ---------------------- RUNS AFTER UPDATE ---------------------- #
 func (u *updater) updateModules(noLog bool) bool {
 	u.say(noLog, "Updating OpenAdmin modules")
-	url := "https://raw.githubusercontent.com/stefanpejcic/openpanel-configuration/refs/heads/main/openadmin/config/features.json"
+	url := configRawURL() + "openadmin/config/features.json"
 	features := "/etc/openpanel/openadmin/config/features.json"
 	tmp := features + ".tmp"
 	code := curlDownload(url, tmp, 10*time.Second, 60*time.Second, 2)
@@ -815,7 +848,7 @@ func (u *updater) updateModules(noLog bool) bool {
 
 func (u *updater) updateComposeTemplate(file string) bool {
 	dir := "/etc/openpanel/docker/compose/2.0"
-	url := "https://raw.githubusercontent.com/stefanpejcic/openpanel-configuration/refs/heads/main/docker/compose/2.0/" + file
+	url := configRawURL() + "docker/compose/2.0/" + file
 	t, err := os.CreateTemp("", "tmp.")
 	if err != nil {
 		return false
@@ -1248,7 +1281,7 @@ func (u *updater) fetchRelease(base, asset, dest string) int {
 func (u *updater) runUpdateLocked(from, to string) int {
 	// every version in between can take its own time, a fixed limit stopped updates over many versions halfway
 	n := len(readPending())
-	if v, err := versionsBetween(from, to, u.remoteTags); err == nil {
+	if v, err := versionsBetween(from, releaseOf(to), u.tagsWith(releaseOf(to))); err == nil {
 		n += len(v)
 	}
 	limit := updateMaxRuntime + scriptsTime(n)
@@ -1316,6 +1349,16 @@ func (u *updater) checkUpdate(force bool) int {
 		return finish(0)
 	}
 
+	if u.beta && force {
+		base := u.getRemoteVersion(true)
+		if base == "" || compareVersions(local, base) == 1 {
+			u.err("There is no beta newer than version " + local)
+			return 1
+		}
+		u.info("Installing the beta version " + base + "-beta")
+		return u.runUpdateLocked(local, base+"-beta")
+	}
+
 	remote := latestFromCheck()
 
 	if remote == "" || remote == "null" {
@@ -1360,8 +1403,8 @@ func (u *updater) fetchConfigurationRepo() bool {
 	}
 	u.configTmp, _ = os.MkdirTemp("", "tmp.")
 	u.info("Downloading configuration files from github")
-	if wgetDownload(bgCtx(), configRepoURL, u.configTmp+"/cfg.tar.gz", 30*time.Second, 2) != 0 || !sh.C("tar", "-xzf", u.configTmp+"/cfg.tar.gz", "-C", u.configTmp).OK() {
-		u.err("Failed to download " + configRepoURL)
+	if wgetDownload(bgCtx(), configRepoURL(), u.configTmp+"/cfg.tar.gz", 30*time.Second, 2) != 0 || !sh.C("tar", "-xzf", u.configTmp+"/cfg.tar.gz", "-C", u.configTmp).OK() {
+		u.err("Failed to download " + configRepoURL())
 		os.RemoveAll(u.configTmp)
 		u.configTmp = ""
 		return false
