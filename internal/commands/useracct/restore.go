@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/commands/domainsadd"
 	"opencli/internal/conf"
+	"opencli/internal/crons"
 	"opencli/internal/db"
 	"opencli/internal/domainlock"
 	"opencli/internal/ftplock"
@@ -1642,6 +1643,10 @@ func (r *restoreJob) restoreDocker() {
 			}
 		}
 	}
+	// an archive from before docker-crons, on a server that doesn't have it yet the account keeps its cron container
+	if crons.Scheduled() && !sh.Opencli("docker-crons", "migrate", r.context).Quiet().OK() {
+		r.warn("The cron jobs still run in the account's own cron container, see why with: opencli docker-crons migrate " + r.context)
+	}
 	f := r.work + "/docker/containers.txt"
 	if !conf.IsFile(f) || !conf.IsFile(podman.ComposeFile(r.context)) {
 		return
@@ -1654,6 +1659,9 @@ func (r *restoreJob) restoreDocker() {
 		return
 	}
 	names := slices.DeleteFunc(strings.Fields(containers), func(n string) bool { return !restoreContainerRe.MatchString(n) })
+	if !crons.HasService(conf.Read(podman.ComposeFile(ctx))) {
+		names = slices.DeleteFunc(names, func(n string) bool { return n == "cron" })
+	}
 	// every .onion domain was skipped, Tor would have nothing to do
 	if !domainsadd.HasOnions(ctx) {
 		names = slices.DeleteFunc(names, func(n string) bool { return n == "tor" })

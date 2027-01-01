@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"opencli/internal/cli"
+	"opencli/internal/crons"
 	"opencli/internal/db"
 	"opencli/internal/grant"
 	"opencli/internal/notify"
@@ -239,12 +240,12 @@ func (r *backupRun) reindex(username, ctx string) {
 	}
 }
 
-// docker-proxy we started only for this backup goes back down unless the user's cron jobs need it
+// docker-proxy we started only for this backup goes back down unless the account's own cron service needs it
 func (r *backupRun) stopProxy(ctx string) {
 	if !r.proxyStarted {
 		return
 	}
-	if backupJobRe.MatchString(backupRead("/home/" + ctx + "/crons.ini")) {
+	if crons.HasService(backupRead(podman.ComposeFile(ctx))) && backupJobRe.MatchString(backupRead("/home/"+ctx+"/crons.ini")) {
 		return
 	}
 	podman.Ctx(ctx, "stop", "docker-proxy").Quiet().Run()

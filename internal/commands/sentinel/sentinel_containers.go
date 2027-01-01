@@ -51,6 +51,7 @@ import (
 
 	"opencli/internal/clamav"
 	"opencli/internal/conf"
+	"opencli/internal/crons"
 	"opencli/internal/db"
 	"opencli/internal/dnsguard"
 	"opencli/internal/domainlock"
@@ -301,7 +302,8 @@ func planConditionalContainers(u string) (needed, unneeded []string) {
 	cron, backup := false, false
 	// disabled jobs are fully commented out in crons.ini, so only count active [job-*] blocks
 	if regexp.MustCompile(`(?m)^[[:space:]]*\[job-`).MatchString(conf.Read(home + "/crons.ini")) {
-		cron = true
+		// only an account that still has its own cron service, opencli docker-crons runs the jobs of the others
+		cron = crons.HasService(conf.Read(home + "/docker-compose.yml"))
 	}
 	// backup if backup.env has any active remote backup config
 	if isFile(home+"/backup.env") && regexp.MustCompile(`(?m)^(WEBDAV_URL|AWS_S3_BUCKET_NAME|SSH_HOST_NAME|AZURE_STORAGE_ACCOUNT_NAME|DROPBOX_REMOTE_PATH)=`).MatchString(conf.Read(home+"/backup.env")) {
@@ -362,7 +364,7 @@ func unusedPHPContainers(u string, list containerList) []string {
 	if len(def) < 2 || len(ws) < 2 || ws[1] == "openlitespeed" || ws[1] == "litespeed" {
 		return nil
 	}
-	crons := conf.Read(home + "/crons.ini")
+	jobs := conf.Read(home + "/crons.ini")
 	var out []string
 	for _, c := range list {
 		name := c.name
@@ -371,7 +373,7 @@ func unusedPHPContainers(u string, list containerList) []string {
 			continue
 		}
 		// disabled jobs are commented out, so only an active container = line counts
-		if regexp.MustCompile(`(?m)^[ \t]*container[ \t]*=[ \t]*` + regexp.QuoteMeta(name) + `[ \t]*$`).MatchString(crons) {
+		if regexp.MustCompile(`(?m)^[ \t]*container[ \t]*=[ \t]*` + regexp.QuoteMeta(name) + `[ \t]*$`).MatchString(jobs) {
 			continue
 		}
 		if ws[1] == "caddy" {

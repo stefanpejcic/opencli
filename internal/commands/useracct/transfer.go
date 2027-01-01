@@ -1060,6 +1060,8 @@ func (t *transferJob) restoreContainers() {
 		}
 		t.log("Starting containers inside podman context on remote server ...")
 		t.remoteCompose("podman-compose up -d " + containers)
+		// does nothing on a server without docker-crons
+		t.ssh("opencli docker-crons migrate " + ctx + " >/dev/null 2>&1").Quiet().Run()
 	}
 }
 

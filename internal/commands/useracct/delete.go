@@ -47,6 +47,7 @@ import (
 	"opencli/internal/caddy"
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/crons"
 	"opencli/internal/db"
 	"opencli/internal/domainlock"
 	"opencli/internal/domlog"
@@ -463,6 +464,7 @@ func (j *delJob) deleteFiles() {
 		os.RemoveAll("/home/" + j.context)
 	}
 	os.RemoveAll(filepath.Join(conf.UsersDir, j.context))
+	crons.RemoveLogs(j.context)
 	// differs from the context after user-rename
 	if j.username != "" {
 		os.RemoveAll(filepath.Join(conf.UsersDir, j.username))

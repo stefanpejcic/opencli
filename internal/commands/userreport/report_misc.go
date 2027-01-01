@@ -40,6 +40,7 @@ import (
 	"unicode/utf8"
 
 	"opencli/internal/conf"
+	"opencli/internal/crons"
 	"opencli/internal/redis"
 	"opencli/internal/rx"
 	"opencli/internal/sh"
@@ -165,53 +166,10 @@ func cronNextRun(specS, tz string) string {
 	return ""
 }
 
-var (
-	cronSvcRe = rx.New(`^ +cron:$`)
-	svcKeyRe  = rx.New(`^ +[A-Za-z0-9_.-]+:$`)
-	tzRe      = rx.New(`\bTZ[=:]\s*(\S+)`)
-	tzVarRe   = rx.New(`^\$\{([A-Za-z0-9_]+)(:-([^}]*))?\}$`)
-)
-
-// cronTimezone follows the Cron Jobs page: TZ in the cron service's environment, else the host's when /etc/localtime is mounted, else UTC
+// cronTimezone follows the Cron Jobs page
 func (s *sec) cronTimezone() string {
-	var block []string
-	f, lvl := false, 0
-	for _, l := range awkLines(readFile("/home/" + s.u.context + "/docker-compose.yml")) {
-		if cronSvcRe.MatchString(l) {
-			f, lvl = true, len(leadSpaces.FindString(l))
-			continue
-		}
-		if f && svcKeyRe.MatchString(l) && len(leadSpaces.FindString(l)) <= lvl {
-			break
-		}
-		if f {
-			block = append(block, l)
-		}
-	}
-	b := strings.Join(block, "\n")
-	tz := ""
-	for _, l := range block {
-		if m := tzRe.FindStringSubmatch(l); m != nil {
-			tz = strings.NewReplacer(`"`, "", "'", "").Replace(m[1])
-			break
-		}
-	}
-	if m := tzVarRe.FindStringSubmatch(tz); m != nil {
-		tz = or(s.u.userEnv(m[1]), m[3])
-	}
-	switch {
-	case tz != "":
-		return tz
-	case strings.Contains(b, "/etc/localtime"):
-		if out, err := sh.C("timedatectl", "show", "-p", "Timezone", "--value").NoErr().Out(); err == nil {
-			return out
-		}
-		if c, err := os.ReadFile("/etc/timezone"); err == nil {
-			return trimNL(string(c))
-		}
-		return "UTC"
-	}
-	return "UTC"
+	h := "/home/" + s.u.context
+	return crons.Zone(readFile(h+"/docker-compose.yml"), readFile(h+"/.env"))
 }
 
 var (
@@ -270,6 +228,11 @@ func tzDate(tz, layout, dateFmt string) string {
 	return sh.C("date", dateFmt).Env("TZ=" + tz).NoErr().Str()
 }
 
+func lastLines(s string, n int) string {
+	l := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	return strings.Join(l[max(0, len(l)-n):], "\n")
+}
+
 func secCrons(s *sec) {
 	u := s.u
 	s.section("CRONS")
@@ -282,10 +245,16 @@ func secCrons(s *sec) {
 		s.row("Jobs", "none")
 		return
 	}
+	// without its own cron service the jobs are run by opencli docker-crons
+	own := crons.HasService(readFile("/home/" + u.context + "/docker-compose.yml"))
 	state := u.psField("cron", 2)
-	s.row("Cron service", or(state, "not created"))
 	logs := ""
-	if state != "" {
+	if own {
+		s.row("Cron service", or(state, "not created"))
+	} else {
+		logs = lastLines(crons.ReadLog(u.context), 5000)
+	}
+	if own && state != "" {
 		logs, _ = u.pod(20*time.Second, "logs", "--since", "168h", "--tail", "5000", "cron").Combined()
 	}
 
@@ -295,7 +264,7 @@ func secCrons(s *sec) {
 	for _, j := range jobs {
 		f := bread(j, "\t", 5)
 		name, dis, sched, ctr := f[0], f[1], f[2], f[3]
-		// ofelia logs [Job "name" (id)] Started, then Finished in ..., failed: true|false
+		// the log has [Job "name" (id)] Started, then Finished in ..., failed: true|false
 		jlog := grepLines(logs, func(l string) bool { return strings.Contains(l, `[Job "`+name+`"`) })
 		lastStarted, lastFinished := "", ""
 		for _, l := range jlog {
@@ -325,7 +294,17 @@ func secCrons(s *sec) {
 			next = cronNextRun(sched, tz)
 			// same check as the Cron Jobs page, ofelia reads 5 fields seconds first so "0 * * * *" runs every minute, not hourly
 			fields := len(strings.Fields(sched))
-			if !strings.HasPrefix(sched, "@") && fields == 5 {
+			if !own {
+				n := crons.Normalize(sched)
+				if !strings.HasPrefix(n, "@") {
+					n = "0 " + n
+				}
+				next = cronNextRun(n, tz)
+				if _, err := crons.Due(sched, time.Now(), ""); err != nil {
+					next = "invalid"
+					s.err(`Cron job "` + name + `" schedule "` + sched + `" is invalid, it needs 5 fields or an @daily style descriptor.`)
+				}
+			} else if !strings.HasPrefix(sched, "@") && fields == 5 {
 				next = cronNextRun(sched+" *", tz)
 				s.warn(`Cron job "` + name + `" schedule "` + sched + `" has 5 fields, cron reads the first one as seconds, so it doesn't run when a normal 5 field cron would. Add a seconds field first.`)
 			} else if !strings.HasPrefix(sched, "@") && fields != 6 {
@@ -344,7 +323,7 @@ func secCrons(s *sec) {
 
 	s.line("")
 	s.row("Jobs", fmt.Sprintf("%d (%d enabled)", len(jobs), nOn))
-	if nOn > 0 && state != "running" {
+	if own && nOn > 0 && state != "running" {
 		s.err(fmt.Sprintf("Cron service isn't running, none of the %d enabled job(s) run.", nOn))
 	}
 	if len(bad) > 0 {

@@ -51,6 +51,7 @@ import (
 
 	"opencli/internal/backups"
 	"opencli/internal/conf"
+	"opencli/internal/crons"
 	"opencli/internal/db"
 	"opencli/internal/phplisten"
 	"opencli/internal/podman"
@@ -625,6 +626,10 @@ func (r *xferRun) dropCrons() error {
 
 // xferCronReload makes cron read its file again, without jobs it stays off
 func xferCronReload(a *xferAccount) {
+	// opencli docker-crons reads the file every minute
+	if !crons.HasService(a.read("docker-compose.yml")) {
+		return
+	}
 	if !slices.ContainsFunc(strings.Split(a.read("crons.ini"), "\n"), func(l string) bool { return strings.HasPrefix(l, "[job-") }) {
 		xferPodman(a.ctx, "stop", "-t", "5", "cron").Quiet().Run()
 		return
@@ -962,6 +967,11 @@ func (r *xferRun) finishCrons() {
 	}
 	a, b := xferMySQL(r.p.from), xferMySQL(r.p.to)
 	wsA, wsB := r.p.from.env("WEB_SERVER"), r.p.to.env("WEB_SERVER")
+	// one of the two can still have its own cron service, that one wants seconds
+	schedules := crons.NormalizeFile
+	if crons.HasService(r.p.to.read("docker-compose.yml")) {
+		schedules = crons.WithSeconds
+	}
 	if err := r.p.to.editHome("crons.ini", func(s string) string {
 		if strings.TrimSpace(s) == "" {
 			s = ""
@@ -980,7 +990,7 @@ func (r *xferRun) finishCrons() {
 				name = c.name + "-" + strconv.Itoa(i)
 			}
 			names[name] = true
-			t := xferRenameCron(c.text, c.name, name)
+			t := schedules(xferRenameCron(c.text, c.name, name))
 			for old, now := range map[string]string{a: b, wsA: wsB} {
 				if c.container == old && old != now {
 					t = regexp.MustCompile(`(?m)^([# \t]*container[ \t]*=[ \t]*)`+regexp.QuoteMeta(old)+`[ \t]*$`).ReplaceAllString(t, "${1}"+now)
