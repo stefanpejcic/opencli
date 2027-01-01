@@ -61,7 +61,58 @@ func Domain(d string) (string, error) {
 	if ok && time.Since(e.at) < TTL {
 		return e.user, nil
 	}
+	if many() {
+		if u, ok := fromAll(d); ok {
+			return u, nil
+		}
+	}
 	return refresh(d)
+}
+
+// misses counts the answers the cache didn't have in the last second
+var misses struct {
+	sync.Mutex
+	since time.Time
+	n     int
+}
+
+// many is true when a page goes through a list of domains: each lookup starts a database client, 2000 of them take 8 seconds
+func many() bool {
+	misses.Lock()
+	defer misses.Unlock()
+	if time.Since(misses.since) > time.Second {
+		misses.since, misses.n = time.Now(), 0
+	}
+	misses.n++
+	return misses.n > 4
+}
+
+var all struct {
+	sync.Mutex
+	at time.Time
+}
+
+// fromAll reads every owner at once and keeps them, the others wait for the first one. A domain that isn't in there is looked up alone
+func fromAll(d string) (string, bool) {
+	all.Lock()
+	defer all.Unlock()
+	if time.Since(all.at) > time.Second {
+		m, err := All()
+		if err != nil {
+			return "", false
+		}
+		all.at = time.Now()
+		cache.Lock()
+		cache.m = make(map[string]entry, len(m))
+		for name, u := range m {
+			cache.m[name] = entry{u, all.at}
+		}
+		cache.Unlock()
+	}
+	cache.Lock()
+	defer cache.Unlock()
+	e, ok := cache.m[d]
+	return e.user, ok && time.Since(e.at) < TTL
 }
 
 // Fresh asks the database again, for an answer the cache may hold from before a domain moved
@@ -86,7 +137,7 @@ func refresh(d string) (string, error) {
 		return "", nil
 	}
 	cache.Lock()
-	if len(cache.m) > 10000 {
+	if len(cache.m) > 200000 {
 		cache.m = map[string]entry{}
 	}
 	cache.m[d] = entry{u, time.Now()}
@@ -99,4 +150,10 @@ func Reset() {
 	cache.Lock()
 	cache.m = map[string]entry{}
 	cache.Unlock()
+	misses.Lock()
+	misses.n = 0
+	misses.Unlock()
+	all.Lock()
+	all.at = time.Time{}
+	all.Unlock()
 }

@@ -312,7 +312,11 @@ func setup(args []string) int {
 	if pair == "email list" {
 		// stdout goes through the quota fixer, so run it into a buffer first
 		var buf strings.Builder
-		rc = runSetupCommand(a, &buf)
+		if list := fastEmailList(); list != "" {
+			buf.WriteString(list)
+		} else {
+			rc = runSetupCommand(a, &buf)
+		}
 		fmt.Print(suFill(buf.String()))
 	} else {
 		rc = runSetupCommand(a, os.Stdout)
