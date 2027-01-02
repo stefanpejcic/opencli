@@ -67,7 +67,7 @@ type migration struct {
 	exHome, exLogs, exMail, exBind, exCSF        bool
 	exOpenpanel, exMysql, exStack, exPostupdate  bool
 	exUsers, exContexts, force, composeStartMail bool
-	noThrottle                                   bool
+	noThrottle, exSoftware, exSwap, exSSH        bool
 
 	rsync     []string
 	currentIP string
@@ -123,6 +123,12 @@ func migrate(args []string) int {
 			m.exUsers = true
 		case "--exclude-contexts":
 			m.exContexts = true
+		case "--exclude-software":
+			m.exSoftware = true
+		case "--exclude-swap":
+			m.exSwap = true
+		case "--exclude-ssh":
+			m.exSSH = true
 		case "--force":
 			m.force = true
 		case "--no-throttle":
@@ -472,15 +478,6 @@ var migrateTimezone = rx.New(`^[A-Za-z0-9_+/-]+$`)
 // writeServerFiles makes what other commands generate from the copied settings
 func (m *migration) writeServerFiles() {
 	_ = m.ssh("opencli docker-hosts; opencli server-logrotate").Stdin("").Quiet().Run()
-}
-
-// findMissingSoftware says what the admin installed here and has to install again there
-func (m *migration) findMissingSoftware() {
-	for _, s := range [][2]string{{"ImunifyAV", "/etc/sysconfig/imunify360"}, {"CrowdSec", "/etc/crowdsec"}, {"Maldet", "/usr/local/maldetect"}} {
-		if conf.IsDir(s[1]) && m.ssh("[ -d "+s[1]+" ]").Stdin("").Quiet().Code() == 1 {
-			m.notes = append(m.notes, s[0])
-		}
-	}
 }
 
 const migrateContainersFile = "/tmp/docker_containers_names.txt"
@@ -938,9 +935,17 @@ func (m *migration) run() {
 	m.restoreRunningContainersForAllUsers() // start containers per context on dest
 	m.restartServicesOnTarget()             // restart openpanel, webserver and admin on dest
 	m.refreshQuotas()                       // recalculate users usage on dest
-	m.findMissingSoftware()
+	if !m.exSwap {
+		m.copySwap()
+	}
+	if !m.exSoftware {
+		m.copySoftware()
+	}
 
 	m.sendMigrationSummary()
+	if !m.exSSH {
+		m.copySSH()
+	}
 	if len(m.errors) > 0 {
 		fmt.Printf("FATAL ERROR: Migration to %s finished with %d error(s): %s\n", m.host, len(m.errors), strings.Join(m.errors, "; "))
 		cli.Exit(1)
@@ -1002,6 +1007,9 @@ func (m *migration) sendMigrationSummary() {
 	add(m.exMysql, "panel database")
 	add(m.exStack, "docker stack")
 	add(m.exPostupdate, "post-update script")
+	add(m.exSoftware, "security software")
+	add(m.exSwap, "swap")
+	add(m.exSSH, "ssh settings")
 
 	status := "completed"
 	if len(m.errors) > 0 {
@@ -1020,7 +1028,7 @@ func (m *migration) sendMigrationSummary() {
 		message += " Skipped: " + strings.Join(skipped, ", ") + "."
 	}
 	if len(m.notes) > 0 {
-		message += " Not copied, install on the new server if you need it: " + strings.Join(m.notes, ", ") + "."
+		message += " Not moved, set up on the new server by hand: " + strings.Join(m.notes, ", ") + "."
 	}
 	if len(m.errors) > 0 {
 		message += " Errors: " + strings.Join(m.errors, "; ") + "."

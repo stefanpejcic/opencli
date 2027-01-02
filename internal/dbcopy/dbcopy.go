@@ -93,7 +93,7 @@ func Pipe(from, to *sh.Cmd) (int64, error) {
 		// an import that sees the end would look fine
 		pw.CloseWithError(err)
 	} else {
-		pw.Close()
+		_ = pw.Close()
 	}
 	if ierr := <-res; ierr != nil {
 		return end.n, fmt.Errorf("import failed: %v %s", ierr, strings.TrimSpace(text.FirstLine(msg.String())))
