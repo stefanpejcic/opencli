@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/sentinel/sentinel_traffic.go
 // Description: What an IP or everyone did on the websites lately, from the end of the access logs, for the traffic alerts.
-// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
+// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]] [--relay=<server> [--relay-ip=<ip>]]
 // Author: Archil Gogia
 // Created: 30.12.2026
 // Last Modified: 30.12.2026

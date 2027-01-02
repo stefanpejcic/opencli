@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/sentinel/sentinel.go
 // Description: Check system services, traffic and resource usage, and log/send custom notifications on request.
-// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
+// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]] [--relay=<server> [--relay-ip=<ip>]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
 // Last Modified: 29.12.2026
@@ -57,7 +57,7 @@ var (
 	cArr  = color.Code("\033[33m") + "[→]" + color.Code("\033[0m")
 )
 
-const usageLine = "opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]"
+const usageLine = "opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]] [--relay=<server> [--relay-ip=<ip>]]"
 
 func init() {
 	cli.Register(&cli.Command{
@@ -320,7 +320,7 @@ func sentinel(args []string) int {
 	loadConfig()
 	r := &run{out: os.Stdout}
 
-	var action, message, title, severity, details, mergeKey, noSend string
+	var action, message, title, severity, details, mergeKey, noSend, relay, relayAddr string
 	for _, arg := range joinValues(args) {
 		val := func() string { _, v, _ := strings.Cut(arg, "="); return v }
 		switch {
@@ -346,9 +346,17 @@ func sentinel(args []string) int {
 			details = val()
 		case strings.HasPrefix(arg, "--merge-key="):
 			mergeKey = val()
+		case strings.HasPrefix(arg, "--relay="):
+			relay = val()
+		case strings.HasPrefix(arg, "--relay-ip="):
+			relayAddr = val()
 		case arg == "--no-send":
 			noSend = "1"
 		}
+	}
+
+	if relay != "" {
+		return r.relay(relay, relayAddr, os.Stdin)
 	}
 
 	if action != "" {
@@ -389,6 +397,8 @@ func sentinel(args []string) int {
 		hr(r.out)
 		return 0
 	}
+
+	r.sendLeftovers()
 
 	queueOn = true
 

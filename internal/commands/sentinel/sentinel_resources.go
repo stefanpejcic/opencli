@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/sentinel/sentinel_resources.go
 // Description: Check system services, traffic and resource usage, and log/send custom notifications on request.
-// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
+// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]] [--relay=<server> [--relay-ip=<ip>]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
 // Last Modified: 29.12.2026

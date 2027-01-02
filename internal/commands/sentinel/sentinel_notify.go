@@ -1,7 +1,7 @@
 // ##############################################################################
 // Script Name: internal/commands/sentinel/sentinel_notify.go
 // Description: Check system services, traffic and resource usage, and log/send custom notifications on request.
-// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]]
+// Usage: opencli sentinel [--startup] [--report] [--action=<name> --title=<title> --message=<msg> [--severity=<level>] [--details=<json> [--merge-key=<key>]] [--no-send]] [--relay=<server> [--relay-ip=<ip>]]
 // Author: Stefan Pejcic
 // Created: 01.11.2023
 // Last Modified: 20.11.2026
@@ -119,6 +119,9 @@ func ipv4Client(timeout time.Duration, insecure bool) *http.Client {
 }
 
 func getPublicIP() string {
+	if relayFrom != "" {
+		return relayIP
+	}
 	ipCacheMu.Lock()
 	defer ipCacheMu.Unlock()
 	if age, ok := ageSecs(ipCacheFile); ok && age < 21600 { // 6h
@@ -317,8 +320,16 @@ func (r *run) sendNotification(severity, title, message string) {
 }
 
 func (r *run) deliverNotification(subject, body, items string) {
+	if leaveForMaster(subject, body, items) {
+		r.println("Left for the cluster master to send.")
+		return
+	}
+	mailSubject := subject
+	if relayFrom != "" {
+		mailSubject = "[" + relayFrom + "] " + subject
+	}
 	if emailAlert == "yes" {
-		r.emailNotification(subject, body, items)
+		r.emailNotification(mailSubject, body, items)
 	}
 	if webhookURL != "" {
 		webhookNotification(subject, body)
