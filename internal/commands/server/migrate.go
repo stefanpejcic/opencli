@@ -30,6 +30,7 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -43,6 +44,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/dbcopy"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
 	"opencli/internal/requirement"
@@ -72,6 +74,8 @@ type migration struct {
 	remoteIP  string
 	usedBytes int64
 	errors    []string
+	notes     []string
+	databases map[string][]string // database containers that run here, by account
 	start     time.Time
 	logFile   string
 }
@@ -391,6 +395,94 @@ func migrateHomes() []string {
 	return dirs
 }
 
+// findDatabases gives the rsync excludes for databases that run, their files would be half written so they go over as a dump later
+func (m *migration) findDatabases() []string {
+	m.databases = map[string][]string{}
+	var skip []string
+	for _, dir := range migrateHomes() {
+		username := filepath.Base(dir)
+		if !conf.IsFile(dir + "/docker-compose.yml") {
+			continue
+		}
+		names, volumes := dbcopy.Running(username)
+		if len(names) == 0 {
+			continue
+		}
+		m.databases[username] = names
+		for _, v := range volumes {
+			skip = append(skip, "--exclude=/"+username+"/docker-data/volumes/"+username+v)
+		}
+	}
+	return skip
+}
+
+// copyDatabases fills fresh databases of an account there from the ones running here, nothing stops or waits on this server
+func (m *migration) copyDatabases(username string) {
+	at := "cd /home/" + username + " || exit 1; remote_uid=$(stat -c '%u' /home/" + username + "); export CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock; "
+	for _, n := range m.databases[username] {
+		fmt.Printf("Copying the databases of %s (%s) while they keep running ...\n", username, n)
+		there := func(script string) string {
+			return at + "podman --remote exec -i " + n + " sh -c " + shellQuote(script)
+		}
+		err := m.ssh(at + "podman-compose up -d " + n + " >/dev/null 2>&1").Stdin("").Quiet().Run()
+		if err == nil {
+			err = m.ssh(there(dbcopy.Ready)).Stdin("").Quiet().Run()
+		}
+		if err != nil {
+			err = errors.New("it didn't start on the destination")
+		} else {
+			_, err = dbcopy.Pipe(podman.User(username, "exec", n, "sh", "-c", dbcopy.Dump), m.ssh(there(dbcopy.Import)))
+		}
+		if err != nil {
+			fmt.Printf("[ERROR] Databases of %s (%s) were not copied: %v\n", username, n, err)
+			m.errors = append(m.errors, "databases of "+username+" ("+n+") were not copied")
+		}
+	}
+}
+
+// applyPlans sets the cpu and ram limits of all accounts, systemd keeps them on the old server only
+func (m *migration) applyPlans() {
+	fmt.Printf("Setting CPU and RAM limits of all accounts on %s ...\n", m.host)
+	q := fmt.Sprintf(`mariadb --defaults-extra-file=%s -D %s -sN -e "SELECT DISTINCT plan_id FROM users"`, db.ConfigFile, db.Database)
+	out, err := m.ssh("ids=$(" + q + ") || exit 1; for id in $ids; do opencli plan-apply $id --all </dev/null | grep WARN; done; true").Stdin("").Out()
+	if err != nil || strings.Contains(out, "Not applied") {
+		m.errors = append(m.errors, "CPU and RAM limits were not set for all accounts, run there: opencli plan-apply <PLAN_ID> --all")
+		fmt.Println("[ERROR] CPU and RAM limits were not set for all accounts.")
+	}
+}
+
+// migrateRootFiles are settings of the panel that aren't in /etc/openpanel
+var migrateRootFiles = []string{"/root/disable_2087_port", "/root/disable_openadmin_terminal_ui", "/root/disable_openadmin_reboot_ui", "/usr/local/admin/custom.css"}
+
+func (m *migration) copyServerSettings() {
+	for _, f := range migrateRootFiles {
+		if conf.IsFile(f) {
+			_ = m.rsyncCmd(f, m.dest()+":"+f).Run()
+		}
+	}
+	// crons and the logs of accounts go by the server's timezone
+	if tz := sh.C("timedatectl", "show", "-p", "Timezone", "--value").NoErr().Str(); migrateTimezone.MatchString(tz) {
+		fmt.Println("Setting timezone " + tz + " ...")
+		_ = m.ssh("timedatectl set-timezone " + tz).Stdin("").Run()
+	}
+}
+
+var migrateTimezone = rx.New(`^[A-Za-z0-9_+/-]+$`)
+
+// writeServerFiles makes what other commands generate from the copied settings
+func (m *migration) writeServerFiles() {
+	_ = m.ssh("opencli docker-hosts; opencli server-logrotate").Stdin("").Quiet().Run()
+}
+
+// findMissingSoftware says what the admin installed here and has to install again there
+func (m *migration) findMissingSoftware() {
+	for _, s := range [][2]string{{"ImunifyAV", "/etc/sysconfig/imunify360"}, {"CrowdSec", "/etc/crowdsec"}, {"Maldet", "/usr/local/maldetect"}} {
+		if conf.IsDir(s[1]) && m.ssh("[ -d "+s[1]+" ]").Stdin("").Quiet().Code() == 1 {
+			m.notes = append(m.notes, s[0])
+		}
+	}
+}
+
 const migrateContainersFile = "/tmp/docker_containers_names.txt"
 
 func (m *migration) storeRunningContainersForUsers() {
@@ -428,7 +520,10 @@ func (m *migration) restoreRunningContainersForAllUsers() {
 		}
 		fmt.Printf("Starting containers for context: %s (%d/%d)...\n", username, current, total)
 		// from the home and not with -f: newer podman-compose also reads .env of the folder it runs in, from /root that gave accounts the panel's database password
-		m.ssh("cd /home/" + username + " || exit 1; remote_uid=$(stat -c '%u' /home/" + username + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose down >/dev/null 2>&1; CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose up -d " + containers).StdinReader(os.Stdin).Run()
+		_ = m.ssh("cd /home/" + username + " || exit 1; remote_uid=$(stat -c '%u' /home/" + username + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose down >/dev/null 2>&1").Stdin("").Run()
+		// before the websites start, so none of them sees an empty database
+		m.copyDatabases(username)
+		_ = m.ssh("cd /home/" + username + " || exit 1; remote_uid=$(stat -c '%u' /home/" + username + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman-compose up -d " + containers).StdinReader(os.Stdin).Run()
 	}
 }
 
@@ -592,11 +687,29 @@ done
 
 	if m.composeStartMail {
 		fmt.Printf("Starting mailserver and webmail on %s server ...\n", m.host)
-		m.ssh("cd /usr/local/mail/openmail && podman-compose up -d mailserver roundcube >/dev/null 2>&1").StdinReader(os.Stdin).Run()
+		_ = m.ssh("cd /usr/local/mail/openmail && podman-compose up -d " + migrateMailServices() + " >/dev/null 2>&1").StdinReader(os.Stdin).Run()
 	}
-
-	//todo: ftp, clamav
+	if conf.IsFile("/root/openadmin_is_disabled") {
+		_ = m.ssh("opencli admin off").Stdin("").Quiet().Run()
+	}
 }
+
+// migrateMailServices are the ones that run here, webmail can be Roundcube or Golub
+func migrateMailServices() string {
+	out := sh.C("podman", "ps", "--filter", "label=com.docker.compose.project.working_dir=/usr/local/mail/openmail", "--format", `{{ index .Labels "com.docker.compose.service" }}`).NoErr().Str()
+	var svcs []string
+	for _, s := range strings.Fields(out) {
+		if migrateService.MatchString(s) {
+			svcs = append(svcs, s)
+		}
+	}
+	if len(svcs) == 0 {
+		return "mailserver roundcube"
+	}
+	return strings.Join(svcs, " ")
+}
+
+var migrateService = rx.New(`^[a-z0-9_-]+$`)
 
 func (m *migration) refreshQuotas() {
 	fmt.Printf("Recalculating disk and inodes usage for all users on %s ...\n", m.host)
@@ -667,7 +780,7 @@ func (m *migration) run() {
 	if !m.exHome {
 		fmt.Println("Syncing files (/home directory) ...")
 		// podman image/container state points at the source's shared image store layers and won't start on a new server, containers get recreated from volumes
-		out, err := m.rsyncCmd("--include=/*/docker-data/volumes/", "--exclude=/*/docker-data/*", "--exclude=/*/sockets/*/*.sock", "--exclude=/*/sockets/*/*.pid", "/home/", m.dest()+":/home/").Combined()
+		out, err := m.rsyncCmd(append(m.findDatabases(), "--include=/*/docker-data/volumes/", "--exclude=/*/docker-data/*", "--exclude=/*/sockets/*/*.sock", "--exclude=/*/sockets/*/*.pid", "/home/", m.dest()+":/home/")...).Combined()
 		fmt.Println(out)
 		if err == nil {
 			fmt.Println("[OK] Files have been copied to the remote server.")
@@ -746,6 +859,8 @@ func (m *migration) run() {
 		m.rsyncCmd("--exclude=openadmin/cluster/", "--exclude=openpanel/grant.*", "/etc/openpanel/", m.dest()+":/etc/openpanel/").Run()
 		m.replaceIPInConfigs()
 
+		m.copyServerSettings()
+
 		fmt.Println("Syncing system cronjobs...")
 		m.rsyncCmd("/etc/cron.d/openpanel", m.dest()+":/etc/cron.d/").Run()
 	}
@@ -816,10 +931,14 @@ func (m *migration) run() {
 	fmt.Println("Restoring user quotas ...")
 	m.ssh("opencli user-quota --update --all").StdinReader(os.Stdin).Run()
 
+	m.applyPlans()
+
+	m.writeServerFiles()
 	m.storeRunningContainersForUsers()      // export running contianers on source and copy to dest
 	m.restoreRunningContainersForAllUsers() // start containers per context on dest
 	m.restartServicesOnTarget()             // restart openpanel, webserver and admin on dest
 	m.refreshQuotas()                       // recalculate users usage on dest
+	m.findMissingSoftware()
 
 	m.sendMigrationSummary()
 	if len(m.errors) > 0 {
@@ -899,6 +1018,9 @@ func (m *migration) sendMigrationSummary() {
 		m.currentIP, status, elapsed/60, elapsed%60, userCount, or(users, "none"), or(domainCount, "0"), or(siteCount, "0"), mailCount, ftp, homeSize)
 	if len(skipped) > 0 {
 		message += " Skipped: " + strings.Join(skipped, ", ") + "."
+	}
+	if len(m.notes) > 0 {
+		message += " Not copied, install on the new server if you need it: " + strings.Join(m.notes, ", ") + "."
 	}
 	if len(m.errors) > 0 {
 		message += " Errors: " + strings.Join(m.errors, "; ") + "."

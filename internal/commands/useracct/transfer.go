@@ -46,6 +46,7 @@ import (
 	"opencli/internal/cli"
 	"opencli/internal/conf"
 	"opencli/internal/db"
+	"opencli/internal/dbcopy"
 	"opencli/internal/domainlock"
 	"opencli/internal/podman"
 	"opencli/internal/pubip"
@@ -742,7 +743,7 @@ func (t *transferJob) rsyncFiles() {
 	t.log("Syncing files for user " + t.username + " (context: " + ctx + ") ...")
 	t.ssh("cp /home/" + ctx + "/.env /run/openpanel_ports_" + ctx + " || rm -f /run/openpanel_ports_" + ctx).Quiet().Run()
 	skel := []string{"--include=/docker-data/volumes/", "--exclude=/docker-data/*", "--exclude=/sockets"}
-	for _, v := range dbVolumes {
+	for _, v := range dbcopy.Volumes {
 		if t.dumped(v) {
 			skel = append([]string{"--exclude=/docker-data/volumes/" + ctx + v}, skel...)
 			t.homeTree.drop("docker-data", "volumes", ctx+v)
@@ -869,7 +870,7 @@ func (t *transferJob) rsyncHome() *sh.Cmd {
 	if t.homeCopied {
 		args = append(args, "--exclude=/"+ctx+"/.env")
 	}
-	for _, v := range dbVolumes {
+	for _, v := range dbcopy.Volumes {
 		// the last live copy has its own, stricter pass for these
 		if t.finalSync || t.dumped(v) {
 			args = append(args, "--exclude=/"+ctx+"/docker-data/volumes/"+ctx+v)
@@ -961,6 +962,11 @@ func (t *transferJob) setupRemotePodman() {
 		t.log("[!] Warning: podman.socket is not active for " + ctx + " on destination, containers may not start")
 	}
 	// the OpenPanel container reaches the account's files through its file agent, a destination without the units is left alone
+	// before any container starts, the first limits of an account can restart its podman
+	limits, err := t.ssh(fmt.Sprintf(`id=$(mariadb --defaults-extra-file=%s -D %s -sN -e "SELECT plan_id FROM users WHERE username='%s'") && opencli plan-apply "$id" %s`, db.ConfigFile, db.Database, t.username, t.username)).Stdin("").Out()
+	if err != nil || strings.Contains(limits, "Not applied") {
+		t.log("[!] Warning: CPU and RAM limits were not set on " + t.host + ", run there: opencli plan-apply <PLAN_ID> " + t.username)
+	}
 	t.ssh("[ -f " + fsAgentUnit + " ] && systemctl enable --now openpanel-fsagent@" + ctx + ".socket || true").Quiet().Run()
 }
 

@@ -45,6 +45,7 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/dbcopy"
 	"opencli/internal/dnszone"
 	"opencli/internal/ftplock"
 	"opencli/internal/mailforward"
@@ -236,7 +237,7 @@ func (t *transferJob) undoCutover() {
 	if len(c.stopped) > 0 {
 		podman.User(t.context, append([]string{"start"}, c.stopped...)...).Quiet().Run()
 		for _, n := range c.stopped {
-			podman.User(t.context, "exec", n, "sh", "-c", dbReady).Quiet().Timeout(70 * time.Second).Run()
+			_ = podman.User(t.context, "exec", n, "sh", "-c", dbcopy.Ready).Quiet().Timeout(70 * time.Second).Run()
 		}
 	}
 	if len(c.paused) > 0 {
@@ -336,7 +337,7 @@ func (t *transferJob) goLive(domains []string) {
 	dbs, _ := t.runningDatabases()
 	var rest []string
 	for _, n := range running {
-		if containerRe.MatchString(n) && !slices.Contains(dbs, n) {
+		if dbcopy.ContainerRe.MatchString(n) && !slices.Contains(dbs, n) {
 			rest = append(rest, n)
 		}
 	}

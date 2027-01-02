@@ -31,9 +31,7 @@ package useracct
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"regexp"
@@ -43,8 +41,8 @@ import (
 
 	"opencli/internal/cli"
 	"opencli/internal/conf"
+	"opencli/internal/dbcopy"
 	"opencli/internal/podman"
-	"opencli/internal/rx"
 	"opencli/internal/sh"
 	"opencli/internal/tenantfs"
 	"opencli/internal/text"
@@ -57,16 +55,13 @@ const (
 var (
 	mailStateDir = "/var/lib/openpanel-transfer" // a var for tests
 
-	dbImageRe     = rx.New(`(^|[/_-])(mysql|mariadb|percona|postgres|postgresql)([:@_-]|$)`)
-	dbVolumes     = []string{"_mysql_data", "_pg_data"}
-	containerRe   = rx.New(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 	mailMessageRe = regexp.MustCompile(`(^|/)(new|cur)/[^/]+$`)
 )
 
 // syncDatabases makes the database folders there the same as here, files gone here have to go there too or the server won't start with them
 func (t *transferJob) syncDatabases() bool {
 	ok := true
-	for _, v := range dbVolumes {
+	for _, v := range dbcopy.Volumes {
 		dir := "/home/" + t.context + "/docker-data/volumes/" + t.context + v
 		if !conf.IsDir(dir) {
 			continue
@@ -79,82 +74,7 @@ func (t *transferJob) syncDatabases() bool {
 	return ok
 }
 
-func (t *transferJob) runningDatabases() (names, volumes []string) {
-	for _, l := range text.Lines(podman.User(t.context, "ps", "--format", "{{.Names}} {{.Image}}").NoErr().Timeout(20 * time.Second).Str()) {
-		if f := strings.Fields(l); len(f) == 2 && containerRe.MatchString(f[0]) && dbImageRe.MatchString(f[1]) {
-			names = append(names, f[0])
-			if strings.Contains(f[1], "postgres") {
-				volumes = append(volumes, "_pg_data")
-			} else {
-				volumes = append(volumes, "_mysql_data")
-			}
-		}
-	}
-	return names, volumes
-}
-
-const (
-	// over tcp, the image's first start also runs a temporary server that only listens on the socket
-	dbReady = `for i in $(seq 60); do if command -v pg_isready >/dev/null; then pg_isready -q -h 127.0.0.1 && exit 0; elif command -v mariadb-admin >/dev/null; then mariadb-admin ping -h 127.0.0.1 --silent && exit 0; else mysqladmin ping -h 127.0.0.1 --silent && exit 0; fi; sleep 1; done; exit 1`
-
-	// a snapshot of everything with its users, taken without locks so the websites don't notice
-	dbDump = `if command -v pg_dumpall >/dev/null; then exec pg_dumpall -U "${POSTGRES_USER:-postgres}"; fi
-O="--all-databases --single-transaction --skip-lock-tables --quick --routines --events --triggers --hex-blob --flush-privileges"
-if command -v mariadb-dump >/dev/null; then exec mariadb-dump $O; fi
-mysqldump --help 2>/dev/null | grep -q set-gtid-purged && O="$O --set-gtid-purged=OFF"
-exec mysqldump $O`
-
-	dbImport = `if command -v pg_dumpall >/dev/null; then exec psql -q -U "${POSTGRES_USER:-postgres}" -d postgres >/dev/null; fi
-C=$(command -v mariadb || command -v mysql)
-"$C" -e "SELECT 1" >/dev/null 2>&1 || export MYSQL_PWD="$MYSQL_ROOT_PASSWORD"
-exec "$C" -uroot`
-)
-
-var dbDumpEnd = regexp.MustCompile(`-- (Dump completed|PostgreSQL database cluster dump complete)`)
-
-// tail keeps the end of a dump, a cut off one has no last line
-type tail struct {
-	w io.Writer
-	b []byte
-	n int64
-}
-
-func (t *tail) Write(p []byte) (int, error) {
-	n, err := t.w.Write(p)
-	t.n += int64(n)
-	t.b = append(t.b, p[:n]...)
-	if len(t.b) > 4096 {
-		t.b = append([]byte{}, t.b[len(t.b)-1024:]...)
-	}
-	return n, err
-}
-
-// pipeDump streams a dump into the import, both have to finish and the dump has to be whole
-func pipeDump(from, to *sh.Cmd) (int64, error) {
-	pr, pw := io.Pipe()
-	res := make(chan error, 1)
-	var msg bytes.Buffer
-	go func() {
-		err := to.StdinReader(pr).NoOut().Stderr(&msg).Run()
-		pr.CloseWithError(io.ErrClosedPipe)
-		res <- err
-	}()
-	end := &tail{w: pw}
-	err := from.Stdout(end).NoErr().Run()
-	if err == nil && !dbDumpEnd.Match(end.b) {
-		err = errors.New("the dump is incomplete")
-	}
-	if err != nil {
-		// an import that sees the end would look fine
-		pw.CloseWithError(err)
-	} else {
-		pw.Close()
-	}
-	if ierr := <-res; ierr != nil {
-		return end.n, fmt.Errorf("import failed: %v %s", ierr, strings.TrimSpace(text.FirstLine(msg.String())))
-	}
-	return end.n, err
-}
+func (t *transferJob) runningDatabases() (names, volumes []string) { return dbcopy.Running(t.context) }
 
 func (t *transferJob) podmanThere(args string) string {
 	return "remote_uid=$(stat -c '%u' /home/" + t.context + "); CONTAINER_HOST=unix:///hostfs/run/user/${remote_uid}/podman/podman.sock podman --remote " + args
@@ -172,7 +92,7 @@ func phpReady(name string) string {
 }
 
 func (t *transferJob) dbReadyThere(name string) bool {
-	return t.ssh(t.execThere(name, dbReady)).Stdin("").Quiet().OK()
+	return t.ssh(t.execThere(name, dbcopy.Ready)).Stdin("").Quiet().OK()
 }
 
 // importDatabases fills fresh databases on the destination from the ones running here, nothing stops or waits on this server
@@ -183,8 +103,8 @@ func (t *transferJob) importDatabases() {
 			t.log("[✘] ERROR: " + n + " didn't start on the destination.")
 			cli.Exit(1)
 		}
-		size, err := pipeDump(podman.User(t.context, "exec", n, "sh", "-c", dbDump),
-			sh.C(t.bulkSSH[0], append(append([]string{}, t.bulkSSH[1:]...), "-C", t.execThere(n, dbImport))...))
+		size, err := dbcopy.Pipe(podman.User(t.context, "exec", n, "sh", "-c", dbcopy.Dump),
+			sh.C(t.bulkSSH[0], append(append([]string{}, t.bulkSSH[1:]...), "-C", t.execThere(n, dbcopy.Import))...))
 		if err != nil {
 			t.log("[✘] ERROR: Copying the databases of " + n + " failed: " + err.Error())
 			cli.Exit(1)

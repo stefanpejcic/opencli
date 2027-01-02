@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"opencli/internal/dbcopy"
 	"opencli/internal/sh"
 )
 
@@ -117,18 +118,18 @@ func TestCutoverFile(t *testing.T) {
 func TestPipeDumpNeedsAWholeDump(t *testing.T) {
 	out := t.TempDir() + "/x"
 	to := func() *sh.Cmd { return sh.C("sh", "-c", "cat > "+out) }
-	if _, err := pipeDump(sh.C("sh", "-c", "echo data; echo '-- Dump completed on x'"), to()); err != nil {
+	if _, err := dbcopy.Pipe(sh.C("sh", "-c", "echo data; echo '-- Dump completed on x'"), to()); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(out); !strings.HasPrefix(string(b), "data\n") {
 		t.Fatalf("got %q", b)
 	}
 	for name, from := range map[string]string{"cut off": "echo data", "failed": "echo '-- Dump completed'; exit 2"} {
-		if _, err := pipeDump(sh.C("sh", "-c", from), to()); err == nil {
+		if _, err := dbcopy.Pipe(sh.C("sh", "-c", from), to()); err == nil {
 			t.Fatal(name)
 		}
 	}
-	if _, err := pipeDump(sh.C("sh", "-c", "yes | head -c 9000000; echo '-- Dump completed'"), sh.C("sh", "-c", "echo no such db >&2; exit 1")); err == nil || !strings.Contains(err.Error(), "no such db") {
+	if _, err := dbcopy.Pipe(sh.C("sh", "-c", "yes | head -c 9000000; echo '-- Dump completed'"), sh.C("sh", "-c", "echo no such db >&2; exit 1")); err == nil || !strings.Contains(err.Error(), "no such db") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -260,7 +261,7 @@ func TestDumpOfABusyDatabase(t *testing.T) {
 		run = func(script string) *sh.Cmd {
 			return sh.C("sh", "-c", script).Env("HOME="+dir, "MYSQL_ROOT_PASSWORD="+pass, "PATH="+bin)
 		}
-		if !run(dbReady).OK() {
+		if !run(dbcopy.Ready).OK() {
 			t.Fatal(name, "didn't start")
 		}
 		if err := run("mariadb -e \"ALTER USER root@localhost IDENTIFIED BY '" + pass + "'\"").Run(); err != nil {
@@ -290,7 +291,7 @@ func TestDumpOfABusyDatabase(t *testing.T) {
 			worst = max(worst, time.Since(at))
 		}
 	}()
-	size, err := pipeDump(src(dbDump), dst(dbImport))
+	size, err := dbcopy.Pipe(src(dbcopy.Dump), dst(dbcopy.Import))
 	close(stop)
 	if err != nil {
 		t.Fatal(err)
